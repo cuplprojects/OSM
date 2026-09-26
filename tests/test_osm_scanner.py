@@ -1,0 +1,124 @@
+"""
+Unit & Integration Tests for OSM Scanner Engine
+"""
+
+import os
+import shutil
+import tempfile
+import unittest
+import numpy as np
+import cv2
+
+from database.connection import get_db_connection
+from services.file_loader import FileLoader
+from services.barcode_reader import BarcodeReader
+from services.page_number_validator import PageNumberValidator
+from utils.pdf_generator import PDFGenerator
+
+
+class TestOSMScanner(unittest.TestCase):
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+        self.db = get_db_connection()
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def test_database_and_templates(self):
+        """Verify database initialization, template listing, saving, and pdf records."""
+        templates = self.db.get_templates()
+        self.assertGreater(len(templates), 0, "Default templates should be seeded.")
+
+        # Save new template
+        tid = self.db.save_template({
+            "template_name": "Test Template 4P",
+            "total_pages": 4,
+            "skip_pages": 0,
+            "page_no_position": "100,100,200,100",
+            "barcode_dimensions": "100,100,200,100",
+            "page_dimension": "A4"
+        })
+        self.assertIsNotNone(tid)
+
+        saved_t = self.db.get_template_by_id(tid)
+        self.assertIsNotNone(saved_t)
+        self.assertEqual(saved_t["template_name"], "Test Template 4P")
+        self.assertEqual(saved_t["total_pages"], 4)
+
+        # Test insert PDF record
+        rec_id = self.db.insert_pdf_record(
+            pdf_name="TEST-B001.pdf",
+            pdf_location="/tmp/TEST-B001.pdf",
+            generated_barcode="MATH-TEST-B001",
+            inbuilt_barcode="B001",
+            total_pages=4,
+            status="VALID"
+        )
+        self.assertIsNotNone(rec_id)
+
+        # Search record
+        records = self.db.get_pdf_records(search_query="MATH-TEST")
+        self.assertTrue(any(r["generated_barcode"] == "MATH-TEST-B001" for r in records))
+
+    def test_barcode_reader_and_generator(self):
+        """Verify barcode generation and parsing."""
+        tracking_bc = BarcodeReader.format_tracking_barcode("EXAM2026", "STUDENT_999", 1)
+        self.assertEqual(tracking_bc, "EXAM2026-STUDENT_999-P01")
+
+        # Generate barcode image
+        bc_img = BarcodeReader.generate_barcode_image("12345678")
+        self.assertIsNotNone(bc_img)
+
+        # Parse ROI
+        roi = BarcodeReader.parse_roi("1850, 150, 300, 150")
+        self.assertEqual(roi, (1850, 150, 300, 150))
+
+    def test_page_number_extractor(self):
+        """Verify regex extraction of page numbers from noisy OCR text."""
+        self.assertEqual(PageNumberValidator.extract_page_number_from_text("Page 5"), 5)
+        self.assertEqual(PageNumberValidator.extract_page_number_from_text("5 / 32"), 5)
+        self.assertEqual(PageNumberValidator.extract_page_number_from_text("Page No: 12"), 12)
+        self.assertEqual(PageNumberValidator.extract_page_number_from_text("08"), 8)
+        self.assertEqual(PageNumberValidator.extract_page_number_from_text("- 14 -"), 14)
+
+    def test_sequence_validation_and_pdf_generation(self):
+        """Create synthetic booklet images and verify end-to-end PDF generation & validation."""
+        booklet_dir = os.path.join(self.test_dir, "booklet_101")
+        os.makedirs(booklet_dir, exist_ok=True)
+
+        image_paths = []
+        for i in range(1, 4):
+            img = np.ones((800, 600, 3), dtype=np.uint8) * 255
+            # Draw page number text in top right
+            cv2.putText(img, f"Page {i}", (420, 80), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 2)
+            cv2.putText(img, f"Answer Sheet Page {i} Content", (50, 400), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (50, 50, 50), 1)
+            img_path = os.path.join(booklet_dir, f"page_{i:02d}.jpg")
+            cv2.imwrite(img_path, img)
+            image_paths.append(img_path)
+
+        # Test FileLoader
+        loaded_imgs = FileLoader.get_booklet_images(booklet_dir)
+        self.assertEqual(len(loaded_imgs), 3)
+
+        # Test PDF Generator
+        out_pdf_dir = os.path.join(self.test_dir, "output")
+        success, msg, val_rep, pdf_rep = PDFGenerator.generate_pdf_per_folder_with_page_validation(
+            input_folder=booklet_dir,
+            output_folder=out_pdf_dir,
+            project_name="TEST_PROJ",
+            barcode_prefix="TEST",
+            template_config={
+                "total_pages": 3,
+                "skip_pages": 0,
+                "page_no_position": "350,20,230,100"
+            },
+            validate_page_numbers=False # Test fast PDF assembly first
+        )
+
+        self.assertTrue(success, f"PDF generation failed: {msg}")
+        self.assertTrue(os.path.exists(pdf_rep["pdf_location"]))
+        self.assertGreater(os.path.getsize(pdf_rep["pdf_location"]), 500)
+
+
+if __name__ == "__main__":
+    unittest.main()

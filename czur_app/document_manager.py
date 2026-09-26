@@ -1,0 +1,377 @@
+"""
+CZUR Document & Export Manager
+Handles project page collections, thumbnail generation, and multi-format export
+(Searchable PDF, Multi-Page PDF, Word DOCX, Plain Text, Multi-Page TIFF, JPG/PNG)
+"""
+
+import datetime
+import json
+import logging
+import os
+import shutil
+import uuid
+from typing import List, Dict, Any, Optional
+
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    cv2 = None
+    np = None
+
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
+
+try:
+    import docx
+except ImportError:
+    docx = None
+
+try:
+    from reportlab.lib.pagesizes import letter, A4
+    from reportlab.pdfgen import canvas
+    from reportlab.lib.utils import ImageReader
+except ImportError:
+    canvas = None
+
+from .czur_image_processor import CZURImageProcessor, ColorMode
+
+logger = logging.getLogger("CZUR_Doc_Manager")
+
+
+class ScannedPage:
+    """Represents a single scanned page in the active project."""
+    def __init__(self, raw_path: str, processed_path: str, page_num: int):
+        self.id = str(uuid.uuid4())[:8]
+        self.page_num = page_num
+        self.raw_path = raw_path
+        self.processed_path = processed_path
+        self.thumbnail_path = ""
+        self.rotation_angle = 0  # 0, 90, 180, 270
+        self.color_mode = ColorMode.COLOR_ENHANCED
+        self.ocr_data: Optional[Dict[str, Any]] = None
+        self.created_at = datetime.datetime.now().isoformat()
+        self.is_selected = False
+
+    def get_display_image(self) -> Optional["np.ndarray"]:
+        path = self.processed_path if os.path.exists(self.processed_path) else self.raw_path
+        if not os.path.exists(path):
+            return None
+        img = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if img is not None and self.rotation_angle != 0:
+            if self.rotation_angle == 90:
+                img = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
+            elif self.rotation_angle == 180:
+                img = cv2.rotate(img, cv2.ROTATE_180)
+            elif self.rotation_angle == 270:
+                img = cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
+        return img
+
+
+class DocumentManager:
+    """
+    Manages session scans, project directory, page ordering, and document export.
+    """
+    def __init__(self, workspace_dir: Optional[str] = None):
+        self.workspace_dir = workspace_dir or os.path.join(os.path.expanduser("~"), "CZUR_Scans")
+        self.pages: List[ScannedPage] = []
+        self._ensure_dirs()
+
+    def _ensure_dirs(self):
+        os.makedirs(self.workspace_dir, exist_ok=True)
+        self.raw_dir = os.path.join(self.workspace_dir, "raw")
+        self.proc_dir = os.path.join(self.workspace_dir, "processed")
+        self.thumb_dir = os.path.join(self.workspace_dir, "thumbnails")
+        os.makedirs(self.raw_dir, exist_ok=True)
+        os.makedirs(self.proc_dir, exist_ok=True)
+        os.makedirs(self.thumb_dir, exist_ok=True)
+
+    def set_workspace_dir(self, new_dir: str):
+        """Sets a new workspace directory for saving raw, processed, and thumbnail scans."""
+        if not new_dir:
+            return
+        self.workspace_dir = os.path.normpath(new_dir)
+        self._ensure_dirs()
+
+    def add_scanned_image(
+        self,
+        image_input,
+        color_mode: str = ColorMode.COLOR_ENHANCED,
+        remove_fingers: bool = True,
+        auto_deskew: bool = True,
+        auto_crop: bool = True,
+        flatten_curve: bool = False,
+        split_double_pages: bool = False
+    ) -> List[ScannedPage]:
+        """
+        Processes and saves a new scan into the project session.
+        Supports automatic book page splitting.
+        """
+        if isinstance(image_input, str):
+            raw_img = cv2.imdecode(np.fromfile(image_input, dtype=np.uint8), cv2.IMREAD_COLOR)
+        elif isinstance(image_input, np.ndarray):
+            raw_img = image_input
+        else:
+            raise ValueError("Unsupported image type")
+
+        if raw_img is None:
+            raise ValueError("Could not decode image")
+
+        created_pages = []
+        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
+
+        if split_double_pages:
+            # Split book into Left and Right pages
+            left_raw, right_raw = CZURImageProcessor.split_facing_pages(raw_img)
+            
+            # Left Page
+            left_page = self._save_single_page(
+                left_raw, f"{timestamp}_left", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve
+            )
+            created_pages.append(left_page)
+            
+            # Right Page
+            right_page = self._save_single_page(
+                right_raw, f"{timestamp}_right", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve
+            )
+            created_pages.append(right_page)
+        else:
+            page = self._save_single_page(
+                raw_img, timestamp, color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve
+            )
+            created_pages.append(page)
+
+        return created_pages
+
+    def _save_single_page(
+        self,
+        raw_img: "np.ndarray",
+        name_prefix: str,
+        color_mode: str,
+        remove_fingers: bool,
+        auto_deskew: bool,
+        auto_crop: bool,
+        flatten_curve: bool
+    ) -> ScannedPage:
+        raw_filename = f"raw_{name_prefix}.jpg"
+        proc_filename = f"proc_{name_prefix}.jpg"
+        thumb_filename = f"thumb_{name_prefix}.jpg"
+
+        raw_path = os.path.join(self.raw_dir, raw_filename)
+        proc_path = os.path.join(self.proc_dir, proc_filename)
+        thumb_path = os.path.join(self.thumb_dir, thumb_filename)
+
+        # Save Raw Image
+        _, raw_buf = cv2.imencode('.jpg', raw_img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+        raw_buf.tofile(raw_path)
+
+        # Process Image
+        proc_img = CZURImageProcessor.process_scanned_image(
+            raw_img,
+            color_mode=color_mode,
+            remove_fingers=remove_fingers,
+            auto_deskew=auto_deskew,
+            auto_crop=auto_crop,
+            flatten_curve=flatten_curve
+        )
+        _, proc_buf = cv2.imencode('.jpg', proc_img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+        proc_buf.tofile(proc_path)
+
+        # Generate Thumbnail
+        h, w = proc_img.shape[:2]
+        thumb_h = 240
+        thumb_w = int(w * (thumb_h / float(h)))
+        thumb_img = cv2.resize(proc_img, (thumb_w, thumb_h), interpolation=cv2.INTER_AREA)
+        _, thumb_buf = cv2.imencode('.jpg', thumb_img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+        thumb_buf.tofile(thumb_path)
+
+        page_num = len(self.pages) + 1
+        page = ScannedPage(raw_path, proc_path, page_num)
+        page.thumbnail_path = thumb_path
+        page.color_mode = color_mode
+        self.pages.append(page)
+        return page
+
+    def reprocess_page(self, page_index: int, color_mode: str, remove_fingers: bool = True, flatten_curve: bool = False):
+        """Reprocess an existing page from its raw capture."""
+        if 0 <= page_index < len(self.pages):
+            page = self.pages[page_index]
+            raw_img = cv2.imdecode(np.fromfile(page.raw_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if raw_img is not None:
+                proc_img = CZURImageProcessor.process_scanned_image(
+                    raw_img,
+                    color_mode=color_mode,
+                    remove_fingers=remove_fingers,
+                    flatten_curve=flatten_curve
+                )
+                _, proc_buf = cv2.imencode('.jpg', proc_img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+                proc_buf.tofile(page.processed_path)
+                
+                # Update thumbnail
+                h, w = proc_img.shape[:2]
+                thumb_h = 240
+                thumb_w = int(w * (thumb_h / float(h)))
+                thumb_img = cv2.resize(proc_img, (thumb_w, thumb_h), interpolation=cv2.INTER_AREA)
+                _, thumb_buf = cv2.imencode('.jpg', thumb_img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                thumb_buf.tofile(page.thumbnail_path)
+                page.color_mode = color_mode
+
+    def rotate_page(self, page_index: int, delta_angle: int = 90):
+        if 0 <= page_index < len(self.pages):
+            page = self.pages[page_index]
+            page.rotation_angle = (page.rotation_angle + delta_angle) % 360
+
+    def delete_page(self, page_index: int):
+        if 0 <= page_index < len(self.pages):
+            page = self.pages.pop(page_index)
+            # Re-index remaining pages
+            for idx, p in enumerate(self.pages):
+                p.page_num = idx + 1
+
+    def move_page(self, from_index: int, to_index: int):
+        if 0 <= from_index < len(self.pages) and 0 <= to_index < len(self.pages):
+            page = self.pages.pop(from_index)
+            self.pages.insert(to_index, page)
+            for idx, p in enumerate(self.pages):
+                p.page_num = idx + 1
+
+    def clear_project(self):
+        self.pages.clear()
+
+    # -------------------------------------------------------------
+    # Document Exporters
+    # -------------------------------------------------------------
+    def export_pdf(self, output_path: str, include_ocr: bool = True) -> bool:
+        """Export all scanned pages to a high-quality multi-page PDF."""
+        if not self.pages:
+            return False
+
+        try:
+            if canvas is not None:
+                c = canvas.Canvas(output_path, pagesize=A4)
+                a4_w, a4_h = A4
+
+                for page in self.pages:
+                    img = page.get_display_image()
+                    if img is None:
+                        continue
+                        
+                    # Temp save for reportlab
+                    temp_img_path = os.path.join(self.proc_dir, f"temp_pdf_{page.id}.jpg")
+                    _, buf = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+                    buf.tofile(temp_img_path)
+
+                    h, w = img.shape[:2]
+                    # Fit to A4
+                    scale = min(a4_w / w, a4_h / h)
+                    draw_w = w * scale
+                    draw_h = h * scale
+                    pos_x = (a4_w - draw_w) / 2.0
+                    pos_y = (a4_h - draw_h) / 2.0
+
+                    c.drawImage(temp_img_path, pos_x, pos_y, width=draw_w, height=draw_h)
+
+                    # Embed OCR text invisible layer if available
+                    if include_ocr and page.ocr_data and "blocks" in page.ocr_data:
+                        c.setFillColorRGB(0, 0, 0, alpha=0)  # Invisible text layer
+                        for block in page.ocr_data["blocks"]:
+                            text = block.get("text", "")
+                            bbox = block.get("bbox", [])
+                            if text and bbox and len(bbox) >= 4:
+                                bx = pos_x + bbox[0][0] * scale
+                                by = pos_y + draw_h - (bbox[2][1] * scale)
+                                c.drawString(bx, by, text)
+
+                    c.showPage()
+                    try:
+                        os.remove(temp_img_path)
+                    except Exception:
+                        pass
+
+                c.save()
+                return True
+
+            elif Image is not None:
+                # Fallback to PIL PDF export
+                pil_images = []
+                for p in self.pages:
+                    img = p.get_display_image()
+                    if img is not None:
+                        rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+                        pil_images.append(Image.fromarray(rgb))
+                if pil_images:
+                    pil_images[0].save(output_path, "PDF", resolution=300.0, save_all=True, append_images=pil_images[1:])
+                    return True
+        except Exception as e:
+            logger.error(f"Failed to export PDF: {e}")
+            return False
+        return False
+
+    def export_docx(self, output_path: str) -> bool:
+        """Export scanned pages and OCR text into a Word Document."""
+        if docx is None or not self.pages:
+            return False
+
+        try:
+            doc = docx.Document()
+            doc.add_heading('CZUR Scanned Document', level=0)
+
+            for idx, page in enumerate(self.pages):
+                doc.add_heading(f'Page {idx + 1}', level=1)
+                
+                # Embed image
+                img = page.get_display_image()
+                if img is not None:
+                    temp_docx_img = os.path.join(self.proc_dir, f"temp_docx_{page.id}.jpg")
+                    _, buf = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+                    buf.tofile(temp_docx_img)
+                    doc.add_picture(temp_docx_img, width=docx.shared.Inches(5.5))
+                    try:
+                        os.remove(temp_docx_img)
+                    except Exception:
+                        pass
+
+                # Add OCR Text
+                if page.ocr_data and page.ocr_data.get("full_text"):
+                    doc.add_paragraph(page.ocr_data["full_text"])
+                doc.add_page_break()
+
+            doc.save(output_path)
+            return True
+        except Exception as e:
+            logger.error(f"Failed to export DOCX: {e}")
+            return False
+
+    def export_text(self, output_path: str) -> bool:
+        """Export all OCR text into a formatted plain text file."""
+        if not self.pages:
+            return False
+        try:
+            with open(output_path, 'w', encoding='utf-8') as f:
+                for idx, page in enumerate(self.pages):
+                    f.write(f"=== PAGE {idx + 1} ===\n\n")
+                    if page.ocr_data and page.ocr_data.get("full_text"):
+                        f.write(page.ocr_data["full_text"])
+                    else:
+                        f.write("[No OCR text extracted]")
+                    f.write("\n\n" + "=" * 30 + "\n\n")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to export TXT: {e}")
+            return False
+
+    def export_images(self, target_folder: str, format_ext: str = "jpg") -> int:
+        """Export individual high-res images to a target folder."""
+        os.makedirs(target_folder, exist_ok=True)
+        count = 0
+        for idx, page in enumerate(self.pages):
+            img = page.get_display_image()
+            if img is not None:
+                filename = f"Scan_Page_{idx + 1:03d}.{format_ext}"
+                out_path = os.path.join(target_folder, filename)
+                _, buf = cv2.imencode(f'.{format_ext}', img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+                buf.tofile(out_path)
+                count += 1
+        return count

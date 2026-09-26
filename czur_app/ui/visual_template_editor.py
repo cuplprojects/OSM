@@ -1,0 +1,1108 @@
+"""
+Visual Template Editor & Interactive Drawing Canvas for OSM Scanner
+Provides:
+- Interactive multi-layer canvas for drawing:
+  1. Page Crop Dimension Margin (Green)
+  2. Page Number OCR ROI (Sky Blue) with live OCR testing
+  3. Booklet Barcode ROI (Amber) with live Barcode decoding test
+  4. Confidential Blur / Redaction ROI (Rose) with live blur preview
+- Comprehensive parameter configuration:
+  - Total Booklet Pages (e.g. 32)
+  - Printable Page Range (e.g. 1 to 30)
+  - Barcode Availability toggle
+  - Blur Region & Start Pages Count
+  - Unnumbered Skip Cover Pages count
+"""
+
+import os
+import re
+import logging
+from typing import Dict, Any, List, Optional, Tuple
+
+from PyQt6.QtCore import Qt, QRect, QPoint, QSize, pyqtSignal
+from PyQt6.QtGui import (
+    QPainter, QPen, QBrush, QColor, QFont, QPixmap, QImage,
+    QCursor, QMouseEvent, QPaintEvent
+)
+from PyQt6.QtWidgets import (
+    QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QLineEdit, QSpinBox, QCheckBox, QComboBox, QGroupBox, QFormLayout,
+    QFileDialog, QMessageBox, QSplitter, QRadioButton, QButtonGroup,
+    QFrame, QScrollArea, QToolTip
+)
+
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    cv2 = None
+    np = None
+
+from database.connection import get_db_connection
+from services.barcode_reader import BarcodeReader
+from services.page_number_validator import PageNumberValidator
+from czur_app.czur_ocr_engine import CZUROCREngine
+
+logger = logging.getLogger("VisualTemplateEditor")
+
+
+# =============================================================================
+# Interactive ROI Drawing Canvas
+# =============================================================================
+class TemplateDrawingCanvas(QWidget):
+    """
+    Interactive Canvas supporting visual selection and manipulation of:
+    - Page Dimension Crop Margin (GREEN)
+    - Page Number OCR Area (BLUE)
+    - Candidate Barcode ROI (AMBER)
+    - Confidential Blur Mask ROI (ROSE)
+    """
+    roi_changed = pyqtSignal(str, tuple)  # mode, (x, y, w, h) in image pixels
+
+    MODE_NONE = "none"
+    MODE_PAGE_CROP = "page_crop"
+    MODE_PAGE_NO = "page_no"
+    MODE_BARCODE = "barcode"
+    MODE_BLUR = "blur"
+
+    HANDLE_SIZE = 8
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(480, 420)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+        self.current_image_path: Optional[str] = None
+        self.cv_image: Optional[np.ndarray] = None
+        self.pixmap: Optional[QPixmap] = None
+        self.img_w: int = 2400
+        self.img_h: int = 3200
+
+        self.current_mode: str = self.MODE_PAGE_CROP
+        self.preview_blur: bool = False
+
+        # ROIs in Image Coordinate space (x, y, w, h)
+        self.roi_page_crop: Optional[Tuple[int, int, int, int]] = (100, 100, 2200, 3000)
+        self.roi_page_no: Optional[Tuple[int, int, int, int]] = (1850, 150, 350, 160)
+        self.roi_barcode: Optional[Tuple[int, int, int, int]] = (1200, 120, 600, 220)
+        self.roi_blur: Optional[Tuple[int, int, int, int]] = (200, 400, 800, 350)
+        self.has_barcode: bool = True
+
+        # Interaction State
+        self.is_drawing = False
+        self.is_dragging = False
+        self.active_handle = None  # None, 'TL', 'TR', 'BL', 'BR', 'MOVE'
+        self.drag_start_pos = QPoint()
+        self.draw_start_img_pt = None
+        self.drag_orig_rect = None
+
+        # Create default placeholder canvas
+        self._create_placeholder_image()
+
+    def _create_placeholder_image(self):
+        """Generates a high-res sample booklet page template for instant visual feedback."""
+        h, w = 1600, 1200
+        blank = np.full((h, w, 3), 250, dtype=np.uint8)
+        # Add sample borders and booklet mock text
+        cv2.rectangle(blank, (50, 50), (w - 50, h - 50), (210, 210, 210), 2)
+        cv2.putText(blank, "EXAMINATION BOOKLET - SAMPLE TEMPLATE", (120, 120), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (80, 80, 80), 2)
+        cv2.putText(blank, "Page No: 01", (w - 240, 120), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (20, 20, 180), 2)
+        cv2.rectangle(blank, (w - 380, 70), (w - 60, 210), (220, 180, 100), 1)
+        
+        # Sample barcode graphic
+        cv2.putText(blank, "BARCODE: *EXAM-2026-B1001*", (w // 2 - 200, 110), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (120, 80, 20), 1)
+        for i in range(25):
+            bx = (w // 2 - 190) + i * 14
+            bw = 4 if i % 3 == 0 else (2 if i % 2 == 0 else 7)
+            cv2.rectangle(blank, (bx, 130), (bx + bw, 210), (30, 30, 30), -1)
+
+        # Candidate Details area (for blur sample)
+        cv2.rectangle(blank, (100, 280), (550, 500), (200, 200, 200), 1)
+        cv2.putText(blank, "Candidate Roll No: 2026-ENG-89104", (110, 320), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (50, 50, 50), 1)
+        cv2.putText(blank, "Subject: Computer Science (CS-201)", (110, 360), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (50, 50, 50), 1)
+        cv2.putText(blank, "Exam Center Code: 0492-North", (110, 400), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (50, 50, 50), 1)
+
+        # Mock Answer lines
+        for y in range(560, h - 120, 40):
+            cv2.line(blank, (100, y), (w - 100, y), (225, 230, 235), 1)
+
+        self.cv_image = blank
+        self.img_h, self.img_w = h, w
+        self.roi_page_crop = (40, 40, w - 80, h - 80)
+        self.roi_page_no = (w - 380, 70, 320, 140)
+        self.roi_barcode = (w // 2 - 210, 70, 420, 160)
+        self.roi_blur = (90, 270, 480, 240)
+        self._update_pixmap()
+
+    def load_image(self, image_path: str):
+        """Loads a real scanned image into the canvas."""
+        if not os.path.exists(image_path):
+            return False
+        try:
+            img = cv2.imdecode(np.fromfile(image_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if img is None:
+                return False
+            self.cv_image = img
+            self.current_image_path = image_path
+            self.img_h, self.img_w = img.shape[:2]
+
+            # Adjust default ROIs relative to real resolution
+            self.roi_page_crop = (int(self.img_w * 0.03), int(self.img_h * 0.02), int(self.img_w * 0.94), int(self.img_h * 0.96))
+            self.roi_page_no = (int(self.img_w * 0.70), int(self.img_h * 0.02), int(self.img_w * 0.26), int(self.img_h * 0.10))
+            self.roi_barcode = (int(self.img_w * 0.35), int(self.img_h * 0.02), int(self.img_w * 0.32), int(self.img_h * 0.10))
+            self.roi_blur = (int(self.img_w * 0.08), int(self.img_h * 0.10), int(self.img_w * 0.40), int(self.img_h * 0.18))
+
+            self._update_pixmap()
+            self.update()
+            return True
+        except Exception as e:
+            logger.error(f"Error loading canvas image: {e}")
+            return False
+
+    def load_from_cv_frame(self, frame: np.ndarray):
+        """Loads an OpenCV BGR frame directly (e.g. from camera)."""
+        if frame is None:
+            return
+        self.cv_image = frame.copy()
+        self.current_image_path = None
+        self.img_h, self.img_w = frame.shape[:2]
+        self._update_pixmap()
+        self.update()
+
+    def _update_pixmap(self):
+        if self.cv_image is None:
+            return
+        rgb = cv2.cvtColor(self.cv_image, cv2.COLOR_BGR2RGB)
+        h, w, ch = rgb.shape
+        q_img = QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888)
+        self.pixmap = QPixmap.fromImage(q_img)
+
+    def set_mode(self, mode: str):
+        self.current_mode = mode
+        self.update()
+
+    def set_has_barcode(self, val: bool):
+        self.has_barcode = val
+        self.update()
+
+    def set_preview_blur(self, val: bool):
+        self.preview_blur = val
+        self.update()
+
+    # -------------------------------------------------------------
+    # Coordinate Transforms
+    # -------------------------------------------------------------
+    def _get_display_geometry(self) -> Tuple[int, int, int, int, float]:
+        """Calculates image draw rectangle and scale factor within canvas widget."""
+        if not self.pixmap or self.pixmap.isNull():
+            return 0, 0, self.width(), self.height(), 1.0
+
+        canvas_w = self.width()
+        canvas_h = self.height()
+        img_w = float(self.img_w)
+        img_h = float(self.img_h)
+
+        scale = min(canvas_w / img_w, canvas_h / img_h)
+        disp_w = int(img_w * scale)
+        disp_h = int(img_h * scale)
+        offset_x = (canvas_w - disp_w) // 2
+        offset_y = (canvas_h - disp_h) // 2
+
+        return offset_x, offset_y, disp_w, disp_h, scale
+
+    def img_to_canvas_rect(self, roi: Optional[Tuple[int, int, int, int]]) -> Optional[QRect]:
+        if not roi:
+            return None
+        ox, oy, dw, dh, scale = self._get_display_geometry()
+        rx, ry, rw, rh = roi
+        cx = int(ox + rx * scale)
+        cy = int(oy + ry * scale)
+        cw = int(rw * scale)
+        ch = int(rh * scale)
+        return QRect(cx, cy, cw, ch)
+
+    def canvas_pt_to_img(self, pt: QPoint) -> Tuple[int, int]:
+        ox, oy, dw, dh, scale = self._get_display_geometry()
+        if scale <= 0:
+            return 0, 0
+        ix = int((pt.x() - ox) / scale)
+        iy = int((pt.y() - oy) / scale)
+        ix = max(0, min(self.img_w, ix))
+        iy = max(0, min(self.img_h, iy))
+        return ix, iy
+
+    # -------------------------------------------------------------
+    # Get active ROI reference
+    # -------------------------------------------------------------
+    def _get_active_roi(self) -> Optional[Tuple[int, int, int, int]]:
+        if self.current_mode == self.MODE_PAGE_CROP:
+            return self.roi_page_crop
+        elif self.current_mode == self.MODE_PAGE_NO:
+            return self.roi_page_no
+        elif self.current_mode == self.MODE_BARCODE and self.has_barcode:
+            return self.roi_barcode
+        elif self.current_mode == self.MODE_BLUR:
+            return self.roi_blur
+        return None
+
+    def _set_active_roi(self, roi: Tuple[int, int, int, int]):
+        # Normalize (x, y, w, h)
+        x, y, w, h = roi
+        if w < 0:
+            x += w
+            w = abs(w)
+        if h < 0:
+            y += h
+            h = abs(h)
+        norm_roi = (max(0, x), max(0, y), min(w, self.img_w - x), min(h, self.img_h - y))
+
+        if self.current_mode == self.MODE_PAGE_CROP:
+            self.roi_page_crop = norm_roi
+        elif self.current_mode == self.MODE_PAGE_NO:
+            self.roi_page_no = norm_roi
+        elif self.current_mode == self.MODE_BARCODE:
+            self.roi_barcode = norm_roi
+        elif self.current_mode == self.MODE_BLUR:
+            self.roi_blur = norm_roi
+
+        self.roi_changed.emit(self.current_mode, norm_roi)
+        self.update()
+
+    # -------------------------------------------------------------
+    # Mouse Interaction for Resizing & Drawing
+    # -------------------------------------------------------------
+    def mousePressEvent(self, event: QMouseEvent):
+        if event.button() == Qt.MouseButton.LeftButton:
+            active_rect = self.img_to_canvas_rect(self._get_active_roi())
+            pos = event.pos()
+
+            if active_rect and active_rect.isValid():
+                # Check handle hits
+                handle = self._get_handle_at(pos, active_rect)
+                if handle:
+                    self.is_dragging = True
+                    self.active_handle = handle
+                    self.drag_start_pos = pos
+                    self.drag_orig_rect = self._get_active_roi()
+                    return
+
+            # Start drawing new box in current mode
+            self.is_drawing = True
+            self.draw_start_img_pt = self.canvas_pt_to_img(pos)
+            self._set_active_roi((self.draw_start_img_pt[0], self.draw_start_img_pt[1], 10, 10))
+
+    def mouseMoveEvent(self, event: QMouseEvent):
+        pos = event.pos()
+        if self.is_drawing and self.draw_start_img_pt:
+            curr_x, curr_y = self.canvas_pt_to_img(pos)
+            sx, sy = self.draw_start_img_pt
+            x = min(sx, curr_x)
+            y = min(sy, curr_y)
+            w = abs(curr_x - sx)
+            h = abs(curr_y - sy)
+            self._set_active_roi((x, y, w, h))
+
+        elif self.is_dragging and self.drag_orig_rect:
+            ox, oy, dw, dh, scale = self._get_display_geometry()
+            dx = int((pos.x() - self.drag_start_pos.x()) / scale)
+            dy = int((pos.y() - self.drag_start_pos.y()) / scale)
+            rx, ry, rw, rh = self.drag_orig_rect
+
+            if self.active_handle == "MOVE":
+                self._set_active_roi((rx + dx, ry + dy, rw, rh))
+            elif self.active_handle == "TL":
+                self._set_active_roi((rx + dx, ry + dy, rw - dx, rh - dy))
+            elif self.active_handle == "TR":
+                self._set_active_roi((rx, ry + dy, rw + dx, rh - dy))
+            elif self.active_handle == "BL":
+                self._set_active_roi((rx + dx, ry, rw - dx, rh + dy))
+            elif self.active_handle == "BR":
+                self._set_active_roi((rx, ry, rw + dx, rh + dy))
+
+        else:
+            # Update cursor shape
+            active_rect = self.img_to_canvas_rect(self._get_active_roi())
+            if active_rect:
+                h = self._get_handle_at(pos, active_rect)
+                if h in ("TL", "BR"):
+                    self.setCursor(QCursor(Qt.CursorShape.SizeFDiagCursor))
+                elif h in ("TR", "BL"):
+                    self.setCursor(QCursor(Qt.CursorShape.SizeBDiagCursor))
+                elif h == "MOVE":
+                    self.setCursor(QCursor(Qt.CursorShape.SizeAllCursor))
+                else:
+                    self.setCursor(QCursor(Qt.CursorShape.CrossCursor))
+            else:
+                self.setCursor(QCursor(Qt.CursorShape.CrossCursor))
+
+    def mouseReleaseEvent(self, event: QMouseEvent):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.is_drawing = False
+            self.is_dragging = False
+            self.active_handle = None
+            self.draw_start_img_pt = None
+            self.drag_orig_rect = None
+
+    def _get_handle_at(self, pos: QPoint, q_rect: QRect) -> Optional[str]:
+        hs = self.HANDLE_SIZE + 4
+        tl = QRect(q_rect.left() - hs // 2, q_rect.top() - hs // 2, hs, hs)
+        tr = QRect(q_rect.right() - hs // 2, q_rect.top() - hs // 2, hs, hs)
+        bl = QRect(q_rect.left() - hs // 2, q_rect.bottom() - hs // 2, hs, hs)
+        br = QRect(q_rect.right() - hs // 2, q_rect.bottom() - hs // 2, hs, hs)
+
+        if tl.contains(pos):
+            return "TL"
+        if tr.contains(pos):
+            return "TR"
+        if bl.contains(pos):
+            return "BL"
+        if br.contains(pos):
+            return "BR"
+        if q_rect.contains(pos):
+            return "MOVE"
+        return None
+
+    # -------------------------------------------------------------
+    # Painting
+    # -------------------------------------------------------------
+    def paintEvent(self, event: QPaintEvent):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # Background
+        painter.fillRect(self.rect(), QColor("#0f172a"))
+
+        ox, oy, dw, dh, scale = self._get_display_geometry()
+
+        # Draw Base Image
+        if self.pixmap and not self.pixmap.isNull():
+            target_rect = QRect(ox, oy, dw, dh)
+            painter.drawPixmap(target_rect, self.pixmap)
+
+        # Draw Blur Simulation if active
+        if self.preview_blur and self.roi_blur:
+            b_rect = self.img_to_canvas_rect(self.roi_blur)
+            if b_rect and b_rect.isValid():
+                painter.save()
+                painter.setBrush(QBrush(QColor(15, 23, 42, 235)))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.drawRect(b_rect)
+                painter.setPen(QColor("#f43f5e"))
+                painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+                painter.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, "REDACTED / BLURRED")
+                painter.restore()
+
+        # 1. Draw Page Crop Margin (Green)
+        self._draw_roi_box(
+            painter, self.roi_page_crop,
+            color=QColor("#10b981"),
+            label="[5a] Page Dimension Margin",
+            is_active=(self.current_mode == self.MODE_PAGE_CROP),
+            dashed=True
+        )
+
+        # 2. Draw Page Number OCR ROI (Sky Blue)
+        self._draw_roi_box(
+            painter, self.roi_page_no,
+            color=QColor("#0284c7"),
+            label="[5b] Page No OCR ROI",
+            is_active=(self.current_mode == self.MODE_PAGE_NO)
+        )
+
+        # 3. Draw Barcode ROI (Amber)
+        if self.has_barcode:
+            self._draw_roi_box(
+                painter, self.roi_barcode,
+                color=QColor("#f59e0b"),
+                label="[5f] Booklet Barcode ROI",
+                is_active=(self.current_mode == self.MODE_BARCODE)
+            )
+
+        # 4. Draw Confidential Blur ROI (Rose)
+        if self.roi_blur:
+            is_full = (self.roi_blur[0] == 0 and self.roi_blur[1] == 0 and self.roi_blur[2] >= self.img_w - 50 and self.roi_blur[3] >= self.img_h - 50)
+            blur_lbl = "[5g] FULL Page Confidential Blur (Page 1 Cover)" if is_full else "[5g] Starting Blur / Mask ROI"
+            self._draw_roi_box(
+                painter, self.roi_blur,
+                color=QColor("#f43f5e"),
+                label=blur_lbl,
+                is_active=(self.current_mode == self.MODE_BLUR),
+                fill_alpha=60
+            )
+
+        painter.end()
+
+
+    def _draw_roi_box(
+        self,
+        painter: QPainter,
+        roi: Optional[Tuple[int, int, int, int]],
+        color: QColor,
+        label: str,
+        is_active: bool = False,
+        dashed: bool = False,
+        fill_alpha: int = 25
+    ):
+        q_rect = self.img_to_canvas_rect(roi)
+        if not q_rect or not q_rect.isValid():
+            return
+
+        painter.save()
+
+        # Semi-transparent fill
+        fill_color = QColor(color.red(), color.green(), color.blue(), fill_alpha if not is_active else fill_alpha + 30)
+        painter.fillRect(q_rect, fill_color)
+
+        # Outline
+        pen = QPen(color, 2 if is_active else 1)
+        if dashed:
+            pen.setStyle(Qt.PenStyle.DashLine)
+        painter.setPen(pen)
+        painter.drawRect(q_rect)
+
+        # Header Badge / Tag
+        badge_h = 20
+        badge_rect = QRect(q_rect.left(), max(0, q_rect.top() - badge_h), max(160, len(label) * 7 + 14), badge_h)
+        painter.fillRect(badge_rect, color)
+        painter.setPen(QColor("#ffffff"))
+        painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, label)
+
+        # Draw Drag Handles if active
+        if is_active:
+            hs = self.HANDLE_SIZE
+            painter.setBrush(QBrush(QColor("#ffffff")))
+            painter.setPen(QPen(color, 2))
+            painter.drawRect(q_rect.left() - hs // 2, q_rect.top() - hs // 2, hs, hs)
+            painter.drawRect(q_rect.right() - hs // 2, q_rect.top() - hs // 2, hs, hs)
+            painter.drawRect(q_rect.left() - hs // 2, q_rect.bottom() - hs // 2, hs, hs)
+            painter.drawRect(q_rect.right() - hs // 2, q_rect.bottom() - hs // 2, hs, hs)
+
+        painter.restore()
+
+
+# =============================================================================
+# Full Visual Template Editor Dialog
+# =============================================================================
+class VisualTemplateEditorDialog(QDialog):
+    """
+    State-of-the-Art Visual Template Creator & Editor fulfilling requirements 5a to 5h.
+    Supports editing existing templates and creating new ones.
+    """
+    def __init__(self, template_data: Optional[Dict[str, Any]] = None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("🎨 Interactive Visual Template Editor & Creator (OSM)")
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMaximizeButtonHint | Qt.WindowType.WindowMinimizeButtonHint)
+        self.setMinimumSize(1240, 780)
+        self.resize(1320, 840)
+        self.template_data = dict(template_data) if template_data else {}
+        self.ocr_engine = CZUROCREngine()
+        self._is_populating = False
+
+        self._setup_ui()
+        self._populate_template_selector()
+        self._load_initial_data()
+
+    def _setup_ui(self):
+        main_layout = QHBoxLayout(self)
+        main_layout.setContentsMargins(12, 12, 12, 12)
+        main_layout.setSpacing(14)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+
+        # -------------------------------------------------------------
+        # LEFT PANEL: Interactive Canvas & Drawing Toolbar
+        # -------------------------------------------------------------
+        canvas_panel = QWidget()
+        canvas_layout = QVBoxLayout(canvas_panel)
+        canvas_layout.setContentsMargins(0, 0, 0, 0)
+        canvas_layout.setSpacing(8)
+
+        # Top Canvas Toolbar
+        top_bar = QHBoxLayout()
+        self.btn_load_img = QPushButton("📁 Load Sample Scan Image")
+        self.btn_load_img.setStyleSheet("background-color: #334155; color: white; font-weight: bold; padding: 6px 12px;")
+        self.btn_load_img.clicked.connect(self._browse_sample_image)
+        top_bar.addWidget(self.btn_load_img)
+
+        self.btn_test_ocr = QPushButton("🔍 [5b] Test OCR Page No")
+        self.btn_test_ocr.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 6px 12px;")
+        self.btn_test_ocr.clicked.connect(self._test_ocr_page_number)
+        top_bar.addWidget(self.btn_test_ocr)
+
+        self.btn_test_bc = QPushButton("⚡ [5f] Test Read Barcode")
+        self.btn_test_bc.setStyleSheet("background-color: #d97706; color: white; font-weight: bold; padding: 6px 12px;")
+        self.btn_test_bc.clicked.connect(self._test_read_barcode)
+        top_bar.addWidget(self.btn_test_bc)
+
+        self.chk_preview_blur = QCheckBox("👁 [5g] Preview Blur")
+        self.chk_preview_blur.toggled.connect(lambda v: self.canvas.set_preview_blur(v))
+        top_bar.addWidget(self.chk_preview_blur)
+
+        top_bar.addStretch()
+        canvas_layout.addLayout(top_bar)
+
+        # Mode Selection Bar
+        mode_bar = QHBoxLayout()
+        mode_lbl = QLabel("Active Draw Tool:")
+        mode_lbl.setStyleSheet("font-weight: bold; color: #94a3b8;")
+        mode_bar.addWidget(mode_lbl)
+
+        self.btn_group_modes = QButtonGroup(self)
+
+        self.rad_page_crop = QRadioButton("🟩 [5a] Page Dimension")
+        self.rad_page_crop.setChecked(True)
+        self.rad_page_crop.toggled.connect(lambda c: self._set_canvas_mode(TemplateDrawingCanvas.MODE_PAGE_CROP) if c else None)
+        self.btn_group_modes.addButton(self.rad_page_crop)
+        mode_bar.addWidget(self.rad_page_crop)
+
+        self.rad_page_no = QRadioButton("🟦 [5b] Page No Area")
+        self.rad_page_no.toggled.connect(lambda c: self._set_canvas_mode(TemplateDrawingCanvas.MODE_PAGE_NO) if c else None)
+        self.btn_group_modes.addButton(self.rad_page_no)
+        mode_bar.addWidget(self.rad_page_no)
+
+        self.rad_barcode = QRadioButton("🟧 [5f] Barcode Area")
+        self.rad_barcode.toggled.connect(lambda c: self._set_canvas_mode(TemplateDrawingCanvas.MODE_BARCODE) if c else None)
+        self.btn_group_modes.addButton(self.rad_barcode)
+        mode_bar.addWidget(self.rad_barcode)
+
+        self.rad_blur = QRadioButton("🟥 [5g] Starting Blur Area")
+        self.rad_blur.toggled.connect(lambda c: self._set_canvas_mode(TemplateDrawingCanvas.MODE_BLUR) if c else None)
+        self.btn_group_modes.addButton(self.rad_blur)
+        mode_bar.addWidget(self.rad_blur)
+
+        mode_bar.addStretch()
+        canvas_layout.addLayout(mode_bar)
+
+        # Canvas Widget
+        self.canvas = TemplateDrawingCanvas()
+        self.canvas.roi_changed.connect(self._on_canvas_roi_changed)
+        canvas_layout.addWidget(self.canvas, 1)
+
+        # Live Results Feedback Banner
+        self.lbl_feedback = QLabel("💡 Tip: Click and drag on the image canvas to draw or resize margins.")
+        self.lbl_feedback.setStyleSheet("background-color: #1e293b; color: #38bdf8; padding: 6px 12px; border-radius: 4px;")
+        canvas_layout.addWidget(self.lbl_feedback)
+
+        splitter.addWidget(canvas_panel)
+
+        # -------------------------------------------------------------
+        # RIGHT PANEL: Configuration Parameters & Save
+        # -------------------------------------------------------------
+        right_panel = QWidget()
+        right_panel.setMinimumWidth(480)
+        right_layout = QVBoxLayout(right_panel)
+        right_layout.setContentsMargins(4, 0, 4, 0)
+        right_layout.setSpacing(10)
+
+        # Template Switcher Card
+        selector_card = QGroupBox("📑 Template Selection")
+        selector_layout = QVBoxLayout(selector_card)
+        selector_layout.setContentsMargins(10, 10, 10, 10)
+        selector_layout.setSpacing(8)
+
+        sel_row = QHBoxLayout()
+        sel_lbl = QLabel("Template:")
+        sel_lbl.setStyleSheet("font-weight: bold; color: #e2e8f0;")
+        self.combo_select_template = QComboBox()
+        self.combo_select_template.setMinimumHeight(32)
+        self.combo_select_template.currentIndexChanged.connect(self._on_template_selector_changed)
+
+        self.btn_new_tpl_mode = QPushButton("➕ Create New")
+        self.btn_new_tpl_mode.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 6px 12px;")
+        self.btn_new_tpl_mode.clicked.connect(self._reset_to_new_template)
+
+        sel_row.addWidget(sel_lbl)
+        sel_row.addWidget(self.combo_select_template, 1)
+        sel_row.addWidget(self.btn_new_tpl_mode)
+        selector_layout.addLayout(sel_row)
+
+        self.lbl_mode_badge = QLabel("✏️ Editing Template")
+        self.lbl_mode_badge.setStyleSheet("font-size: 12px; font-weight: bold; color: #38bdf8; padding: 4px 8px; background-color: #0f172a; border-radius: 4px;")
+        selector_layout.addWidget(self.lbl_mode_badge)
+
+        right_layout.addWidget(selector_card)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+
+        container = QWidget()
+        form_layout = QFormLayout(container)
+        form_layout.setContentsMargins(10, 10, 10, 10)
+        form_layout.setSpacing(14)
+        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+
+        # Template Header
+        header_lbl = QLabel("⚙ Template Specifications")
+        header_lbl.setStyleSheet("font-size: 15px; font-weight: bold; color: #38bdf8; margin-bottom: 4px;")
+        form_layout.addRow(header_lbl)
+
+        # 1. Template Name
+        self.txt_tpl_name = QLineEdit("Standard 32-Page Booklet")
+        self.txt_tpl_name.setMinimumHeight(32)
+        form_layout.addRow("Template Name:*", self.txt_tpl_name)
+
+        # 5a. Page Dimension Preset & Crop Coordinates
+        self.combo_page_size = QComboBox()
+        self.combo_page_size.addItems(["A4", "Letter", "Legal", "Custom Crop"])
+        self.combo_page_size.setMinimumHeight(32)
+        form_layout.addRow("Page Preset (5a):", self.combo_page_size)
+
+        self.txt_crop_margin = QLineEdit("100,100,2200,3000")
+        self.txt_crop_margin.setMinimumHeight(32)
+        self.txt_crop_margin.setToolTip("Crop Bounding Box (x,y,w,h) in pixels drawn on canvas")
+        self.txt_crop_margin.textChanged.connect(self._on_txt_crop_changed)
+        form_layout.addRow("Page Crop Margin (5a):", self.txt_crop_margin)
+
+        # 5b. Page Number ROI
+        self.txt_page_no_pos = QLineEdit("1850,150,350,160")
+        self.txt_page_no_pos.setMinimumHeight(32)
+        self.txt_page_no_pos.setToolTip("Page Number OCR ROI (x,y,w,h)")
+        self.txt_page_no_pos.textChanged.connect(self._on_txt_page_no_changed)
+        form_layout.addRow("Page No Area (5b):", self.txt_page_no_pos)
+
+        # 5c. Total Pages in Booklet
+        self.spin_total_pages = QSpinBox()
+        self.spin_total_pages.setRange(1, 500)
+        self.spin_total_pages.setValue(32)
+        self.spin_total_pages.setMinimumHeight(32)
+        self.spin_total_pages.valueChanged.connect(self._on_total_or_skip_changed)
+        form_layout.addRow("Total Pages in Booklet (5c):*", self.spin_total_pages)
+
+        # 5h. Number of pages to skip (where page number is not printed)
+        self.spin_skip_pages = QSpinBox()
+        self.spin_skip_pages.setRange(0, 20)
+        self.spin_skip_pages.setValue(1)
+        self.spin_skip_pages.setMinimumHeight(32)
+        self.spin_skip_pages.setToolTip("Number of unnumbered cover/instruction pages to skip from start before counting page 1")
+        self.spin_skip_pages.valueChanged.connect(self._on_total_or_skip_changed)
+        form_layout.addRow("Skip Cover Pages (5h):", self.spin_skip_pages)
+
+        # 5d. Page Number Range
+        range_box = QHBoxLayout()
+        range_box.setSpacing(8)
+        self.spin_range_start = QSpinBox()
+        self.spin_range_start.setRange(1, 500)
+        self.spin_range_start.setValue(1)
+        self.spin_range_start.setMinimumHeight(32)
+        self.spin_range_end = QSpinBox()
+        self.spin_range_end.setRange(1, 500)
+        self.spin_range_end.setValue(30)
+        self.spin_range_end.setMinimumHeight(32)
+        range_lbl_to = QLabel("to")
+        range_lbl_to.setStyleSheet("color: #94a3b8; font-weight: bold;")
+        range_box.addWidget(self.spin_range_start, 1)
+        range_box.addWidget(range_lbl_to)
+        range_box.addWidget(self.spin_range_end, 1)
+        form_layout.addRow("Page No Range (5d):*", range_box)
+
+        # 5e. Barcode Available Toggle
+        self.chk_has_barcode = QCheckBox("Barcode Available in Booklet (5e)")
+        self.chk_has_barcode.setChecked(True)
+        self.chk_has_barcode.setStyleSheet("font-weight: bold; color: #f8fafc;")
+        self.chk_has_barcode.toggled.connect(self._toggle_barcode_availability)
+        form_layout.addRow("", self.chk_has_barcode)
+
+        # 5f. Barcode ROI Block
+        self.txt_barcode_pos = QLineEdit("1200,120,600,220")
+        self.txt_barcode_pos.setMinimumHeight(32)
+        self.txt_barcode_pos.setToolTip("Booklet candidate barcode ROI (x,y,w,h)")
+        self.txt_barcode_pos.textChanged.connect(self._on_txt_barcode_changed)
+        form_layout.addRow("Barcode ROI Area (5f):", self.txt_barcode_pos)
+
+        # 5g. Blur / Redact Area from start
+        blur_row = QHBoxLayout()
+        blur_row.setSpacing(6)
+        self.txt_blur_pos = QLineEdit("FULL")
+        self.txt_blur_pos.setMinimumHeight(32)
+        self.txt_blur_pos.setToolTip("Area to blur/redact on initial pages (type FULL for whole page or x,y,w,h for custom area)")
+        self.txt_blur_pos.textChanged.connect(self._on_txt_blur_changed)
+
+        self.btn_blur_full = QPushButton("⬛ Full Page")
+        self.btn_blur_full.setToolTip("Set confidential blur to mask the entire page")
+        self.btn_blur_full.setStyleSheet("background-color: #334155; color: #f8fafc; font-weight: bold; padding: 4px 10px; font-size: 11px; border-radius: 4px; border: 1px solid #475569;")
+        self.btn_blur_full.clicked.connect(lambda: self.txt_blur_pos.setText("FULL"))
+
+        blur_row.addWidget(self.txt_blur_pos, 1)
+        blur_row.addWidget(self.btn_blur_full)
+        form_layout.addRow("Confidential Blur Area (5g):", blur_row)
+
+        self.spin_blur_pages = QSpinBox()
+        self.spin_blur_pages.setRange(0, 10)
+        self.spin_blur_pages.setValue(1)
+        self.spin_blur_pages.setMinimumHeight(32)
+        self.spin_blur_pages.setToolTip("Number of starting pages to apply blur masking (e.g. 1 for cover page only)")
+        self.spin_blur_pages.valueChanged.connect(self._on_blur_pages_changed)
+        form_layout.addRow("Blur First N Pages (5g):", self.spin_blur_pages)
+
+
+        scroll.setWidget(container)
+        right_layout.addWidget(scroll, 1)
+
+        # Dialog Buttons
+        btn_box = QHBoxLayout()
+        btn_box.setSpacing(10)
+        self.btn_cancel = QPushButton("Cancel")
+        self.btn_cancel.setMinimumHeight(36)
+        self.btn_cancel.clicked.connect(self.reject)
+
+        self.btn_save_as_new = QPushButton("➕ Save as New")
+        self.btn_save_as_new.setMinimumHeight(36)
+        self.btn_save_as_new.setStyleSheet("background-color: #3b82f6; color: white; font-weight: bold; padding: 8px 14px; border-radius: 4px;")
+        self.btn_save_as_new.clicked.connect(lambda: self._save_template(as_new=True))
+
+        self.btn_save = QPushButton("💾 Update Template")
+        self.btn_save.setMinimumHeight(36)
+        self.btn_save.setStyleSheet("background-color: #10b981; color: white; font-weight: bold; padding: 8px 18px; font-size: 13px; border-radius: 4px;")
+        self.btn_save.clicked.connect(lambda: self._save_template(as_new=False))
+
+        btn_box.addWidget(self.btn_cancel)
+        btn_box.addStretch()
+        btn_box.addWidget(self.btn_save_as_new)
+        btn_box.addWidget(self.btn_save)
+        right_layout.addLayout(btn_box)
+
+        splitter.addWidget(right_panel)
+        splitter.setStretchFactor(0, 5)
+        splitter.setStretchFactor(1, 4)
+
+        main_layout.addWidget(splitter)
+
+    # -------------------------------------------------------------
+    # Selector & Data Population
+    # -------------------------------------------------------------
+    def _populate_template_selector(self):
+        self._is_populating = True
+        self.combo_select_template.clear()
+        self.combo_select_template.addItem("➕ [Create New Template]", -1)
+
+        db = get_db_connection()
+        templates = db.get_templates()
+        selected_idx = 0
+        target_id = self.template_data.get("template_id")
+
+        for idx, tpl in enumerate(templates):
+            item_text = f"ID: {tpl['template_id']} - {tpl['template_name']}"
+            self.combo_select_template.addItem(item_text, tpl["template_id"])
+            if target_id and tpl["template_id"] == target_id:
+                selected_idx = idx + 1
+
+        self.combo_select_template.setCurrentIndex(selected_idx)
+        self._is_populating = False
+
+    def _on_template_selector_changed(self, index: int):
+        if self._is_populating or index < 0:
+            return
+
+        tpl_id = self.combo_select_template.currentData()
+        if tpl_id == -1 or tpl_id is None:
+            self._reset_to_new_template()
+        else:
+            db = get_db_connection()
+            tpl = db.get_template_by_id(tpl_id)
+            if tpl:
+                self.template_data = dict(tpl)
+                self._load_initial_data()
+
+    def _reset_to_new_template(self):
+        self.template_data = {
+            "template_id": None,
+            "template_name": "New Custom Booklet Template",
+            "total_pages": 32,
+            "skip_pages": 1,
+            "page_range": "1-30",
+            "page_dimension": "A4:100,100,2200,3000",
+            "page_no_position": "1850,150,350,160",
+            "has_barcode": True,
+            "barcode_dimensions": "1200,120,600,220",
+            "blur_area": "200,400,800,350",
+            "blur_pages_count": 1
+        }
+        self._is_populating = True
+        self.combo_select_template.setCurrentIndex(0)
+        self._is_populating = False
+        self._load_initial_data()
+
+    def _load_initial_data(self):
+        if not self.template_data:
+            self._reset_to_new_template()
+            return
+
+        tpl_id = self.template_data.get("template_id")
+        name = self.template_data.get("template_name", "Standard Booklet")
+        self.txt_tpl_name.setText(name)
+        self.spin_total_pages.setValue(int(self.template_data.get("total_pages", 32)))
+        self.spin_skip_pages.setValue(int(self.template_data.get("skip_pages", 0)))
+        
+        # Range parsing e.g. "1-30"
+        p_range = str(self.template_data.get("page_range", "1-32"))
+        m = re.match(r"(\d+)\s*[-to]+\s*(\d+)", p_range)
+        if m:
+            self.spin_range_start.setValue(int(m.group(1)))
+            self.spin_range_end.setValue(int(m.group(2)))
+
+        # Parse Page Dimension
+        page_dim = str(self.template_data.get("page_dimension", "A4:100,100,2200,3000"))
+        if ":" in page_dim:
+            preset, crop_str = page_dim.split(":", 1)
+            idx = self.combo_page_size.findText(preset)
+            if idx >= 0:
+                self.combo_page_size.setCurrentIndex(idx)
+            self.txt_crop_margin.setText(crop_str)
+        else:
+            idx = self.combo_page_size.findText(page_dim)
+            if idx >= 0:
+                self.combo_page_size.setCurrentIndex(idx)
+
+        if self.template_data.get("page_no_position"):
+            self.txt_page_no_pos.setText(str(self.template_data["page_no_position"]))
+        if self.template_data.get("barcode_dimensions"):
+            self.txt_barcode_pos.setText(str(self.template_data["barcode_dimensions"]))
+
+        blur_cnt = int(self.template_data.get("blur_pages_count", 1) or 0)
+        self.spin_blur_pages.setValue(blur_cnt)
+        blur_val = str(self.template_data.get("blur_area", "FULL") or "").strip().upper()
+        if blur_cnt >= 1 or blur_val in ("FULL", "FULL_PAGE", "ALL", "ALL_PAGE", "PAGE", ""):
+            self.txt_blur_pos.setText("FULL")
+            self.canvas.roi_blur = (0, 0, self.canvas.img_w, self.canvas.img_h)
+        else:
+            self.txt_blur_pos.setText(blur_val)
+            blur_roi = BarcodeReader.parse_roi(blur_val)
+            if blur_roi:
+                self.canvas.roi_blur = blur_roi
+
+        has_bc = bool(self.template_data.get("has_barcode", True))
+        self.chk_has_barcode.setChecked(has_bc)
+        self._toggle_barcode_availability(has_bc)
+
+        # Update Canvas ROIs explicitly
+        crop_roi = BarcodeReader.parse_roi(self.txt_crop_margin.text())
+        if crop_roi:
+            self.canvas.roi_page_crop = crop_roi
+
+        pno_roi = BarcodeReader.parse_roi(self.txt_page_no_pos.text())
+        if pno_roi:
+            self.canvas.roi_page_no = pno_roi
+
+        bc_roi = BarcodeReader.parse_roi(self.txt_barcode_pos.text())
+        if bc_roi:
+            self.canvas.roi_barcode = bc_roi
+
+        self.canvas.update()
+
+        # Update UI state & button captions
+        if tpl_id:
+            self.lbl_mode_badge.setText(f"✏️ Editing Template: {name} (ID: {tpl_id})")
+            self.lbl_mode_badge.setStyleSheet("font-size: 12px; font-weight: bold; color: #38bdf8; padding: 4px 8px; background-color: #0f172a; border: 1px solid #0284c7; border-radius: 4px;")
+            self.btn_save.setText("💾 Update Template")
+            self.btn_save_as_new.setVisible(True)
+        else:
+            self.lbl_mode_badge.setText("✨ Creating New Template")
+            self.lbl_mode_badge.setStyleSheet("font-size: 12px; font-weight: bold; color: #34d399; padding: 4px 8px; background-color: #064e3b; border: 1px solid #10b981; border-radius: 4px;")
+            self.btn_save.setText("💾 Save Template")
+            self.btn_save_as_new.setVisible(False)
+
+    # -------------------------------------------------------------
+    # Interactive Event Handlers
+    # -------------------------------------------------------------
+    def _set_canvas_mode(self, mode: str):
+        self.canvas.set_mode(mode)
+
+    def _toggle_barcode_availability(self, checked: bool):
+        self.canvas.set_has_barcode(checked)
+        self.txt_barcode_pos.setEnabled(checked)
+        self.rad_barcode.setEnabled(checked)
+        self.btn_test_bc.setEnabled(checked)
+
+    def _on_total_or_skip_changed(self):
+        total = self.spin_total_pages.value()
+        skip = self.spin_skip_pages.value()
+        # Automatically update end range suggestion
+        end_val = max(1, total - skip)
+        self.spin_range_end.setValue(end_val)
+
+    def _on_blur_pages_changed(self, val: int):
+        if val >= 1:
+            self.txt_blur_pos.setText("FULL")
+            self.canvas.roi_blur = (0, 0, self.canvas.img_w, self.canvas.img_h)
+            self.lbl_feedback.setText(f"ℹ️ Blur Page Defined as {val}: Full page confidential blur will cover page 1 to {val}.")
+        else:
+            self.canvas.roi_blur = None
+            self.lbl_feedback.setText("ℹ️ Confidential blur disabled (0 pages).")
+        self.canvas.update()
+
+
+    def _browse_sample_image(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select Sample Scan Image", "", "Images (*.jpg *.jpeg *.png *.bmp *.tif *.tiff)"
+        )
+        if path:
+            success = self.canvas.load_image(path)
+            if success:
+                self.lbl_feedback.setText(f"Loaded: {os.path.basename(path)} ({self.canvas.img_w}x{self.canvas.img_h} px)")
+            else:
+                QMessageBox.warning(self, "Image Error", "Could not load image file.")
+
+    def _on_canvas_roi_changed(self, mode: str, roi: tuple):
+        roi_str = f"{roi[0]},{roi[1]},{roi[2]},{roi[3]}"
+        if mode == TemplateDrawingCanvas.MODE_PAGE_CROP:
+            self.txt_crop_margin.setText(roi_str)
+        elif mode == TemplateDrawingCanvas.MODE_PAGE_NO:
+            self.txt_page_no_pos.setText(roi_str)
+        elif mode == TemplateDrawingCanvas.MODE_BARCODE:
+            self.txt_barcode_pos.setText(roi_str)
+        elif mode == TemplateDrawingCanvas.MODE_BLUR:
+            self.txt_blur_pos.setText(roi_str)
+
+    def _on_txt_crop_changed(self, text: str):
+        roi = BarcodeReader.parse_roi(text)
+        if roi:
+            self.canvas.roi_page_crop = roi
+            self.canvas.update()
+
+    def _on_txt_page_no_changed(self, text: str):
+        roi = BarcodeReader.parse_roi(text)
+        if roi:
+            self.canvas.roi_page_no = roi
+            self.canvas.update()
+
+    def _on_txt_barcode_changed(self, text: str):
+        roi = BarcodeReader.parse_roi(text)
+        if roi:
+            self.canvas.roi_barcode = roi
+            self.canvas.update()
+
+    def _on_txt_blur_changed(self, text: str):
+        clean = text.strip().upper()
+        if clean in ("FULL", "FULL_PAGE", "ALL", "ALL_PAGE", "PAGE"):
+            self.canvas.roi_blur = (0, 0, self.canvas.img_w, self.canvas.img_h)
+            self.canvas.update()
+        else:
+            roi = BarcodeReader.parse_roi(text)
+            if roi:
+                self.canvas.roi_blur = roi
+                self.canvas.update()
+
+
+    # -------------------------------------------------------------
+    # Live OCR & Barcode Testing
+    # -------------------------------------------------------------
+    def _test_ocr_page_number(self):
+        """Runs OCR on the selected Page Number ROI to test extraction in real-time."""
+        if self.canvas.cv_image is None or not self.canvas.roi_page_no:
+            QMessageBox.information(self, "OCR Test", "Please load an image and draw a Page Number ROI first.")
+            return
+
+        x, y, w, h = self.canvas.roi_page_no
+        img_h, img_w = self.canvas.cv_image.shape[:2]
+        crop = self.canvas.cv_image[max(0, y):min(img_h, y+h), max(0, x):min(img_w, x+w)]
+
+        if crop.size == 0:
+            QMessageBox.warning(self, "OCR Test", "Selected ROI crop is empty.")
+            return
+
+        try:
+            self.lbl_feedback.setText("🔍 Running OCR on selected ROI...")
+            # Use PageNumberValidator for multi-pass OCR & digit recognition
+            ocr_res = PageNumberValidator.read_page_number_from_image(crop)
+            det_page = ocr_res.get("page_number")
+            raw_text = ocr_res.get("raw_text", "").strip()
+            conf = ocr_res.get("confidence", 0.0)
+
+            # Also try full OCR engine recognition as supplementary
+            if not raw_text:
+                full_res = self.ocr_engine.recognize_text(crop)
+                raw_text = full_res.get("full_text", "").strip()
+
+            if det_page is not None:
+                msg = f"✅ Page Number Detected: {det_page}\nRaw OCR Text: '{raw_text}'\nConfidence: {conf:.2f}"
+                self.lbl_feedback.setText(f"✅ OCR Detected Page Number: {det_page}")
+                QMessageBox.information(self, "Page Number OCR Test Result", msg)
+            elif raw_text:
+                msg = f"OCR Recognized Text: '{raw_text}'\n(No clean page number digit extracted)"
+                self.lbl_feedback.setText(f"ℹ OCR Text: {raw_text}")
+                QMessageBox.information(self, "Page Number OCR Test Result", msg)
+            else:
+                self.lbl_feedback.setText("⚠ No text recognized in selected Page Number ROI.")
+                QMessageBox.warning(self, "OCR Test", "No text or digits recognized in the selected Page Number ROI box.\nTry drawing a slightly larger box around the page number.")
+        except Exception as e:
+            self.lbl_feedback.setText(f"❌ OCR Error: {e}")
+            QMessageBox.warning(self, "OCR Error", f"Failed to run OCR: {e}")
+
+    def _test_read_barcode(self):
+        """Runs pyzbar barcode reader on the selected Barcode ROI."""
+        if self.canvas.cv_image is None or not self.canvas.roi_barcode:
+            QMessageBox.information(self, "Barcode Test", "Please load an image and draw a Barcode ROI first.")
+            return
+
+        x, y, w, h = self.canvas.roi_barcode
+        img_h, img_w = self.canvas.cv_image.shape[:2]
+        crop = self.canvas.cv_image[max(0, y):min(img_h, y+h), max(0, x):min(img_w, x+w)]
+
+        if crop.size == 0:
+            QMessageBox.warning(self, "Barcode Test", "Selected Barcode ROI crop is empty.")
+            return
+
+        res = BarcodeReader.read_barcode_from_image(crop)
+        if res["success"]:
+            bc_val = res["barcode"]
+            bc_type = res.get("barcode_type", "Unknown")
+            self.lbl_feedback.setText(f"✅ Barcode Detected: {bc_val} ({bc_type})")
+            QMessageBox.information(self, "Barcode Read Test", f"Successfully Decoded Barcode:\n\nValue: {bc_val}\nType: {bc_type}")
+        else:
+            self.lbl_feedback.setText("❌ No barcode decoded in selected ROI.")
+            QMessageBox.warning(self, "Barcode Read Test", "No barcode detected in the selected ROI block. Ensure the box surrounds the full barcode.")
+
+    # -------------------------------------------------------------
+    # Save Template to Database
+    # -------------------------------------------------------------
+    def _save_template(self, as_new: bool = False):
+        name = self.txt_tpl_name.text().strip()
+        if not name:
+            QMessageBox.warning(self, "Validation", "Template Name is required.")
+            return
+
+        total_p = self.spin_total_pages.value()
+        skip_p = self.spin_skip_pages.value()
+        r_start = self.spin_range_start.value()
+        r_end = self.spin_range_end.value()
+        page_range_str = f"{r_start}-{r_end}"
+
+        page_crop = self.txt_crop_margin.text().strip()
+        page_dim = self.combo_page_size.currentText()
+        if page_crop:
+            page_dim = f"{page_dim}:{page_crop}"
+
+        db = get_db_connection()
+        template_payload = {
+            "template_name": name,
+            "total_pages": total_p,
+            "skip_pages": skip_p,
+            "page_range": page_range_str,
+            "page_dimension": page_dim,
+            "page_no_position": self.txt_page_no_pos.text().strip(),
+            "has_barcode": self.chk_has_barcode.isChecked(),
+            "barcode_dimensions": self.txt_barcode_pos.text().strip() if self.chk_has_barcode.isChecked() else "",
+            "barcode_availability": "Top-Right" if self.chk_has_barcode.isChecked() else "None",
+            "blur_area": self.txt_blur_pos.text().strip(),
+            "blur_pages_count": self.spin_blur_pages.value(),
+            "has_page_number": True
+        }
+
+        existing_id = self.template_data.get("template_id")
+        if not as_new and existing_id:
+            template_payload["template_id"] = existing_id
+
+        try:
+            saved_id = db.save_template(template_payload)
+            self.template_data["template_id"] = saved_id
+            self.template_data.update(template_payload)
+            action_desc = "updated" if (not as_new and existing_id) else "created"
+            QMessageBox.information(self, "Success", f"Template '{name}' {action_desc} successfully (ID: {saved_id})!")
+            self.accept()
+        except Exception as e:
+            logger.exception("Failed to save template")
+            QMessageBox.critical(self, "Database Error", f"Failed to save template: {e}")

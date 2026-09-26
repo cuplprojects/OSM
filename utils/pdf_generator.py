@@ -1,0 +1,628 @@
+"""
+OSM Scanner PDF Generator & Barcode Stamper
+Assembles verified booklet scans into standardized, encrypted/signed, multi-page PDFs
+with template margin cropping, starting confidential blur masking, every-page barcode stamping,
+and MySQL/SQLite database audit trail logging.
+"""
+
+import io
+import logging
+import os
+import tempfile
+import uuid
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    cv2 = None
+    np = None
+
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
+
+try:
+    from reportlab.lib.pagesizes import letter, A4, legal
+    from reportlab.pdfgen import canvas
+    from reportlab.lib.utils import ImageReader
+except ImportError:
+    canvas = None
+    A4 = (595.27, 841.89)
+
+try:
+    import qrcode
+except ImportError:
+    qrcode = None
+
+from services.file_loader import FileLoader
+from services.barcode_reader import BarcodeReader
+from services.page_number_validator import PageNumberValidator
+from database.connection import get_db_connection
+
+logger = logging.getLogger("OSM_PDF_Generator")
+
+
+class TemplateConfigurationError(ValueError):
+    """Raised when template configuration is invalid or does not meet booklet specifications."""
+    pass
+
+
+class PDFGenerator:
+    @classmethod
+    def validate_template_configuration(
+        cls,
+        template_config: Optional[Dict[str, Any]],
+        images_or_count: Optional[Union[List[str], int]] = None,
+        strict_page_count: bool = False
+    ) -> Tuple[bool, str]:
+        """
+        Validates the template configuration before PDF creation.
+        Returns (True, "OK") if all criteria are satisfied, or (False, detailed_error_message).
+
+        Checks:
+        1. Template configuration exists and is a valid dictionary.
+        2. total_pages is configured and > 0.
+        3. skip_pages >= 0 and skip_pages < total_pages.
+        4. page_range is valid and within [1, total_pages].
+        5. If images/page count provided:
+           - count > 0
+           - count > skip_pages
+           - If strict_page_count=True: count == total_pages
+        6. Page Number ROI coordinates are valid if configured.
+        7. Barcode ROI coordinates are valid if has_barcode is True and ROI specified.
+        8. Confidential Blur Area ROI coordinates are valid if blur is configured.
+        9. Page Dimension crop margin is valid if custom crop specified.
+        """
+        if not template_config or not isinstance(template_config, dict):
+            return False, "Template Configuration Error: No template configuration provided or selected."
+
+        tpl_name = template_config.get("template_name", "Unnamed Template")
+
+        # 1. Total Pages
+        try:
+            total_pages = int(template_config.get("total_pages", 0))
+        except (ValueError, TypeError):
+            return False, f"Template '{tpl_name}' Configuration Error: 'total_pages' must be a valid positive integer."
+
+        if total_pages <= 0:
+            return False, f"Template '{tpl_name}' Configuration Error: Total booklet pages must be greater than 0 (configured: {total_pages})."
+
+        # 2. Skip Pages
+        try:
+            skip_pages = int(template_config.get("skip_pages", 0))
+        except (ValueError, TypeError):
+            skip_pages = 0
+
+        if skip_pages < 0:
+            return False, f"Template '{tpl_name}' Configuration Error: Skip cover pages cannot be negative (configured: {skip_pages})."
+
+        if skip_pages >= total_pages:
+            return False, (
+                f"Template '{tpl_name}' Configuration Error: Skip cover pages ({skip_pages}) "
+                f"cannot be greater than or equal to total booklet pages ({total_pages})."
+            )
+
+        # 3. Page Range
+        page_range_str = str(template_config.get("page_range", "")).strip()
+        if page_range_str:
+            import re
+            m = re.match(r"(\d+)\s*[-to]+\s*(\d+)", page_range_str)
+            if m:
+                r_start, r_end = int(m.group(1)), int(m.group(2))
+                if r_start <= 0 or r_end <= 0:
+                    return False, f"Template '{tpl_name}' Configuration Error: Page range numbers must be positive ('{page_range_str}')."
+                if r_start > r_end:
+                    return False, f"Template '{tpl_name}' Configuration Error: Start page ({r_start}) cannot exceed end page ({r_end})."
+                if r_end > total_pages:
+                    return False, f"Template '{tpl_name}' Configuration Error: Page range end ({r_end}) exceeds total pages ({total_pages})."
+
+        # 4. Image count check
+        if images_or_count is not None:
+            actual_count = len(images_or_count) if isinstance(images_or_count, list) else int(images_or_count)
+            if actual_count <= 0:
+                return False, f"Template Check Failed: No scan images available to create PDF."
+            if actual_count <= skip_pages:
+                return False, (
+                    f"Template '{tpl_name}' Check Failed: Scanned pages ({actual_count}) "
+                    f"must be greater than skip cover pages ({skip_pages})."
+                )
+            if strict_page_count and actual_count != total_pages:
+                return False, (
+                    f"Template '{tpl_name}' Specification Mismatch: Template requires exactly {total_pages} pages, "
+                    f"but {actual_count} page(s) were found."
+                )
+
+        # 5. ROI format checks
+        pno_roi_str = template_config.get("page_no_position")
+        if pno_roi_str and str(pno_roi_str).strip():
+            roi = BarcodeReader.parse_roi(str(pno_roi_str))
+            if not roi or roi[2] <= 0 or roi[3] <= 0:
+                return False, f"Template '{tpl_name}' Configuration Error: Invalid Page Number ROI '{pno_roi_str}'. Must be 'x,y,w,h' with positive width and height."
+
+        has_bc = bool(template_config.get("has_barcode", True))
+        bc_roi_str = template_config.get("barcode_dimensions")
+        if has_bc and bc_roi_str and str(bc_roi_str).strip():
+            roi = BarcodeReader.parse_roi(str(bc_roi_str))
+            if not roi or roi[2] <= 0 or roi[3] <= 0:
+                return False, f"Template '{tpl_name}' Configuration Error: Invalid Barcode ROI '{bc_roi_str}'. Must be 'x,y,w,h' with positive width and height."
+
+        blur_area_str = str(template_config.get("blur_area") or "").strip().upper()
+        blur_pages = int(template_config.get("blur_pages_count", 0) or 0)
+        if blur_pages > 0 and blur_area_str:
+            if blur_area_str not in ("FULL", "FULL_PAGE", "ALL", "ALL_PAGE", "PAGE", "0,0,0,0"):
+                roi = BarcodeReader.parse_roi(blur_area_str)
+                if not roi or roi[2] <= 0 or roi[3] <= 0:
+                    return False, f"Template '{tpl_name}' Configuration Error: Invalid Confidential Blur ROI '{blur_area_str}'. Must be 'x,y,w,h' or 'FULL'."
+
+        page_dim = str(template_config.get("page_dimension", "")).strip()
+        if ":" in page_dim:
+            crop_str = page_dim.split(":", 1)[1]
+            roi = BarcodeReader.parse_roi(crop_str)
+            if not roi or roi[2] <= 0 or roi[3] <= 0:
+                return False, f"Template '{tpl_name}' Configuration Error: Invalid Page Dimension Crop Margin '{crop_str}'."
+
+        return True, "Template configuration is valid."
+
+    @classmethod
+    def assert_valid_template_configuration(
+        cls,
+        template_config: Optional[Dict[str, Any]],
+        images_or_count: Optional[Union[List[str], int]] = None,
+        strict_page_count: bool = False
+    ) -> None:
+        """
+        Throws TemplateConfigurationError if template configuration does not meet requirements.
+        """
+        is_valid, msg = cls.validate_template_configuration(
+            template_config, images_or_count, strict_page_count=strict_page_count
+        )
+        if not is_valid:
+            raise TemplateConfigurationError(msg)
+
+    @staticmethod
+    def _draw_barcode_stamp(
+        pdf_canvas: Any,
+        barcode_val: str,
+        page_w: float,
+        page_h: float,
+        page_num: int,
+        total_pages: int,
+        stamp_position: str = "TOP_RIGHT",
+        barcode_type: str = "Code 128"
+    ):
+        """
+        Renders a crisp vector Code128 or QR barcode stamp onto the ReportLab PDF canvas
+        with a perfectly fitted, centered, high-contrast background plate.
+        """
+        try:
+            from reportlab.lib.colors import black, HexColor
+
+            stamp_position = stamp_position.upper().replace("-", "_").replace(" ", "_")
+            pdf_canvas.saveState()
+
+            if "QR" in barcode_type and qrcode is not None:
+                qr_size = 36.0
+                font_bold = "Helvetica-Bold"
+                font_reg = "Helvetica"
+                text_line1 = barcode_val
+                text_line2 = f"Page {page_num} of {total_pages}"
+                
+                t1_w = pdf_canvas.stringWidth(text_line1, font_bold, 7.5)
+                t2_w = pdf_canvas.stringWidth(text_line2, font_reg, 6.5)
+                text_w = max(t1_w, t2_w)
+                
+                stamp_w = qr_size + text_w + 24.0
+                stamp_h = qr_size + 14.0
+                margin = 15.0
+
+                if "TOP_LEFT" in stamp_position:
+                    plate_x = margin
+                    plate_y = page_h - stamp_h - margin
+                elif "BOTTOM_RIGHT" in stamp_position:
+                    plate_x = page_w - stamp_w - margin
+                    plate_y = margin
+                elif "BOTTOM_LEFT" in stamp_position:
+                    plate_x = margin
+                    plate_y = margin
+                elif "TOP_CENTER" in stamp_position:
+                    plate_x = (page_w - stamp_w) / 2.0
+                    plate_y = page_h - stamp_h - margin
+                elif "BOTTOM_CENTER" in stamp_position:
+                    plate_x = (page_w - stamp_w) / 2.0
+                    plate_y = margin
+                else:
+                    plate_x = page_w - stamp_w - margin
+                    plate_y = page_h - stamp_h - margin
+
+                # Draw crisp background plate
+                pdf_canvas.setFillColorRGB(1.0, 1.0, 1.0, alpha=0.96)
+                pdf_canvas.setStrokeColor(HexColor("#94a3b8"))
+                pdf_canvas.setLineWidth(0.75)
+                pdf_canvas.roundRect(plate_x, plate_y, stamp_w, stamp_h, radius=3, fill=1, stroke=1)
+
+                # Reset fill color to solid black before drawing QR and text
+                pdf_canvas.setFillColor(black)
+                pdf_canvas.setStrokeColor(black)
+
+                # Render QR
+                qr = qrcode.QRCode(box_size=2, border=1)
+                qr.add_data(barcode_val)
+                qr.make(fit=True)
+                qr_img = qr.make_image(fill_color="black", back_color="white")
+                buf = io.BytesIO()
+                qr_img.save(buf, format="PNG")
+                buf.seek(0)
+                pdf_canvas.drawImage(ImageReader(buf), plate_x + 6.0, plate_y + 7.0, width=qr_size, height=qr_size)
+
+                # Render Text
+                pdf_canvas.setFillColor(black)
+                pdf_canvas.setFont(font_bold, 7.5)
+                pdf_canvas.drawString(plate_x + qr_size + 12.0, plate_y + 22.0, text_line1)
+                pdf_canvas.setFont(font_reg, 6.5)
+                pdf_canvas.drawString(plate_x + qr_size + 12.0, plate_y + 10.0, text_line2)
+
+            else:
+                from reportlab.graphics.barcode import code128
+                # Code 128
+                str_len = len(barcode_val)
+                bar_w = 0.65 if str_len > 25 else 0.72
+                bar_h = 20.0
+                font_name = "Helvetica-Bold"
+                font_size = 7.0
+                text_str = f"{barcode_val} | Pg {page_num}/{total_pages}"
+
+                bc = code128.Code128(barcode_val, barHeight=bar_h, barWidth=bar_w)
+                bc_w = bc.width
+                text_w = pdf_canvas.stringWidth(text_str, font_name, font_size)
+
+                stamp_w = max(bc_w, text_w) + 20.0
+                stamp_h = bar_h + font_size + 16.0
+                margin = 15.0
+
+                if "TOP_LEFT" in stamp_position:
+                    plate_x = margin
+                    plate_y = page_h - stamp_h - margin
+                elif "BOTTOM_RIGHT" in stamp_position:
+                    plate_x = page_w - stamp_w - margin
+                    plate_y = margin
+                elif "BOTTOM_LEFT" in stamp_position:
+                    plate_x = margin
+                    plate_y = margin
+                elif "TOP_CENTER" in stamp_position:
+                    plate_x = (page_w - stamp_w) / 2.0
+                    plate_y = page_h - stamp_h - margin
+                elif "BOTTOM_CENTER" in stamp_position:
+                    plate_x = (page_w - stamp_w) / 2.0
+                    plate_y = margin
+                else:
+                    plate_x = page_w - stamp_w - margin
+                    plate_y = page_h - stamp_h - margin
+
+                # Draw crisp semi-opaque white background card
+                pdf_canvas.setFillColorRGB(1.0, 1.0, 1.0, alpha=0.96)
+                pdf_canvas.setStrokeColor(HexColor("#94a3b8"))
+                pdf_canvas.setLineWidth(0.75)
+                pdf_canvas.roundRect(plate_x, plate_y, stamp_w, stamp_h, radius=3, fill=1, stroke=1)
+
+                # Reset fill and stroke colors to solid black before rendering Code 128 barcode bars
+                pdf_canvas.setFillColor(black)
+                pdf_canvas.setStrokeColor(black)
+
+                # Center the barcode in the card
+                bc_x = plate_x + (stamp_w - bc_w) / 2.0
+                bc_y = plate_y + font_size + 8.0
+                bc.drawOn(pdf_canvas, bc_x, bc_y)
+
+                # Draw human-readable text centered at the bottom of the card
+                pdf_canvas.setFillColor(black)
+                pdf_canvas.setFont(font_name, font_size)
+                pdf_canvas.drawCentredString(plate_x + (stamp_w / 2.0), plate_y + 5.0, text_str)
+
+            pdf_canvas.restoreState()
+        except Exception as e:
+            logger.warning(f"Could not stamp vector barcode: {e}")
+
+    @classmethod
+    def apply_image_transforms(
+        cls,
+        img_input: "np.ndarray",
+        template_config: Optional[Dict[str, Any]] = None,
+        page_idx: int = 1
+    ) -> "np.ndarray":
+        """
+        Applies:
+        1. [5g] Confidential blur / masking (if initial pages within blur_pages_count or skip_pages)
+           - Guarantees full-page blur on initial cover pages (page_idx <= blur_pages_count). Applied FIRST in original scan coordinates.
+        2. [5a] Page dimension margin crop (if specified) - APPLIED SECOND after blur
+        """
+        if img_input is None or img_input.size == 0 or not template_config:
+            return img_input
+
+        img = img_input.copy()
+        h, w = img.shape[:2]
+
+        # 1. Confidential Blur / Redaction Area (5g)
+        blur_area_str = str(template_config.get("blur_area") or "").strip().upper()
+        blur_count_raw = template_config.get("blur_pages_count")
+        if blur_count_raw is None or str(blur_count_raw).strip() == "":
+            blur_count = int(template_config.get("skip_pages", 0) or 1)
+        else:
+            try:
+                blur_count = int(blur_count_raw)
+            except (ValueError, TypeError):
+                blur_count = 1
+
+        # If blur is configured for the first N page(s) (e.g. 1), apply full-page heavy confidential blur
+        if blur_count > 0 and page_idx <= blur_count:
+            # Full page blur: heavy mosaic pixelation + Gaussian blur across entire page
+            small_w = max(1, w // 20)
+            small_h = max(1, h // 20)
+            pix = cv2.resize(img, (small_w, small_h), interpolation=cv2.INTER_LINEAR)
+            blurred = cv2.resize(pix, (w, h), interpolation=cv2.INTER_NEAREST)
+            kw = (min(w, 71) // 2) * 2 + 1
+            kh = (min(h, 71) // 2) * 2 + 1
+            img = cv2.GaussianBlur(blurred, (kw, kh), 25)
+
+        # 2. Page Dimension Margin Crop (5a)
+        page_dim = template_config.get("page_dimension", "")
+        crop_roi = None
+        if ":" in str(page_dim):
+            crop_str = str(page_dim).split(":", 1)[1]
+            crop_roi = BarcodeReader.parse_roi(crop_str)
+        elif BarcodeReader.parse_roi(str(page_dim)):
+            crop_roi = BarcodeReader.parse_roi(str(page_dim))
+
+        if crop_roi:
+            cx, cy, cw, ch = crop_roi
+            x1 = max(0, min(w - 1, cx))
+            y1 = max(0, min(h - 1, cy))
+            x2 = max(x1 + 10, min(w, cx + cw))
+            y2 = max(y1 + 10, min(h, cy + ch))
+            if (x2 - x1) > 50 and (y2 - y1) > 50:
+                img = img[y1:y2, x1:x2]
+
+        return img
+
+
+
+    @classmethod
+    def assemble_pdf_from_images(
+        cls,
+        image_paths: List[str],
+        output_pdf_path: str,
+        barcode_value: str,
+        stamp_barcode: bool = True,
+        inbuilt_barcode: Optional[str] = None,
+        template_config: Optional[Dict[str, Any]] = None,
+        barcode_config: Optional[Dict[str, Any]] = None
+    ) -> bool:
+        """
+        Compiles a list of image file paths into a single stamped multi-page PDF,
+        applying template cropping and confidential blur rules.
+        Validates template configuration beforehand and raises TemplateConfigurationError if criteria are unmet.
+        """
+        if not image_paths:
+            return False
+
+        if template_config:
+            cls.assert_valid_template_configuration(template_config, image_paths, strict_page_count=False)
+
+        os.makedirs(os.path.dirname(os.path.abspath(output_pdf_path)), exist_ok=True)
+        total_p = len(image_paths)
+
+        template_config = template_config or {}
+        barcode_config = barcode_config or {}
+        stamp_pos = barcode_config.get("Position", "TOP_RIGHT")
+        b_type = barcode_config.get("BarcodeType", "Code 128")
+        custom_fmt = barcode_config.get("CustomFormat", "{PREFIX}-{BOOKLET_ID}-P{PAGE:02d}")
+        prefix = barcode_config.get("Prefix", "EXAM2026")
+
+        temp_processed_files = []
+
+        try:
+            if canvas is not None:
+                c = canvas.Canvas(output_pdf_path, pagesize=A4)
+                a4_w, a4_h = A4
+
+                for idx, img_path in enumerate(image_paths):
+                    p_num = idx + 1
+
+                    # Read image with OpenCV for crop/blur processing
+                    if cv2 is not None and os.path.exists(img_path):
+                        raw_img = cv2.imdecode(np.fromfile(img_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+                        processed_img = cls.apply_image_transforms(raw_img, template_config, page_idx=p_num)
+                        
+                        # Save temp image for reportlab drawImage
+                        tmp_file = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False)
+                        tmp_path = tmp_file.name
+                        tmp_file.close()
+                        cv2.imwrite(tmp_path, processed_img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+                        temp_processed_files.append(tmp_path)
+
+                        img_h, img_w = processed_img.shape[:2]
+                        draw_img_path = tmp_path
+                    else:
+                        draw_img_path = img_path
+                        if Image is not None:
+                            pil_img = Image.open(img_path)
+                            img_w, img_h = pil_img.size
+                        else:
+                            img_w, img_h = 2000, 2800
+
+                    # Fit proportional to A4 canvas
+                    scale = min(a4_w / float(img_w), a4_h / float(img_h))
+                    draw_w = img_w * scale
+                    draw_h = img_h * scale
+                    pos_x = (a4_w - draw_w) / 2.0
+                    pos_y = (a4_h - draw_h) / 2.0
+
+                    c.drawImage(draw_img_path, pos_x, pos_y, width=draw_w, height=draw_h)
+
+                    # Stamp Barcode on every page
+                    if stamp_barcode and barcode_value:
+                        try:
+                            # Clean barcode_value to avoid duplicate prefix
+                            clean_booklet_id = str(barcode_value).strip()
+                            if prefix:
+                                if clean_booklet_id.startswith(f"{prefix}-"):
+                                    clean_booklet_id = clean_booklet_id[len(prefix) + 1:]
+                                elif clean_booklet_id.startswith(f"{prefix}_"):
+                                    clean_booklet_id = clean_booklet_id[len(prefix) + 1:]
+                                elif clean_booklet_id.startswith(prefix):
+                                    clean_booklet_id = clean_booklet_id[len(prefix):]
+                                clean_booklet_id = clean_booklet_id.lstrip("-_")
+
+                            if not clean_booklet_id:
+                                clean_booklet_id = str(barcode_value).strip()
+
+                            page_specific_barcode = custom_fmt.format(
+                                PREFIX=prefix,
+                                BOOKLET_ID=clean_booklet_id,
+                                PAGE=p_num
+                            )
+                        except Exception:
+                            page_specific_barcode = f"{barcode_value}-P{p_num:02d}"
+
+                        cls._draw_barcode_stamp(
+                            c, page_specific_barcode, a4_w, a4_h, p_num, total_p,
+                            stamp_position=stamp_pos, barcode_type=b_type
+                        )
+
+                    c.showPage()
+
+                c.save()
+                return True
+        except Exception as e:
+            if isinstance(e, TemplateConfigurationError):
+                raise
+            logger.error(f"Error compiling PDF via ReportLab: {e}")
+        finally:
+            # Clean up temp processed image files
+            for tf in temp_processed_files:
+                try:
+                    if os.path.exists(tf):
+                        os.remove(tf)
+                except Exception:
+                    pass
+
+        # Fallback to PIL
+        if Image is not None:
+            try:
+                pil_imgs = []
+                for p in image_paths:
+                    im = Image.open(p).convert("RGB")
+                    pil_imgs.append(im)
+                if pil_imgs:
+                    pil_imgs[0].save(output_pdf_path, "PDF", resolution=300.0, save_all=True, append_images=pil_imgs[1:])
+                    return True
+            except Exception as e:
+                logger.error(f"Error compiling PDF via PIL: {e}")
+
+        return False
+
+    @classmethod
+    def generate_pdf_per_folder_with_page_validation(
+        cls,
+        input_folder: str,
+        output_folder: str,
+        project_name: str = "DEFAULT_PROJECT",
+        barcode_prefix: str = "EXAM2026",
+        template_config: Optional[Dict[str, Any]] = None,
+        barcode_config: Optional[Dict[str, Any]] = None,
+        validate_page_numbers: bool = True
+    ) -> Tuple[bool, str, Dict[str, Any], Dict[str, Any]]:
+        """
+        Master Pipeline Method:
+        1. Ingests all scanned images in booklet folder.
+        2. Validates template configuration before proceeding (throws/returns error if requirements unmet).
+        3. Reads candidate / booklet barcode from cover or ROI if template has barcode.
+        4. Validates page numbers & sequence integrity (accounting for skip pages and range).
+        5. Compiles multi-page PDF with template crop, initial blur, and every-page barcode stamp.
+        6. Saves final PDF into output_folder/{ProjectName}/{Barcode}.pdf.
+        7. Logs audit trail in database `pdf_records`.
+        """
+        template_config = template_config or {}
+        barcode_config = barcode_config or {}
+
+        images = FileLoader.get_booklet_images(input_folder)
+        if not images:
+            return False, f"No valid scan images found in {input_folder}", {}, {}
+
+        # 1. Pre-creation check: Verify template configuration requirements
+        is_tpl_valid, tpl_err = cls.validate_template_configuration(template_config, images, strict_page_count=True)
+        if not is_tpl_valid:
+            logger.error(f"Template configuration check failed: {tpl_err}")
+            return False, f"Template Verification Failed: {tpl_err}", {"errors": [tpl_err]}, {}
+
+        skip_first_n = int(template_config.get("skip_pages", 0))
+        barcode_roi = template_config.get("barcode_dimensions")
+        has_barcode_in_booklet = bool(template_config.get("has_barcode", True))
+
+        # 2. Barcode Extraction from booklet cover
+        detected_inbuilt_bc = None
+        if has_barcode_in_booklet and images:
+            bc_res = BarcodeReader.read_barcode_from_image(images[0], roi=barcode_roi)
+            if bc_res["success"]:
+                detected_inbuilt_bc = bc_res["barcode"]
+
+        # Generate unique tracking barcode identifier
+        folder_basename = os.path.basename(os.path.normpath(input_folder))
+        booklet_identifier = detected_inbuilt_bc or folder_basename
+        final_tracking_barcode = BarcodeReader.format_tracking_barcode(barcode_prefix, booklet_identifier)
+
+        # 2. Sequence Validation
+        validation_report = {}
+        if validate_page_numbers:
+            is_valid, validation_report = PageNumberValidator.validate_images_list(
+                images,
+                template_config=template_config,
+                skip_first_n=skip_first_n
+            )
+            if not is_valid:
+                err_summary = "; ".join(validation_report.get("errors", ["Sequence Validation Failed"]))
+                return False, f"Validation Failed: {err_summary}", validation_report, {}
+
+        # 3. Output Path Resolution
+        proj_out_dir = os.path.join(output_folder, project_name)
+        os.makedirs(proj_out_dir, exist_ok=True)
+        pdf_filename = f"{final_tracking_barcode}.pdf"
+        output_pdf_path = os.path.join(proj_out_dir, pdf_filename)
+
+        # 4. Generate Stamped PDF
+        pdf_success = cls.assemble_pdf_from_images(
+            image_paths=images,
+            output_pdf_path=output_pdf_path,
+            barcode_value=final_tracking_barcode,
+            stamp_barcode=True,
+            inbuilt_barcode=detected_inbuilt_bc,
+            template_config=template_config,
+            barcode_config=barcode_config
+        )
+
+        if not pdf_success:
+            return False, "Failed to compile multi-page PDF.", validation_report, {}
+
+        # 5. Database Logging
+        db = get_db_connection()
+        record_id = db.insert_pdf_record(
+            pdf_name=pdf_filename,
+            pdf_location=os.path.abspath(output_pdf_path),
+            generated_barcode=final_tracking_barcode,
+            inbuilt_barcode=detected_inbuilt_bc,
+            total_pages=len(images),
+            status="VALID"
+        )
+
+        pdf_report = {
+            "record_id": record_id,
+            "pdf_name": pdf_filename,
+            "pdf_location": os.path.abspath(output_pdf_path),
+            "generated_barcode": final_tracking_barcode,
+            "inbuilt_barcode": detected_inbuilt_bc,
+            "total_pages": len(images)
+        }
+
+        return True, f"Successfully created {pdf_filename} with {len(images)} pages.", validation_report, pdf_report

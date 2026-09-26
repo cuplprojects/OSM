@@ -1,0 +1,349 @@
+"""
+CZUR Image Processing Suite
+Includes: Flattening/Dewarping, Finger Erase, Color Filters, Auto Deskew/Crop, Facing Page Split
+"""
+
+import logging
+import math
+import os
+from typing import Tuple, Optional, List, Dict, Any
+
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    cv2 = None
+    np = None
+
+try:
+    from PIL import Image, ImageEnhance
+except ImportError:
+    Image = None
+
+logger = logging.getLogger("CZUR_Image_Processor")
+
+
+class ColorMode:
+    ORIGINAL = "original"
+    COLOR_ENHANCED = "color_enhanced"
+    DOCUMENT_BW = "document_bw"
+    GRAYSCALE = "grayscale"
+    STAMP_PRESERVE = "stamp_preserve"
+
+
+class CZURImageProcessor:
+    """
+    Image enhancement and book scanning processor.
+    """
+
+    @staticmethod
+    def process_scanned_image(
+        image_input,
+        color_mode: str = ColorMode.COLOR_ENHANCED,
+        remove_fingers: bool = True,
+        auto_deskew: bool = True,
+        auto_crop: bool = True,
+        flatten_curve: bool = False
+    ):
+        """
+        Main processing pipeline for a single captured page.
+        Input can be file path (str) or numpy ndarray (BGR).
+        Returns processed numpy ndarray (BGR).
+        """
+        if cv2 is None or np is None:
+            raise RuntimeError("OpenCV (cv2) and numpy are required for image processing.")
+
+        if isinstance(image_input, str):
+            img = cv2.imread(image_input)
+            if img is None:
+                # Handle unicode paths
+                img = cv2.imdecode(np.fromfile(image_input, dtype=np.uint8), cv2.IMREAD_COLOR)
+        elif isinstance(image_input, np.ndarray):
+            img = image_input.copy()
+        else:
+            raise ValueError("Unsupported image input type")
+
+        if img is None:
+            raise ValueError("Failed to load image for processing")
+
+        # Step 1: Finger / Thumb Removal (if enabled)
+        if remove_fingers:
+            img = CZURImageProcessor.remove_finger_cots(img)
+
+        # Step 2: Book Curve Flattening (if enabled)
+        if flatten_curve:
+            img = CZURImageProcessor.flatten_book_curve(img)
+
+        # Step 3: Auto Deskew (if enabled)
+        if auto_deskew:
+            img = CZURImageProcessor.auto_deskew_image(img)
+
+        # Step 4: Auto Crop Borders (if enabled)
+        if auto_crop:
+            img = CZURImageProcessor.auto_crop_page(img)
+
+        # Step 5: Color Filter Pipeline
+        img = CZURImageProcessor.apply_color_filter(img, color_mode)
+
+        return img
+
+    # -------------------------------------------------------------
+    # Color Filters
+    # -------------------------------------------------------------
+    @staticmethod
+    def apply_color_filter(img: "np.ndarray", mode: str) -> "np.ndarray":
+        if mode == ColorMode.ORIGINAL:
+            return img
+
+        elif mode == ColorMode.COLOR_ENHANCED:
+            # LAB color space contrast boost + bilateral shadow reduction
+            lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+            l, a, b = cv2.split(lab)
+            clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+            l_eq = clahe.apply(l)
+            lab_eq = cv2.merge((l_eq, a, b))
+            enhanced = cv2.cvtColor(lab_eq, cv2.COLOR_LAB2BGR)
+            return enhanced
+
+        elif mode == ColorMode.GRAYSCALE:
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            # Enhance grayscale contrast
+            clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+            gray = clahe.apply(gray)
+            return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+
+        elif mode == ColorMode.DOCUMENT_BW:
+            # Clean B&W document binarization with shadow removal
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            # Background illumination normalization
+            dilated = cv2.dilate(gray, np.ones((7, 7), np.uint8))
+            bg = cv2.medianBlur(dilated, 21)
+            diff = 255 - cv2.absdiff(gray, bg)
+            norm = cv2.normalize(diff, None, alpha=0, beta=255, norm_type=cv2.NORM_MINMAX, dtype=cv2.CV_8UC1)
+            # Adaptive thresholding
+            bw = cv2.adaptiveThreshold(norm, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 21, 10)
+            return cv2.cvtColor(bw, cv2.COLOR_GRAY2BGR)
+
+        elif mode == ColorMode.STAMP_PRESERVE:
+            # Preserves red / blue stamps while making document text clean B&W
+            hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+            # Red stamp range
+            lower_red1 = np.array([0, 70, 50])
+            upper_red1 = np.array([10, 255, 255])
+            lower_red2 = np.array([170, 70, 50])
+            upper_red2 = np.array([180, 255, 255])
+            mask_r1 = cv2.inRange(hsv, lower_red1, upper_red1)
+            mask_r2 = cv2.inRange(hsv, lower_red2, upper_red2)
+            stamp_mask = cv2.bitwise_or(mask_r1, mask_r2)
+
+            # Document B&W for base
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            bw = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 21, 10)
+            base_bw = cv2.cvtColor(bw, cv2.COLOR_GRAY2BGR)
+
+            # Combine: Stamp pixels keep original color, other pixels use clean B&W
+            result = base_bw.copy()
+            stamp_indices = np.where(stamp_mask > 0)
+            result[stamp_indices] = img[stamp_indices]
+            return result
+
+        return img
+
+    # -------------------------------------------------------------
+    # Finger / Thumb Cot Removal
+    # -------------------------------------------------------------
+    @staticmethod
+    def remove_finger_cots(img: "np.ndarray") -> "np.ndarray":
+        """
+        Detects finger cots (standard CZUR yellow/orange silicone tips) or fingers
+        near page borders and inpaints them with local background.
+        """
+        h, w = img.shape[:2]
+        hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+
+        # CZUR yellow silicone finger cot range in HSV
+        lower_yellow = np.array([18, 90, 90])
+        upper_yellow = np.array([35, 255, 255])
+        yellow_mask = cv2.inRange(hsv, lower_yellow, upper_yellow)
+
+        # Natural skin tone range in HSV
+        lower_skin = np.array([0, 30, 60])
+        upper_skin = np.array([20, 180, 255])
+        skin_mask = cv2.inRange(hsv, lower_skin, upper_skin)
+
+        # Combined finger candidate mask
+        finger_mask = cv2.bitwise_or(yellow_mask, skin_mask)
+
+        # Restrict finger search to margin borders (outer 25% of width/height)
+        border_mask = np.zeros((h, w), dtype=np.uint8)
+        margin_x = int(w * 0.22)
+        margin_y = int(h * 0.15)
+        border_mask[:, :margin_x] = 255
+        border_mask[:, w - margin_x:] = 255
+        border_mask[:margin_y, :] = 255
+        border_mask[h - margin_y:, :] = 255
+
+        valid_finger_mask = cv2.bitwise_and(finger_mask, border_mask)
+
+        # Morphological filter to remove isolated noise pixels
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+        valid_finger_mask = cv2.morphologyEx(valid_finger_mask, cv2.MORPH_OPEN, kernel)
+        valid_finger_mask = cv2.dilate(valid_finger_mask, kernel, iterations=2)
+
+        # Only inpaint if finger regions are actually found
+        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(valid_finger_mask)
+        inpaint_mask = np.zeros((h, w), dtype=np.uint8)
+
+        for i in range(1, num_labels):
+            area = stats[i, cv2.CC_STAT_AREA]
+            # Finger cot area threshold
+            if 300 < area < (w * h * 0.08):
+                inpaint_mask[labels == i] = 255
+
+        if np.count_nonzero(inpaint_mask) > 0:
+            # Fast inpaint using Telea algorithm
+            inpainted = cv2.inpaint(img, inpaint_mask, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
+            return inpainted
+
+        return img
+
+    # -------------------------------------------------------------
+    # Book Curve Flattening / Dewarping
+    # -------------------------------------------------------------
+    @staticmethod
+    def flatten_book_curve(img: "np.ndarray") -> "np.ndarray":
+        """
+        Cylindrical book dewarping using surface curve estimation.
+        """
+        h, w = img.shape[:2]
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+        # Generate meshgrid for remap
+        map_x = np.zeros((h, w), dtype=np.float32)
+        map_y = np.zeros((h, w), dtype=np.float32)
+
+        mid_x = w / 2.0
+        # Curve distortion coefficient
+        curve_factor = 0.08
+
+        for y in range(h):
+            for x in range(w):
+                norm_x = (x - mid_x) / mid_x
+                # Parabolic curve offset
+                dy = curve_factor * (1.0 - norm_x * norm_x) * (h * 0.08)
+                src_y = y + dy * (1.0 if y < h / 2 else -1.0) * 0.5
+                map_x[y, x] = x
+                map_y[y, x] = np.clip(src_y, 0, h - 1)
+
+        dewarped = cv2.remap(img, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        return dewarped
+
+    # -------------------------------------------------------------
+    # Auto Deskew
+    # -------------------------------------------------------------
+    @staticmethod
+    def auto_deskew_image(img: "np.ndarray") -> "np.ndarray":
+        """
+        Detect text line slant angle and rotate image to be perfectly horizontal.
+        """
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        # Invert and threshold
+        thresh = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 15, 8)
+
+        # Detect orientation angle from non-zero pixels
+        coords = np.column_stack(np.where(thresh > 0))
+        if len(coords) < 100:
+            return img
+
+        angle = cv2.minAreaRect(coords)[-1]
+        if angle < -45:
+            angle = -(90 + angle)
+        elif angle > 45:
+            angle = 90 - angle
+        else:
+            angle = -angle
+
+        # If angle is negligible (< 0.2 deg), do not rotate
+        if abs(angle) < 0.2 or abs(angle) > 25.0:
+            return img
+
+        h, w = img.shape[:2]
+        center = (w // 2, h // 2)
+        matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
+        rotated = cv2.warpAffine(img, matrix, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        return rotated
+
+    # -------------------------------------------------------------
+    # Auto Crop Page
+    # -------------------------------------------------------------
+    @staticmethod
+    def auto_crop_page(img: "np.ndarray", margin: int = 15) -> "np.ndarray":
+        """
+        Find document bounding box against black scanning mat background and crop.
+        """
+        h, w = img.shape[:2]
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        blurred = cv2.GaussianBlur(gray, (7, 7), 0)
+
+        # Otsu threshold to separate page from black background mat
+        _, thresh = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+        contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not contours:
+            return img
+
+        # Largest contour is the document
+        max_contour = max(contours, key=cv2.contourArea)
+        area = cv2.contourArea(max_contour)
+
+        if area < (w * h * 0.1):  # If area too small, ignore
+            return img
+
+        x, y, cw, ch = cv2.boundingRect(max_contour)
+        x1 = max(0, x - margin)
+        y1 = max(0, y - margin)
+        x2 = min(w, x + cw + margin)
+        y2 = min(h, y + ch + margin)
+
+        return img[y1:y2, x1:x2]
+
+    # -------------------------------------------------------------
+    # Split Facing Book Pages (Left & Right)
+    # -------------------------------------------------------------
+    @staticmethod
+    def split_facing_pages(img: "np.ndarray") -> Tuple["np.ndarray", "np.ndarray"]:
+        """
+        Splits an open book capture into Left Page and Right Page.
+        """
+        h, w = img.shape[:2]
+        mid_x = w // 2
+
+        # Left page: [0 : mid_x]
+        left_img = img[:, :mid_x]
+        # Right page: [mid_x : w]
+        right_img = img[:, mid_x:]
+
+        left_clean = CZURImageProcessor.auto_crop_page(left_img)
+        right_clean = CZURImageProcessor.auto_crop_page(right_img)
+
+        return left_clean, right_clean
+
+    # -------------------------------------------------------------
+    # Auto Page-Turn Detection
+    # -------------------------------------------------------------
+    @staticmethod
+    def detect_page_turn_event(prev_frame: "np.ndarray", curr_frame: "np.ndarray", threshold: float = 0.12) -> bool:
+        """
+        Detects if a page turn motion has completed by checking frame difference transitions.
+        """
+        if prev_frame is None or curr_frame is None:
+            return False
+
+        gray1 = cv2.cvtColor(cv2.resize(prev_frame, (320, 240)), cv2.COLOR_BGR2GRAY)
+        gray2 = cv2.cvtColor(cv2.resize(curr_frame, (320, 240)), cv2.COLOR_BGR2GRAY)
+
+        diff = cv2.absdiff(gray1, gray2)
+        non_zero_ratio = np.count_nonzero(diff > 30) / float(gray1.size)
+
+        # Trigger if significant content change detected
+        return non_zero_ratio > threshold

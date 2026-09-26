@@ -1,0 +1,243 @@
+"""
+CZUR Live Camera Preview Widget
+Provides high-performance frame rendering, grid overlays, book center lines,
+detected document bounds, zoom/pan, and capture flash animations.
+"""
+
+import time
+from typing import Dict, Any, Optional
+
+from PyQt6.QtCore import Qt, QRectF, QPointF, pyqtSignal, QTimer
+from PyQt6.QtGui import (
+    QPainter, QPixmap, QImage, QColor, QPen, QBrush, QFont, QLinearGradient
+)
+from PyQt6.QtWidgets import QWidget
+
+
+class CameraPreviewWidget(QWidget):
+    """
+    Renders the live video feed from CZUR device with real-time overlays.
+    """
+    snapshot_requested = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(480, 360)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+        self._pixmap: Optional[QPixmap] = None
+        self._frame_meta: Dict[str, Any] = {}
+        
+        # Overlays
+        self.show_grid = True
+        self.show_center_line = True
+        self.show_detected_bounds = True
+        self.show_info_overlay = True
+
+        # FPS & Performance
+        self._frame_count = 0
+        self._last_fps_time = time.time()
+        self._current_fps = 0.0
+        self._latency_ms = 0.0
+
+        # Flash animation on capture
+        self._flash_opacity = 0.0
+        self._flash_timer = QTimer(self)
+        self._flash_timer.setInterval(25)
+        self._flash_timer.timeout.connect(self._update_flash)
+
+        # Pan & Zoom
+        self._zoom = 1.0
+        self._pan_offset = QPointF(0, 0)
+        self._is_panning = False
+        self._last_mouse_pos = QPointF(0, 0)
+
+    def update_frame(self, frame_bytes: bytes, meta: Optional[Dict[str, Any]] = None):
+        """Update viewport with new JPEG bytes frame."""
+        pix = QPixmap()
+        if pix.loadFromData(frame_bytes, "JPG"):
+            self._pixmap = pix
+            if meta:
+                self._frame_meta = meta
+
+            # Calculate FPS
+            self._frame_count += 1
+            now = time.time()
+            if now - self._last_fps_time >= 1.0:
+                self._current_fps = self._frame_count / (now - self._last_fps_time)
+                self._frame_count = 0
+                self._last_fps_time = now
+
+            self.update()
+
+    def trigger_flash(self):
+        """Trigger shutter flash animation."""
+        self._flash_opacity = 0.8
+        self._flash_timer.start()
+        self.update()
+
+    def _update_flash(self):
+        self._flash_opacity -= 0.1
+        if self._flash_opacity <= 0:
+            self._flash_opacity = 0.0
+            self._flash_timer.stop()
+        self.update()
+
+    def set_latency(self, latency_ms: float):
+        self._latency_ms = latency_ms
+
+    def reset_view(self):
+        self._zoom = 1.0
+        self._pan_offset = QPointF(0, 0)
+        self.update()
+
+    def wheelEvent(self, event):
+        """Zoom in / out on mouse wheel."""
+        delta = event.angleDelta().y()
+        if delta > 0:
+            self._zoom = min(4.0, self._zoom * 1.15)
+        elif delta < 0:
+            self._zoom = max(0.5, self._zoom / 1.15)
+        self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._is_panning = True
+            self._last_mouse_pos = event.position()
+
+    def mouseMoveEvent(self, event):
+        if self._is_panning:
+            delta = event.position() - self._last_mouse_pos
+            self._pan_offset += delta
+            self._last_mouse_pos = event.position()
+            self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._is_panning = False
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+
+        rect = self.rect()
+
+        # Background
+        painter.fillRect(rect, QColor("#090d16"))
+
+        if self._pixmap and not self._pixmap.isNull():
+            pw = self._pixmap.width()
+            ph = self._pixmap.height()
+
+            # Calculate scaled image rectangle (Fit to widget)
+            scale = min(rect.width() / pw, rect.height() / ph) * self._zoom
+            draw_w = pw * scale
+            draw_h = ph * scale
+            draw_x = (rect.width() - draw_w) / 2.0 + self._pan_offset.x()
+            draw_y = (rect.height() - draw_h) / 2.0 + self._pan_offset.y()
+            target_rect = QRectF(draw_x, draw_y, draw_w, draw_h)
+
+            # Draw frame
+            painter.drawPixmap(target_rect.toRect(), self._pixmap)
+
+            # Draw Overlays on top of the image
+            if self.show_grid:
+                self._draw_grid(painter, target_rect)
+
+            if self.show_center_line:
+                self._draw_center_line(painter, target_rect)
+
+            if self.show_detected_bounds:
+                self._draw_detected_bounds(painter, target_rect, pw, ph)
+
+        else:
+            # Standby / No Signal placeholder
+            self._draw_standby_placeholder(painter, rect)
+
+        # Info HUD Badge (FPS, Resolution, Latency)
+        if self.show_info_overlay:
+            self._draw_hud_overlay(painter, rect)
+
+        # Shutter Flash
+        if self._flash_opacity > 0:
+            flash_color = QColor(255, 255, 255, int(255 * self._flash_opacity))
+            painter.fillRect(rect, flash_color)
+
+    def _draw_standby_placeholder(self, painter: QPainter, rect):
+        painter.setPen(QPen(QColor("#475569"), 2))
+        painter.setFont(QFont("Segoe UI", 16, QFont.Weight.Bold))
+        text = "CZUR Scanner Preview Standby\nConnecting to Device Stream..."
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+
+    def _draw_grid(self, painter: QPainter, rect: QRectF):
+        pen = QPen(QColor(255, 255, 255, 40), 1, Qt.PenStyle.DashLine)
+        painter.setPen(pen)
+
+        # Rule of thirds
+        w3 = rect.width() / 3.0
+        h3 = rect.height() / 3.0
+
+        painter.drawLine(QPointF(rect.left() + w3, rect.top()), QPointF(rect.left() + w3, rect.bottom()))
+        painter.drawLine(QPointF(rect.left() + 2 * w3, rect.top()), QPointF(rect.left() + 2 * w3, rect.bottom()))
+        painter.drawLine(QPointF(rect.left(), rect.top() + h3), QPointF(rect.right(), rect.top() + h3))
+        painter.drawLine(QPointF(rect.left(), rect.top() + 2 * h3), QPointF(rect.right(), rect.top() + 2 * h3))
+
+    def _draw_center_line(self, painter: QPainter, rect: QRectF):
+        """Draws glowing book spine alignment center line."""
+        mid_x = rect.center().x()
+        pen = QPen(QColor("#06b6d4"), 2)  # Cyan
+        painter.setPen(pen)
+        painter.drawLine(QPointF(mid_x, rect.top()), QPointF(mid_x, rect.bottom()))
+
+        # Draw top and bottom marker diamonds
+        painter.setBrush(QBrush(QColor("#38bdf8")))
+        painter.drawEllipse(QPointF(mid_x, rect.top() + 10), 4, 4)
+        painter.drawEllipse(QPointF(mid_x, rect.bottom() - 10), 4, 4)
+
+    def _draw_detected_bounds(self, painter: QPainter, rect: QRectF, orig_w: int, orig_h: int):
+        """Draws bounding box or corner points detected by CZUR algorithms."""
+        detected = self._frame_meta.get("detected_rects", [])
+        if not detected:
+            return
+
+        pen = QPen(QColor("#22c55e"), 2)  # Emerald green
+        painter.setPen(pen)
+        painter.setBrush(QBrush(QColor(34, 197, 94, 25)))
+
+        sx = rect.width() / orig_w
+        sy = rect.height() / orig_h
+
+        for r in detected:
+            x = rect.left() + r.get("x", 0) * sx
+            y = rect.top() + r.get("y", 0) * sy
+            w = r.get("w", 0) * sx
+            h = r.get("h", 0) * sy
+            painter.drawRoundedRect(QRectF(x, y, w, h), 4, 4)
+
+    def _draw_hud_overlay(self, painter: QPainter, rect):
+        """Draws sleek floating status badge at top-left corner."""
+        badge_rect = QRectF(16, 16, 220, 70)
+        painter.setBrush(QBrush(QColor(15, 23, 42, 210)))  # Semi-transparent dark
+        painter.setPen(QPen(QColor("#334155"), 1))
+        painter.drawRoundedRect(badge_rect, 8, 8)
+
+        # Dot indicator
+        dot_color = QColor("#22c55e") if self._pixmap else QColor("#eab308")
+        painter.setBrush(QBrush(dot_color))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(QPointF(30, 32), 5, 5)
+
+        # Labels
+        painter.setPen(QPen(QColor("#f8fafc")))
+        painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        status_txt = "LIVE STREAM" if self._pixmap else "WAITING DEVICE"
+        painter.drawText(42, 36, status_txt)
+
+        painter.setFont(QFont("Segoe UI", 9))
+        painter.setPen(QPen(QColor("#94a3b8")))
+        res_text = f"{self._pixmap.width()}x{self._pixmap.height()}" if self._pixmap else "N/A"
+        fps_text = f"{self._current_fps:.1f} FPS"
+        lat_text = f"{self._latency_ms:.0f}ms" if self._latency_ms > 0 else "--"
+        painter.drawText(30, 56, f"Res: {res_text} | {fps_text}")
+        painter.drawText(30, 74, f"Ping: {lat_text} | Zoom: {int(self._zoom * 100)}%")

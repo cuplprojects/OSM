@@ -1,0 +1,102 @@
+# ==============================================================================
+# Python & Bytecode
+# ==============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# C extensions
+*.pyd
+
+# ==============================================================================
+# Virtual Environments & Packages
+# ==============================================================================
+.env
+.env.*
+!.env.example
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Distribution / Packaging
+build/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# ==============================================================================
+# Testing & Code Quality
+# ==============================================================================
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+nosetests.xml
+coverage.xml
+*.cover
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+
+# ==============================================================================
+# Databases & Logs
+# ==============================================================================
+*.log
+*.sqlite
+*.sqlite3
+*.db
+!schema.sql
+
+# ==============================================================================
+# IDEs & Editors
+# ==============================================================================
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+*.sublime-project
+*.sublime-workspace
+
+# ==============================================================================
+# Operating System
+# ==============================================================================
+.DS_Store
+Thumbs.db
+Desktop.ini
+ehthumbs.db
+$RECYCLE.BIN/
+
+# ==============================================================================
+# Project-Specific: Temporary outputs, scans, test captures, and PDFs
+# ==============================================================================
+cam_test_*.jpg
+cam_test_*.png
+test_*.pdf
+test_*.png
+test_*.jpg
+captured_frames/
+scanned_docs/
+exports/
+temp/
+tmp/
+output/
+dump/
+*.tmp
+=
