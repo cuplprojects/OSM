@@ -60,6 +60,13 @@ class TestOSMScanner(unittest.TestCase):
         records = self.db.get_pdf_records(search_query="MATH-TEST")
         self.assertTrue(any(r["generated_barcode"] == "MATH-TEST-B001" for r in records))
 
+        # Search script record
+        script_rec = self.db.get_script_by_barcode("MATH-TEST-B001")
+        self.assertIsNotNone(script_rec, "Script record should be created in Scripts table.")
+        self.assertEqual(script_rec["GeneratedBarcode"], "MATH-TEST-B001")
+        self.assertEqual(script_rec["InBuiltBarcode"], "B001")
+        self.assertEqual(script_rec["Status"], "pending")
+
     def test_barcode_reader_and_generator(self):
         """Verify barcode generation and parsing."""
         tracking_bc = BarcodeReader.format_tracking_barcode("EXAM2026", "STUDENT_999", 1)

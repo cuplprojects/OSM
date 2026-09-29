@@ -1301,13 +1301,15 @@ class OSMScannerView(QWidget):
         )
 
         if success:
+            paper_id = self.combo_paper_code.currentData() if hasattr(self, 'combo_paper_code') else None
             self.db.insert_pdf_record(
                 pdf_name=f"{final_bc}.pdf",
                 pdf_location=os.path.abspath(out_pdf_path),
                 generated_barcode=final_bc,
                 inbuilt_barcode=self.live_candidate_barcode,
                 total_pages=len(self.live_booklet_images),
-                status="VALID"
+                status="VALID",
+                project_paper_id=paper_id
             )
             self._refresh_records()
             QMessageBox.information(self, "PDF Created", f"Successfully created and logged:\n{out_pdf_path}")

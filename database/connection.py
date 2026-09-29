@@ -185,6 +185,28 @@ class DatabaseManager:
                     INDEX idx_pdf_inbuilt_barcode (inbuilt_barcode)
                 );
                 """)
+
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS Scripts (
+                    Id INT AUTO_INCREMENT PRIMARY KEY,
+                    InBuiltBarcode VARCHAR(255) DEFAULT NULL,
+                    GeneratedBarcode VARCHAR(255) NOT NULL,
+                    ProjectPaperId INT NOT NULL DEFAULT 1,
+                    CleanPdfUrl TEXT NOT NULL,
+                    Status VARCHAR(50) DEFAULT 'pending',
+                    IsReEvaluationRequested BOOLEAN DEFAULT FALSE,
+                    RollNumber VARCHAR(100) DEFAULT NULL,
+                    TotalMarks DECIMAL(10, 2) DEFAULT 0.00,
+                    Percentage DECIMAL(10, 2) DEFAULT 0.00,
+                    Remarks TEXT DEFAULT NULL,
+                    SubmittedAt DATETIME DEFAULT NULL,
+                    CreatedAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    UpdatedAt DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    INDEX idx_scripts_gen_bc (GeneratedBarcode),
+                    INDEX idx_scripts_inbuilt_bc (InBuiltBarcode),
+                    INDEX idx_scripts_paper_id (ProjectPaperId)
+                );
+                """)
             else:
                 # SQLite Schema
                 cursor.execute("""
@@ -278,6 +300,25 @@ class DatabaseManager:
                     total_pages INTEGER DEFAULT 0,
                     status TEXT DEFAULT 'VALID',
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+                """)
+
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS Scripts (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    InBuiltBarcode TEXT DEFAULT NULL,
+                    GeneratedBarcode TEXT NOT NULL,
+                    ProjectPaperId INTEGER NOT NULL DEFAULT 1,
+                    CleanPdfUrl TEXT NOT NULL,
+                    Status TEXT DEFAULT 'pending',
+                    IsReEvaluationRequested INTEGER DEFAULT 0,
+                    RollNumber TEXT DEFAULT NULL,
+                    TotalMarks REAL DEFAULT 0.0,
+                    Percentage REAL DEFAULT 0.0,
+                    Remarks TEXT DEFAULT NULL,
+                    SubmittedAt DATETIME DEFAULT NULL,
+                    CreatedAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    UpdatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
                 );
                 """)
 
@@ -892,9 +933,21 @@ class DatabaseManager:
                        (booklet_id, ss_id, total_pages, candidate_ref, total_pages, "COMPLETED"))
         return booklet_id
 
-    def insert_pdf_record(self, pdf_name: str, pdf_location: str, generated_barcode: str, inbuilt_barcode: Optional[str] = None, total_pages: int = 0, status: str = "VALID") -> int:
+    def insert_pdf_record(
+        self,
+        pdf_name: str,
+        pdf_location: str,
+        generated_barcode: str,
+        inbuilt_barcode: Optional[str] = None,
+        total_pages: int = 0,
+        status: str = "VALID",
+        project_paper_id: Optional[int] = None,
+        roll_number: Optional[str] = None,
+        remarks: Optional[str] = None
+    ) -> int:
         conn = self.get_raw_connection()
         cursor = conn.cursor()
+        rec_id = 0
         try:
             # 1. If on MySQL, also populate generated_pdfs table
             if self.is_mysql:
@@ -922,7 +975,86 @@ class DatabaseManager:
                 except Exception as ex:
                     logger.warning(f"Could not insert into generated_pdfs: {ex}")
 
-            # 2. Insert into pdf_records
+            # 2. Insert into Scripts table (C# EF Core API.Models.Script mapping)
+            try:
+                clean_url = os.path.abspath(pdf_location).replace("\\", "/")
+                p_paper_id = project_paper_id
+                if p_paper_id is None:
+                    try:
+                        active_cfg = self.get_project_configuration()
+                        if active_cfg:
+                            p_paper_id = active_cfg.get("PaperId") or active_cfg.get("ProjectConfigId") or 1
+                        else:
+                            p_paper_id = 1
+                    except Exception:
+                        p_paper_id = 1
+
+                script_status = "pending" if status.upper() in ["VALID", "SUCCESS", "PENDING"] else status.lower()
+                r_num = roll_number if roll_number else (inbuilt_barcode if inbuilt_barcode else None)
+
+                script_sql = """
+                INSERT INTO Scripts 
+                (InBuiltBarcode, GeneratedBarcode, ProjectPaperId, CleanPdfUrl, Status, IsReEvaluationRequested, RollNumber, TotalMarks, Percentage, Remarks, CreatedAt, UpdatedAt)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
+                ON DUPLICATE KEY UPDATE
+                CleanPdfUrl = VALUES(CleanPdfUrl),
+                InBuiltBarcode = COALESCE(VALUES(InBuiltBarcode), InBuiltBarcode),
+                RollNumber = COALESCE(VALUES(RollNumber), RollNumber),
+                ProjectPaperId = VALUES(ProjectPaperId),
+                Status = VALUES(Status),
+                UpdatedAt = NOW()
+                """ if self.is_mysql else """
+                INSERT INTO Scripts 
+                (InBuiltBarcode, GeneratedBarcode, ProjectPaperId, CleanPdfUrl, Status, IsReEvaluationRequested, RollNumber, TotalMarks, Percentage, Remarks, CreatedAt, UpdatedAt)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """
+                cursor.execute(script_sql, (
+                    inbuilt_barcode,
+                    generated_barcode,
+                    p_paper_id,
+                    clean_url,
+                    script_status,
+                    0,
+                    r_num,
+                    0.0,
+                    0.0,
+                    remarks
+                ))
+            except Exception as ex_script:
+                logger.warning(f"Could not insert into Scripts table: {ex_script}")
+                try:
+                    script_sql_lower = """
+                    INSERT INTO scripts 
+                    (InBuiltBarcode, GeneratedBarcode, ProjectPaperId, CleanPdfUrl, Status, IsReEvaluationRequested, RollNumber, TotalMarks, Percentage, Remarks, CreatedAt, UpdatedAt)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
+                    ON DUPLICATE KEY UPDATE
+                    CleanPdfUrl = VALUES(CleanPdfUrl),
+                    InBuiltBarcode = COALESCE(VALUES(InBuiltBarcode), InBuiltBarcode),
+                    RollNumber = COALESCE(VALUES(RollNumber), RollNumber),
+                    ProjectPaperId = VALUES(ProjectPaperId),
+                    Status = VALUES(Status),
+                    UpdatedAt = NOW()
+                    """ if self.is_mysql else """
+                    INSERT INTO scripts 
+                    (InBuiltBarcode, GeneratedBarcode, ProjectPaperId, CleanPdfUrl, Status, IsReEvaluationRequested, RollNumber, TotalMarks, Percentage, Remarks, CreatedAt, UpdatedAt)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    """
+                    cursor.execute(script_sql_lower, (
+                        inbuilt_barcode,
+                        generated_barcode,
+                        p_paper_id,
+                        clean_url,
+                        script_status,
+                        0,
+                        r_num,
+                        0.0,
+                        0.0,
+                        remarks
+                    ))
+                except Exception as ex2:
+                    logger.debug(f"Fallback insert into scripts failed: {ex2}")
+
+            # 3. Insert into pdf_records
             placeholder = "%s" if self.is_mysql else "?"
             ts_now = "NOW()" if self.is_mysql else "CURRENT_TIMESTAMP"
             sql = f"""
@@ -932,7 +1064,8 @@ class DatabaseManager:
             """
             cursor.execute(sql, (pdf_name, pdf_location, generated_barcode, inbuilt_barcode, total_pages, status))
             conn.commit()
-            return cursor.lastrowid
+            rec_id = cursor.lastrowid
+            return rec_id
         except Exception:
             try:
                 placeholder = "%s" if self.is_mysql else "?"
@@ -982,6 +1115,86 @@ class DatabaseManager:
             cursor.close()
             conn.close()
         return records
+
+    # -------------------------------------------------------------
+    # Scripts Table CRUD (API.Models.Script)
+    # -------------------------------------------------------------
+    def get_scripts(self, limit: int = 100, search_query: Optional[str] = None) -> List[Dict[str, Any]]:
+        conn = self.get_raw_connection()
+        cursor = conn.cursor()
+        scripts = []
+        try:
+            tbl = "Scripts"
+            if search_query:
+                param = (f"%{search_query}%", f"%{search_query}%", f"%{search_query}%", limit)
+                q = f"""
+                SELECT * FROM {tbl} 
+                WHERE GeneratedBarcode LIKE %s OR InBuiltBarcode LIKE %s OR RollNumber LIKE %s
+                ORDER BY Id DESC LIMIT %s
+                """ if self.is_mysql else f"""
+                SELECT * FROM {tbl} 
+                WHERE GeneratedBarcode LIKE ? OR InBuiltBarcode LIKE ? OR RollNumber LIKE ?
+                ORDER BY Id DESC LIMIT ?
+                """
+                try:
+                    cursor.execute(q, param)
+                except Exception:
+                    # fallback to lowercase scripts
+                    tbl = "scripts"
+                    q = f"""
+                    SELECT * FROM {tbl} 
+                    WHERE GeneratedBarcode LIKE %s OR InBuiltBarcode LIKE %s OR RollNumber LIKE %s
+                    ORDER BY Id DESC LIMIT %s
+                    """ if self.is_mysql else f"""
+                    SELECT * FROM {tbl} 
+                    WHERE GeneratedBarcode LIKE ? OR InBuiltBarcode LIKE ? OR RollNumber LIKE ?
+                    ORDER BY Id DESC LIMIT ?
+                    """
+                    cursor.execute(q, param)
+            else:
+                param = (limit,)
+                q = f"SELECT * FROM {tbl} ORDER BY Id DESC LIMIT %s" if self.is_mysql else f"SELECT * FROM {tbl} ORDER BY Id DESC LIMIT ?"
+                try:
+                    cursor.execute(q, param)
+                except Exception:
+                    tbl = "scripts"
+                    q = f"SELECT * FROM {tbl} ORDER BY Id DESC LIMIT %s" if self.is_mysql else f"SELECT * FROM {tbl} ORDER BY Id DESC LIMIT ?"
+                    cursor.execute(q, param)
+
+            rows = cursor.fetchall()
+            if self.is_mysql:
+                cols = [desc[0] for desc in cursor.description]
+                for r in rows:
+                    scripts.append(dict(zip(cols, r)))
+            else:
+                for r in rows:
+                    scripts.append(dict(r))
+        finally:
+            cursor.close()
+            conn.close()
+        return scripts
+
+    def get_script_by_barcode(self, barcode: str) -> Optional[Dict[str, Any]]:
+        conn = self.get_raw_connection()
+        cursor = conn.cursor()
+        try:
+            q = "SELECT * FROM Scripts WHERE GeneratedBarcode = %s OR InBuiltBarcode = %s LIMIT 1" if self.is_mysql else "SELECT * FROM Scripts WHERE GeneratedBarcode = ? OR InBuiltBarcode = ? LIMIT 1"
+            try:
+                cursor.execute(q, (barcode, barcode))
+            except Exception:
+                q = "SELECT * FROM scripts WHERE GeneratedBarcode = %s OR InBuiltBarcode = %s LIMIT 1" if self.is_mysql else "SELECT * FROM scripts WHERE GeneratedBarcode = ? OR InBuiltBarcode = ? LIMIT 1"
+                cursor.execute(q, (barcode, barcode))
+            row = cursor.fetchone()
+            if not row:
+                return None
+            if self.is_mysql:
+                cols = [desc[0] for desc in cursor.description]
+                return dict(zip(cols, row))
+            else:
+                return dict(row)
+        finally:
+            cursor.close()
+            conn.close()
 
 
 def get_db_connection():

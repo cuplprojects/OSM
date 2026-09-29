@@ -532,7 +532,8 @@ class PDFGenerator:
         barcode_prefix: str = "EXAM2026",
         template_config: Optional[Dict[str, Any]] = None,
         barcode_config: Optional[Dict[str, Any]] = None,
-        validate_page_numbers: bool = True
+        validate_page_numbers: bool = True,
+        project_config: Optional[Dict[str, Any]] = None
     ) -> Tuple[bool, str, Dict[str, Any], Dict[str, Any]]:
         """
         Master Pipeline Method:
@@ -607,13 +608,17 @@ class PDFGenerator:
 
         # 5. Database Logging
         db = get_db_connection()
+        p_paper_id = None
+        if project_config:
+            p_paper_id = project_config.get("PaperId") or project_config.get("ProjectPaperId") or project_config.get("ProjectConfigId")
         record_id = db.insert_pdf_record(
             pdf_name=pdf_filename,
             pdf_location=os.path.abspath(output_pdf_path),
             generated_barcode=final_tracking_barcode,
             inbuilt_barcode=detected_inbuilt_bc,
             total_pages=len(images),
-            status="VALID"
+            status="VALID",
+            project_paper_id=p_paper_id
         )
 
         pdf_report = {
