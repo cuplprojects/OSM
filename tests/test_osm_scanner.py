@@ -81,12 +81,19 @@ class TestOSMScanner(unittest.TestCase):
         self.assertEqual(roi, (1850, 150, 300, 150))
 
     def test_page_number_extractor(self):
-        """Verify regex extraction of page numbers from noisy OCR text."""
+        """Verify regex extraction and OCR error correction of page numbers."""
         self.assertEqual(PageNumberValidator.extract_page_number_from_text("Page 5"), 5)
         self.assertEqual(PageNumberValidator.extract_page_number_from_text("5 / 32"), 5)
         self.assertEqual(PageNumberValidator.extract_page_number_from_text("Page No: 12"), 12)
         self.assertEqual(PageNumberValidator.extract_page_number_from_text("08"), 8)
         self.assertEqual(PageNumberValidator.extract_page_number_from_text("- 14 -"), 14)
+        self.assertEqual(PageNumberValidator.extract_page_number_from_text("[ 5 ]"), 5)
+        self.assertEqual(PageNumberValidator.extract_page_number_from_text("| 1 |"), 1)
+        self.assertEqual(PageNumberValidator.extract_page_number_from_text("Page 5 of 32"), 5)
+        self.assertEqual(PageNumberValidator.extract_page_number_from_text("page no. 18"), 18)
+        self.assertEqual(PageNumberValidator.extract_page_number_from_text("Page l"), 1) # letter l -> 1
+        self.assertEqual(PageNumberValidator.extract_page_number_from_text("Page O5"), 5) # letter O -> 05 -> 5
+        self.assertEqual(PageNumberValidator.extract_page_number_from_text("Page S"), 5) # letter S -> 5
 
     def test_sequence_validation_and_pdf_generation(self):
         """Create synthetic booklet images and verify end-to-end PDF generation & validation."""

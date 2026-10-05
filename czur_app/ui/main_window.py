@@ -471,7 +471,11 @@ class MainWindow(QMainWindow):
         self.camera_view.update_frame(frame_bytes, meta)
         
         # Save last frame for instant capture & page turn detection
-        if cv2 is not None and np is not None:
+        raw_f = meta.get("raw_frame") if meta else None
+        if raw_f is not None:
+            self.last_frame_raw = raw_f
+            self.last_frame_time = time.time()
+        elif cv2 is not None and np is not None:
             nparr = np.frombuffer(frame_bytes, np.uint8)
             img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
             if img is not None:

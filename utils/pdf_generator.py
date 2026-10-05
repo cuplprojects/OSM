@@ -326,6 +326,30 @@ class PDFGenerator:
             logger.warning(f"Could not stamp vector barcode: {e}")
 
     @classmethod
+    def _needs_transforms(cls, template_config: Optional[Dict[str, Any]], page_idx: int) -> bool:
+        """Determines if a page needs OpenCV transforms (crop or blur)."""
+        if not template_config:
+            return False
+        blur_count_raw = template_config.get("blur_pages_count")
+        if blur_count_raw is None or str(blur_count_raw).strip() == "":
+            blur_count = int(template_config.get("skip_pages", 0) or 0)
+        else:
+            try:
+                blur_count = int(blur_count_raw)
+            except (ValueError, TypeError):
+                blur_count = 0
+
+        if blur_count > 0 and page_idx <= blur_count:
+            return True
+
+        page_dim = str(template_config.get("page_dimension", "")).strip()
+        if ":" in page_dim:
+            return True
+        if page_dim and BarcodeReader.parse_roi(page_dim):
+            return True
+        return False
+
+    @classmethod
     def apply_image_transforms(
         cls,
         img_input: "np.ndarray",
@@ -341,11 +365,10 @@ class PDFGenerator:
         if img_input is None or img_input.size == 0 or not template_config:
             return img_input
 
-        img = img_input.copy()
+        img = img_input
         h, w = img.shape[:2]
 
         # 1. Confidential Blur / Redaction Area (5g)
-        blur_area_str = str(template_config.get("blur_area") or "").strip().upper()
         blur_count_raw = template_config.get("blur_pages_count")
         if blur_count_raw is None or str(blur_count_raw).strip() == "":
             blur_count = int(template_config.get("skip_pages", 0) or 1)
@@ -355,16 +378,13 @@ class PDFGenerator:
             except (ValueError, TypeError):
                 blur_count = 1
 
-        # If blur is configured for the first N page(s) (e.g. 1), apply full-page heavy confidential blur
+        # If blur is configured for the first N page(s) (e.g. 1), apply fast high-privacy mosaic pixelation
         if blur_count > 0 and page_idx <= blur_count:
-            # Full page blur: heavy mosaic pixelation + Gaussian blur across entire page
-            small_w = max(1, w // 20)
-            small_h = max(1, h // 20)
+            small_w = max(1, w // 25)
+            small_h = max(1, h // 25)
             pix = cv2.resize(img, (small_w, small_h), interpolation=cv2.INTER_LINEAR)
-            blurred = cv2.resize(pix, (w, h), interpolation=cv2.INTER_NEAREST)
-            kw = (min(w, 71) // 2) * 2 + 1
-            kh = (min(h, 71) // 2) * 2 + 1
-            img = cv2.GaussianBlur(blurred, (kw, kh), 25)
+            pix_blurred = cv2.GaussianBlur(pix, (5, 5), 5)
+            img = cv2.resize(pix_blurred, (w, h), interpolation=cv2.INTER_NEAREST)
 
         # 2. Page Dimension Margin Crop (5a)
         page_dim = template_config.get("page_dimension", "")
@@ -386,8 +406,6 @@ class PDFGenerator:
 
         return img
 
-
-
     @classmethod
     def assemble_pdf_from_images(
         cls,
@@ -402,7 +420,7 @@ class PDFGenerator:
         """
         Compiles a list of image file paths into a single stamped multi-page PDF,
         applying template cropping and confidential blur rules.
-        Validates template configuration beforehand and raises TemplateConfigurationError if criteria are unmet.
+        Optimized with in-memory streaming and direct file rendering without temp disk I/O.
         """
         if not image_paths:
             return False
@@ -420,7 +438,19 @@ class PDFGenerator:
         custom_fmt = barcode_config.get("CustomFormat", "{PREFIX}-{BOOKLET_ID}-P{PAGE:02d}")
         prefix = barcode_config.get("Prefix", "EXAM2026")
 
-        temp_processed_files = []
+        # Clean barcode_value once
+        clean_booklet_id = str(barcode_value).strip() if barcode_value else ""
+        if prefix and clean_booklet_id:
+            if clean_booklet_id.startswith(f"{prefix}-"):
+                clean_booklet_id = clean_booklet_id[len(prefix) + 1:]
+            elif clean_booklet_id.startswith(f"{prefix}_"):
+                clean_booklet_id = clean_booklet_id[len(prefix) + 1:]
+            elif clean_booklet_id.startswith(prefix):
+                clean_booklet_id = clean_booklet_id[len(prefix):]
+            clean_booklet_id = clean_booklet_id.lstrip("-_")
+
+        if not clean_booklet_id and barcode_value:
+            clean_booklet_id = str(barcode_value).strip()
 
         try:
             if canvas is not None:
@@ -429,26 +459,25 @@ class PDFGenerator:
 
                 for idx, img_path in enumerate(image_paths):
                     p_num = idx + 1
+                    needs_tf = cls._needs_transforms(template_config, p_num)
 
-                    # Read image with OpenCV for crop/blur processing
-                    if cv2 is not None and os.path.exists(img_path):
+                    if needs_tf and cv2 is not None and os.path.exists(img_path):
                         raw_img = cv2.imdecode(np.fromfile(img_path, dtype=np.uint8), cv2.IMREAD_COLOR)
-                        processed_img = cls.apply_image_transforms(raw_img, template_config, page_idx=p_num)
-                        
-                        # Save temp image for reportlab drawImage
-                        tmp_file = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False)
-                        tmp_path = tmp_file.name
-                        tmp_file.close()
-                        cv2.imwrite(tmp_path, processed_img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
-                        temp_processed_files.append(tmp_path)
-
-                        img_h, img_w = processed_img.shape[:2]
-                        draw_img_path = tmp_path
+                        if raw_img is not None:
+                            processed_img = cls.apply_image_transforms(raw_img, template_config, page_idx=p_num)
+                            img_h, img_w = processed_img.shape[:2]
+                            # Fast in-memory JPEG encode (no disk I/O)
+                            _, buf = cv2.imencode('.jpg', processed_img, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+                            draw_source = ImageReader(io.BytesIO(buf.tobytes()))
+                        else:
+                            draw_source = img_path
+                            img_w, img_h = 2000, 2800
                     else:
-                        draw_img_path = img_path
-                        if Image is not None:
-                            pil_img = Image.open(img_path)
-                            img_w, img_h = pil_img.size
+                        # Direct image path rendering (fastest, zero cv2 re-encode overhead)
+                        draw_source = img_path
+                        if Image is not None and os.path.exists(img_path):
+                            with Image.open(img_path) as pil_img:
+                                img_w, img_h = pil_img.size
                         else:
                             img_w, img_h = 2000, 2800
 
@@ -459,25 +488,11 @@ class PDFGenerator:
                     pos_x = (a4_w - draw_w) / 2.0
                     pos_y = (a4_h - draw_h) / 2.0
 
-                    c.drawImage(draw_img_path, pos_x, pos_y, width=draw_w, height=draw_h)
+                    c.drawImage(draw_source, pos_x, pos_y, width=draw_w, height=draw_h)
 
                     # Stamp Barcode on every page
                     if stamp_barcode and barcode_value:
                         try:
-                            # Clean barcode_value to avoid duplicate prefix
-                            clean_booklet_id = str(barcode_value).strip()
-                            if prefix:
-                                if clean_booklet_id.startswith(f"{prefix}-"):
-                                    clean_booklet_id = clean_booklet_id[len(prefix) + 1:]
-                                elif clean_booklet_id.startswith(f"{prefix}_"):
-                                    clean_booklet_id = clean_booklet_id[len(prefix) + 1:]
-                                elif clean_booklet_id.startswith(prefix):
-                                    clean_booklet_id = clean_booklet_id[len(prefix):]
-                                clean_booklet_id = clean_booklet_id.lstrip("-_")
-
-                            if not clean_booklet_id:
-                                clean_booklet_id = str(barcode_value).strip()
-
                             page_specific_barcode = custom_fmt.format(
                                 PREFIX=prefix,
                                 BOOKLET_ID=clean_booklet_id,
@@ -499,14 +514,6 @@ class PDFGenerator:
             if isinstance(e, TemplateConfigurationError):
                 raise
             logger.error(f"Error compiling PDF via ReportLab: {e}")
-        finally:
-            # Clean up temp processed image files
-            for tf in temp_processed_files:
-                try:
-                    if os.path.exists(tf):
-                        os.remove(tf)
-                except Exception:
-                    pass
 
         # Fallback to PIL
         if Image is not None:

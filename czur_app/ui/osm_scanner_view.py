@@ -93,7 +93,66 @@ class BatchWorker(QThread):
                 "pdf_report": pdf_rep
             })
 
-        self.finished_all.emit(valid_count, failed_count)
+class LiveScanPageWorker(QThread):
+    page_analyzed = pyqtSignal(dict)
+
+    def __init__(self, row: int, scan_idx: int, image_path: str, template_config: dict, skip_count: int, total_exp: int):
+        super().__init__()
+        self.row = row
+        self.scan_idx = scan_idx
+        self.image_path = image_path
+        self.template_config = template_config
+        self.skip_count = skip_count
+        self.total_exp = total_exp
+
+    def run(self):
+        candidate_bc = None
+        if self.scan_idx == 1 and bool(self.template_config.get("has_barcode", True)):
+            try:
+                bc_res = BarcodeReader.read_barcode_from_image(self.image_path, roi=self.template_config.get("barcode_dimensions"))
+                if bc_res.get("success"):
+                    candidate_bc = bc_res.get("barcode")
+            except Exception:
+                pass
+
+        det_page = None
+        raw_text = ""
+        conf = 0.0
+        status = "VALID"
+
+        if self.scan_idx <= self.skip_count:
+            status = "COVER_PAGE"
+            raw_text = "[Cover / Index Page]"
+        else:
+            exp_p = self.scan_idx - self.skip_count
+            try:
+                ocr_res = PageNumberValidator.read_page_number_from_image(
+                    self.image_path,
+                    page_no_position=self.template_config.get("page_no_position"),
+                    expected_page=exp_p
+                )
+                det_page = ocr_res.get("page_number")
+                raw_text = ocr_res.get("raw_text", "")
+                conf = ocr_res.get("confidence", 0.0)
+                if det_page == exp_p:
+                    status = f"✔ Page {det_page}"
+                elif det_page is not None:
+                    status = f"✖ Expected {exp_p}, got {det_page}"
+                else:
+                    status = "⚠ Undetected"
+            except Exception as e:
+                status = f"Error: {e}"
+
+        self.page_analyzed.emit({
+            "row": self.row,
+            "scan_idx": self.scan_idx,
+            "det_page": det_page,
+            "raw_text": raw_text,
+            "conf": conf,
+            "status": status,
+            "candidate_bc": candidate_bc,
+            "total_exp": self.total_exp
+        })
 
 
 # =============================================================================
@@ -1218,46 +1277,50 @@ class OSMScannerView(QWidget):
         total_exp = int(tpl.get("total_pages", 32))
         skip_count = int(tpl.get("skip_pages", 1))
 
-        if scan_idx == 1 and bool(tpl.get("has_barcode", True)):
-            bc_res = BarcodeReader.read_barcode_from_image(image_path, roi=tpl.get("barcode_dimensions"))
-            if bc_res["success"]:
-                self.live_candidate_barcode = bc_res["barcode"]
-
-        det_page = None
-        raw_text = ""
-        conf = 0.0
-        status = "VALID"
-
-        if scan_idx <= skip_count:
-            status = "COVER_PAGE"
-            raw_text = "[Cover / Index Page]"
-        else:
-            exp_p = scan_idx - skip_count
-            ocr_res = PageNumberValidator.read_page_number_from_image(image_path, page_no_position=tpl.get("page_no_position"))
-            det_page = ocr_res["page_number"]
-            raw_text = ocr_res["raw_text"]
-            conf = ocr_res["confidence"]
-            if det_page == exp_p:
-                status = f"✔ Page {det_page}"
-            elif det_page is not None:
-                status = f"✖ Expected {exp_p}, got {det_page}"
-            else:
-                status = "⚠ Undetected"
-
         row = self.table_live_pages.rowCount()
         self.table_live_pages.insertRow(row)
         self.table_live_pages.setItem(row, 0, QTableWidgetItem(f"Page {scan_idx}"))
-        self.table_live_pages.setItem(row, 1, QTableWidgetItem(str(det_page) if det_page else "-"))
-        self.table_live_pages.setItem(row, 2, QTableWidgetItem(raw_text))
-        self.table_live_pages.setItem(row, 3, QTableWidgetItem(f"{conf:.2f}" if conf > 0 else "-"))
+        self.table_live_pages.setItem(row, 1, QTableWidgetItem("..."))
+        self.table_live_pages.setItem(row, 2, QTableWidgetItem("Analyzing page in background..."))
+        self.table_live_pages.setItem(row, 3, QTableWidgetItem("-"))
 
-        st_item = QTableWidgetItem(status)
-        st_item.setForeground(QColor("#22c55e") if "✔" in status or status == "COVER_PAGE" else QColor("#ef4444"))
+        st_item = QTableWidgetItem("⏳ Verifying...")
+        st_item.setForeground(QColor("#38bdf8"))
         self.table_live_pages.setItem(row, 4, st_item)
 
         self.lbl_live_counter.setText(f"<b>Progress:</b> {scan_idx} / {total_exp} Pages")
-        if self.live_candidate_barcode:
+
+        # Launch non-blocking background analysis thread
+        worker = LiveScanPageWorker(row, scan_idx, image_path, tpl, skip_count, total_exp)
+        worker.page_analyzed.connect(self._on_live_page_analyzed)
+        if not hasattr(self, '_active_live_workers'):
+            self._active_live_workers = []
+        self._active_live_workers.append(worker)
+        worker.finished.connect(lambda: self._active_live_workers.remove(worker) if worker in self._active_live_workers else None)
+        worker.start()
+
+    def _on_live_page_analyzed(self, data: dict):
+        row = data["row"]
+        det_page = data["det_page"]
+        raw_text = data["raw_text"]
+        conf = data["conf"]
+        status = data["status"]
+        candidate_bc = data["candidate_bc"]
+        scan_idx = data["scan_idx"]
+        total_exp = data["total_exp"]
+
+        if candidate_bc:
+            self.live_candidate_barcode = candidate_bc
             self.lbl_live_status.setText(f"<b>Active Booklet:</b> {self.live_candidate_barcode}")
+
+        if row < self.table_live_pages.rowCount():
+            self.table_live_pages.setItem(row, 1, QTableWidgetItem(str(det_page) if det_page else "-"))
+            self.table_live_pages.setItem(row, 2, QTableWidgetItem(raw_text))
+            self.table_live_pages.setItem(row, 3, QTableWidgetItem(f"{conf:.2f}" if conf > 0 else "-"))
+
+            st_item = QTableWidgetItem(status)
+            st_item.setForeground(QColor("#22c55e") if "✔" in status or status == "COVER_PAGE" else QColor("#ef4444"))
+            self.table_live_pages.setItem(row, 4, st_item)
 
         if scan_idx >= total_exp:
             QMessageBox.information(

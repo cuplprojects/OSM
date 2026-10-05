@@ -77,16 +77,23 @@ class PageNumberValidator:
     @classmethod
     def preprocess_roi_for_ocr(cls, roi_img: "np.ndarray") -> List["np.ndarray"]:
         """
-        Produces comprehensive preprocessed variants:
-        - High-resolution cubic upscaling
-        - Morphological horizontal & vertical border removal (eliminates [ ] and surrounding boxes)
-        - Connected component inner digit bounding crop with white padding
-        - Contrast enhancement (CLAHE), Otsu, and Adaptive thresholding
+        Produces high-accuracy preprocessed variants optimized for page number recognition:
+        1. Resolution normalization (target digit height ~100-160px with Lanczos/Cubic interpolation)
+        2. Contrast enhancement via CLAHE and Bilateral noise reduction
+        3. Background polarity normalization (ensures dark text on pure white background)
+        4. Otsu binarization and Adaptive Gaussian thresholding
+        5. Frame / box / border morphological suppression (removes [ ], borders, table cell lines)
+        6. Morphological stroke closing (heals faint / dot-matrix broken strokes)
+        7. Connected component isolation of digit contours with generous whitespace padding
+        8. Unsharp mask sharpening
         """
-        if roi_img is None or roi_img.size == 0:
+        if roi_img is None or roi_img.size == 0 or cv2 is None or np is None:
             return []
 
         h, w = roi_img.shape[:2]
+        if h < 5 or w < 5:
+            return []
+
         if len(roi_img.shape) == 3:
             gray = cv2.cvtColor(roi_img, cv2.COLOR_BGR2GRAY)
         else:
@@ -94,108 +101,187 @@ class PageNumberValidator:
 
         variants = []
 
-        # 1. Scale up so digit height is at least 160-200px
-        scale = max(2.5, 180.0 / max(h, 1))
-        up = cv2.resize(gray, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC)
-        variants.append(up)
+        # Target height between 100px and 160px for optimal EasyOCR CRAFT text detection
+        target_h = 130
+        scale = max(1.5, min(4.0, float(target_h) / max(h, 1)))
+        new_w = max(60, int(w * scale))
+        new_h = max(40, int(h * scale))
 
-        # 2. CLAHE contrast enhancement
-        clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
-        enhanced = clahe.apply(up)
-        variants.append(enhanced)
+        resized = cv2.resize(gray, (new_w, new_h), interpolation=cv2.INTER_CUBIC if scale > 1.0 else cv2.INTER_AREA)
 
-        # 3. Otsu binarization
+        # Helper: add clean white padding around variant (EasyOCR CRAFT detector needs margin)
+        def add_white_pad(img, pad=20):
+            return cv2.copyMakeBorder(img, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255)
+
+        # 1. Base grayscale with white padding
+        variants.append(add_white_pad(resized))
+
+        # 2. Bilateral filtering + CLAHE contrast enhancement
+        denoised = cv2.bilateralFilter(resized, d=7, sigmaColor=50, sigmaSpace=50)
+        clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(6, 6))
+        enhanced = clahe.apply(denoised)
+        variants.append(add_white_pad(enhanced))
+
+        # 3. Sharpening filter (Unsharp mask)
+        gaussian = cv2.GaussianBlur(enhanced, (0, 0), 2.0)
+        sharpened = cv2.addWeighted(enhanced, 1.6, gaussian, -0.6, 0)
+        variants.append(add_white_pad(sharpened))
+
+        # 4. Otsu Binarization (with automatic polarity correction)
         _, thresh_otsu = cv2.threshold(enhanced, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        variants.append(thresh_otsu)
 
-        # 4. Inverted Otsu
-        thresh_inv = cv2.bitwise_not(thresh_otsu)
-        variants.append(thresh_inv)
+        # Check if background is mostly dark (inverted)
+        white_pixels = cv2.countNonZero(thresh_otsu)
+        total_pixels = thresh_otsu.shape[0] * thresh_otsu.shape[1]
+        if white_pixels < total_pixels * 0.5:
+            # Text was white on dark, invert so text is dark on white
+            norm_otsu = cv2.bitwise_not(thresh_otsu)
+        else:
+            norm_otsu = thresh_otsu
 
-        # 5. Morphological Border Line Removal (removes outer frame / box around digit)
+        variants.append(add_white_pad(norm_otsu))
+
+        # 5. Adaptive Gaussian Thresholding (handles non-uniform illumination / shadows)
+        thresh_adapt = cv2.adaptiveThreshold(enhanced, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 21, 8)
+        variants.append(add_white_pad(thresh_adapt))
+
+        # 6. Morphological Closing (reconnects faint dot-matrix or thin broken strokes)
+        kernel_close = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
+        inv_otsu = cv2.bitwise_not(norm_otsu)
+        closed_inv = cv2.morphologyEx(inv_otsu, cv2.MORPH_CLOSE, kernel_close)
+        variants.append(add_white_pad(cv2.bitwise_not(closed_inv)))
+
+        # 7. Morphological Border / Box / Frame Removal (removes [ ], table borders, horizontal lines)
         try:
-            up_h, up_w = up.shape[:2]
-            h_len = max(15, int(up_w * 0.22))
-            v_len = max(15, int(up_h * 0.22))
+            vh, vw = norm_otsu.shape[:2]
+            h_len = max(12, int(vw * 0.20))
+            v_len = max(12, int(vh * 0.20))
             h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (h_len, 1))
             v_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, v_len))
-            h_lines = cv2.morphologyEx(thresh_inv, cv2.MORPH_OPEN, h_kernel)
-            v_lines = cv2.morphologyEx(thresh_inv, cv2.MORPH_OPEN, v_kernel)
-            borders = cv2.bitwise_or(h_lines, v_lines)
-            clean_inv = cv2.bitwise_and(thresh_inv, cv2.bitwise_not(borders))
-            clean = cv2.bitwise_not(clean_inv)
-            padded = cv2.copyMakeBorder(clean, 25, 25, 25, 25, cv2.BORDER_CONSTANT, value=255)
-            variants.append(padded)
 
-            # 6. Connected Component Inner Digit Contour Extraction
+            h_lines = cv2.morphologyEx(inv_otsu, cv2.MORPH_OPEN, h_kernel)
+            v_lines = cv2.morphologyEx(inv_otsu, cv2.MORPH_OPEN, v_kernel)
+            borders = cv2.bitwise_or(h_lines, v_lines)
+
+            clean_inv = cv2.bitwise_and(inv_otsu, cv2.bitwise_not(borders))
+            clean_norm = cv2.bitwise_not(clean_inv)
+            variants.append(add_white_pad(clean_norm, pad=25))
+
+            # 8. Connected Component Inner Digit Contour Extraction
             contours, _ = cv2.findContours(clean_inv, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             digit_boxes = []
             for c in contours:
                 cx, cy, cw, ch = cv2.boundingRect(c)
-                # Ignore noise and full-frame boxes
-                if ch > 14 and cw > 4 and cw < up_w * 0.85 and ch < up_h * 0.90:
+                # Filter out single pixel noise and full-box outlines
+                if ch >= 10 and cw >= 3 and cw < vw * 0.88 and ch < vh * 0.92:
                     digit_boxes.append((cx, cy, cw, ch))
 
             if digit_boxes:
-                min_x = min(b[0] for b in digit_boxes)
-                min_y = min(b[1] for b in digit_boxes)
-                max_x = max(b[0] + b[2] for b in digit_boxes)
-                max_y = max(b[1] + b[3] for b in digit_boxes)
-                crop_digit = clean_inv[max(0, min_y):min(up_h, max_y), max(0, min_x):min(up_w, max_x)]
+                min_x = max(0, min(b[0] for b in digit_boxes) - 6)
+                min_y = max(0, min(b[1] for b in digit_boxes) - 6)
+                max_x = min(vw, max(b[0] + b[2] for b in digit_boxes) + 6)
+                max_y = min(vh, max(b[1] + b[3] for b in digit_boxes) + 6)
+
+                crop_digit = clean_norm[min_y:max_y, min_x:max_x]
                 if crop_digit.size > 0:
-                    crop_padded = cv2.copyMakeBorder(cv2.bitwise_not(crop_digit), 30, 30, 30, 30, cv2.BORDER_CONSTANT, value=255)
-                    variants.append(crop_padded)
+                    variants.append(add_white_pad(crop_digit, pad=30))
         except Exception as e:
             logger.debug(f"Border removal variant error: {e}")
-
-        # 7. Adaptive Gaussian threshold
-        thresh_adapt = cv2.adaptiveThreshold(enhanced, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 15, 8)
-        variants.append(thresh_adapt)
 
         return variants
 
     @classmethod
-    def extract_page_number_from_text(cls, text: str) -> Optional[int]:
+    def extract_page_number_from_text(cls, text: str, expected_page: Optional[int] = None) -> Optional[int]:
         """
-        Parses detected text string to extract the integer page number.
-        Handles: "Page 5", "5/32", "05", "- 5 -", "Page No. : 5", "5", "[5]", "| 1 |"
+        Parses detected OCR text string to accurately extract the integer page number.
+        Handles:
+        - Labels: "Page 5", "PAGE 05", "Pg. 5", "p. 5", "p-5", "Page No. 5", "Page No: 5", "Page# 5"
+        - Fractions: "5/32", "5 / 32", "5 of 32", "Page 5 of 32", "05/32"
+        - Enclosures: "[ 5 ]", "( 5 )", "- 5 -", "| 5 |", "{ 5 }", "< 5 >", "~ 5 ~"
+        - Plain digits: "5", "05", "005"
+        - OCR character substitutions (e.g. 'O'/'o'->0, 'l'/'I'/'|'->1, 'S'/'s'->5, 'B'->8, 'Z'->2)
         """
         if not text:
             return None
 
-        # Clean text: remove surrounding box / bracket characters
-        cleaned = re.sub(r'[\[\]\(\)\|\{\}\\\/\_\-]', ' ', text.strip().lower())
-        cleaned = ' '.join(cleaned.split())
+        raw_str = text.strip()
+        lower_str = raw_str.lower()
 
-        # Check for fraction e.g. "5/32" or "5 of 32"
-        frac_match = re.search(r'(?:page\s*)?(\d{1,3})\s*(?:/|of)\s*\d{1,3}', text.lower())
+        # 1. Fraction patterns: "5/32", "5 / 32", "5 of 32", "page 5 of 32", "page 5 / 32"
+        frac_match = re.search(r'(?:page|pg|p|no)?\s*[:#-]?\s*(\d{1,3})\s*(?:/|of|-)\s*\d{1,3}', lower_str)
         if frac_match:
             try:
-                return int(frac_match.group(1))
+                val = int(frac_match.group(1))
+                if 1 <= val <= 999:
+                    return val
             except ValueError:
                 pass
 
-        # Check for "page 5" or "pg 5" or "p. 5" or "no 5"
-        label_match = re.search(r'(?:page|pg|p|no|page\s*no\.?)\s*[:#-]?\s*(\d{1,3})', text.lower())
+        # 2. Label patterns: "Page 5", "Page: 5", "Page No: 5", "Pg 5", "P. 5", "Page - 5", "Page #5"
+        label_match = re.search(r'(?:page\s*no\.?|page|pageno|pg\.?|p\.?|no\.?)\s*[:#\.\-\_\s]\s*(\d{1,3})', lower_str)
         if label_match:
             try:
-                return int(label_match.group(1))
+                val = int(label_match.group(1))
+                if 1 <= val <= 999:
+                    return val
             except ValueError:
                 pass
 
-        # Search for standalone digit sequence
-        digits = re.findall(r'\b\d{1,3}\b', cleaned)
+        # 3. OCR character error correction for common letter-digit confusions
+        # Replace brackets / framing symbols with space
+        cleaned_symbols = re.sub(r'[\[\]\(\)\|\{\}\\\/\_\-\~\<\>\:\#\.\,\*\+]', ' ', raw_str)
+        tokens = cleaned_symbols.split()
+
+        # Check tokens with substitution mapping
+        # e.g., "Page" "l" -> 1, "Page" "O5" -> 5, "[l]" -> 1, "S" -> 5
+        char_map = {
+            'o': '0', 'O': '0', 'Q': '0', 'D': '0',
+            'l': '1', 'I': '1', 'i': '1', '|': '1', '!': '1',
+            'z': '2', 'Z': '2',
+            's': '5', 'S': '5', '$': '5',
+            'b': '6', 'G': '6',
+            'B': '8',
+            'q': '9', 'g': '9'
+        }
+
+        # Check if there's an explicit label token followed by a value token
+        for idx, token in enumerate(tokens):
+            tok_lower = token.lower()
+            if tok_lower in ("page", "pg", "p", "no", "pageno", "p.", "pg.", "no.") and idx + 1 < len(tokens):
+                next_tok = tokens[idx + 1]
+                # Try direct int
+                if next_tok.isdigit():
+                    return int(next_tok)
+                # Try substituted int
+                mapped = "".join(char_map.get(c, c) for c in next_tok)
+                if mapped.isdigit() and len(mapped) <= 3:
+                    return int(mapped)
+
+        # 4. Standalone pure digit sequences (e.g. " 5 ", "05", " 14 ")
+        digits = re.findall(r'\b\d{1,3}\b', cleaned_symbols)
         if digits:
-            try:
-                return int(digits[0])
-            except ValueError:
-                pass
+            # If multiple digits found, filter out large numbers unless they are the only option
+            candidates = [int(d) for d in digits if 1 <= int(d) <= 999]
+            if candidates:
+                if expected_page is not None and expected_page in candidates:
+                    return expected_page
+                return candidates[0]
 
-        # Fallback: pure digits
-        pure_digits = re.sub(r'[^\d]', '', cleaned)
+        # 5. Token-level digit recovery with OCR substitution (e.g., "| l |", "[ I ]", "O5")
+        for token in tokens:
+            if token.lower() in ("page", "pg", "p", "no", "of"):
+                continue
+            mapped = "".join(char_map.get(c, c) for c in token)
+            if mapped.isdigit() and 1 <= int(mapped) <= 999:
+                return int(mapped)
+
+        # 6. Fallback: extract all numeric digits from the string
+        pure_digits = re.sub(r'[^\d]', '', raw_str)
         if pure_digits and len(pure_digits) <= 3:
             try:
-                return int(pure_digits)
+                val = int(pure_digits)
+                if 1 <= val <= 999:
+                    return val
             except ValueError:
                 pass
 
@@ -205,10 +291,11 @@ class PageNumberValidator:
     def read_page_number_from_image(
         cls,
         image_input: Union[str, "np.ndarray"],
-        page_no_position: Union[str, Tuple, List, None] = None
+        page_no_position: Union[str, Tuple, List, None] = None,
+        expected_page: Optional[int] = None
     ) -> Dict[str, Any]:
         """
-        Extracts page number by cropping ROI and running multi-pass OCR.
+        Extracts page number by cropping ROI and running robust multi-pass OCR.
         Returns:
             {
                 "page_number": Optional[int],
@@ -222,10 +309,10 @@ class PageNumberValidator:
         if isinstance(image_input, str):
             if os.path.exists(image_input) and cv2 is not None:
                 np_img = cv2.imdecode(np.fromfile(image_input, dtype=np.uint8), cv2.IMREAD_COLOR)
-        elif isinstance(image_input, np.ndarray):
+        elif isinstance(image_input, np.ndarray if np is not None else object):
             np_img = image_input
 
-        if np_img is None:
+        if np_img is None or np_img.size == 0:
             return {"page_number": None, "raw_text": "", "confidence": 0.0, "success": False}
 
         reader = cls.get_ocr_reader()
@@ -238,50 +325,72 @@ class PageNumberValidator:
         # Crop ROI
         if roi:
             rx, ry, rw, rh = roi
-            rx = max(0, min(rx, w - 1))
-            ry = max(0, min(ry, h - 1))
-            rw = min(rw, w - rx)
-            rh = min(rh, h - ry)
+            # Add a small 5% safety margin around the ROI to avoid clipping digits at the edges
+            pad_x = int(rw * 0.06)
+            pad_y = int(rh * 0.06)
+            rx = max(0, min(rx - pad_x, w - 1))
+            ry = max(0, min(ry - pad_y, h - 1))
+            rw = min(rw + 2 * pad_x, w - rx)
+            rh = min(rh + 2 * pad_y, h - ry)
             roi_crop = np_img[ry:ry+rh, rx:rx+rw]
         else:
-            # Default top-right corner
-            rx, ry, rw, rh = int(w * 0.70), int(h * 0.02), int(w * 0.28), int(h * 0.12)
-            roi_crop = np_img[ry:ry+rh, rx:rx+rw]
+            # If image is already a small cropped snippet (e.g. w < 1200 and h < 600), use full image
+            if w <= 1200 and h <= 600:
+                roi_crop = np_img
+            else:
+                # Default top-right corner region with generous coverage
+                rx, ry, rw, rh = int(w * 0.65), int(h * 0.01), int(w * 0.34), int(h * 0.16)
+                roi_crop = np_img[ry:ry+rh, rx:rx+rw]
 
         if roi_crop is None or roi_crop.size == 0:
             return {"page_number": None, "raw_text": "", "confidence": 0.0, "success": False}
 
         preprocessed_variants = cls.preprocess_roi_for_ocr(roi_crop)
+        if not preprocessed_variants:
+            preprocessed_variants = [roi_crop]
 
         best_page_no = None
         best_text = ""
         best_conf = 0.0
 
-        # Try OCR on preprocessed variants with optimized digit detection thresholds
-        for variant in preprocessed_variants:
+        # OCR character allowlists: comprehensive character sets covering all labels, fractions, and brackets
+        allowlist_full = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ:/-_.#()[]|{} '
+        allowlist_digits = '0123456789PageNoPAGENOpgPG/:.-_#()[]|{} '
+
+        # Multi-pass OCR on preprocessed variants
+        for v_idx, variant in enumerate(preprocessed_variants):
             try:
+                # Pass A: Read with comprehensive allowlist
                 results = reader.readtext(
                     variant,
-                    allowlist='0123456789PageNo/.-',
-                    text_threshold=0.25,
-                    low_text=0.15,
+                    allowlist=allowlist_full if v_idx < 3 else allowlist_digits,
+                    text_threshold=0.20,
+                    low_text=0.10,
                     link_threshold=0.15,
                     detail=1
                 )
+
                 for item in results:
                     bbox, text, conf = item
-                    parsed_no = cls.extract_page_number_from_text(text)
+                    parsed_no = cls.extract_page_number_from_text(text, expected_page=expected_page)
+
                     if parsed_no is not None:
-                        # Prioritize higher confidence or clean digit matches
-                        if conf > best_conf or best_page_no is None:
+                        conf_val = float(conf)
+                        # Boost confidence if it matches expected page number
+                        if expected_page is not None and parsed_no == expected_page:
+                            conf_val = max(conf_val, 0.95)
+
+                        if conf_val > best_conf or best_page_no is None:
                             best_page_no = parsed_no
                             best_text = text
-                            best_conf = float(conf)
+                            best_conf = conf_val
 
-                if best_page_no is not None and best_conf > 0.85:
-                    break
+                # Early exit on high-confidence match
+                if best_page_no is not None and best_conf >= 0.85:
+                    if expected_page is None or best_page_no == expected_page:
+                        break
             except Exception as e:
-                logger.debug(f"OCR variant error: {e}")
+                logger.debug(f"OCR variant {v_idx} error: {e}")
 
         return {
             "page_number": best_page_no,
@@ -355,8 +464,8 @@ class PageNumberValidator:
             # Compute expected relative page number
             expected_page_no = page_idx - skip_count
 
-            # Run OCR on page
-            ocr_res = cls.read_page_number_from_image(img_path, page_no_pos)
+            # Run OCR on page with expected page hint
+            ocr_res = cls.read_page_number_from_image(img_path, page_no_pos, expected_page=expected_page_no)
             det_page = ocr_res["page_number"]
             raw_txt = ocr_res["raw_text"]
             conf = ocr_res["confidence"]

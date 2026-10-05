@@ -5,6 +5,7 @@ Handles project page collections, thumbnail generation, and multi-format export
 """
 
 import datetime
+import io
 import json
 import logging
 import os
@@ -258,11 +259,6 @@ class DocumentManager:
                     if img is None:
                         continue
                         
-                    # Temp save for reportlab
-                    temp_img_path = os.path.join(self.proc_dir, f"temp_pdf_{page.id}.jpg")
-                    _, buf = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
-                    buf.tofile(temp_img_path)
-
                     h, w = img.shape[:2]
                     # Fit to A4
                     scale = min(a4_w / w, a4_h / h)
@@ -271,7 +267,10 @@ class DocumentManager:
                     pos_x = (a4_w - draw_w) / 2.0
                     pos_y = (a4_h - draw_h) / 2.0
 
-                    c.drawImage(temp_img_path, pos_x, pos_y, width=draw_w, height=draw_h)
+                    # Stream in-memory directly to ReportLab (zero disk write overhead)
+                    _, buf = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+                    draw_src = ImageReader(io.BytesIO(buf.tobytes()))
+                    c.drawImage(draw_src, pos_x, pos_y, width=draw_w, height=draw_h)
 
                     # Embed OCR text invisible layer if available
                     if include_ocr and page.ocr_data and "blocks" in page.ocr_data:
@@ -285,10 +284,6 @@ class DocumentManager:
                                 c.drawString(bx, by, text)
 
                     c.showPage()
-                    try:
-                        os.remove(temp_img_path)
-                    except Exception:
-                        pass
 
                 c.save()
                 return True
@@ -321,17 +316,11 @@ class DocumentManager:
             for idx, page in enumerate(self.pages):
                 doc.add_heading(f'Page {idx + 1}', level=1)
                 
-                # Embed image
+                # Embed image in-memory
                 img = page.get_display_image()
                 if img is not None:
-                    temp_docx_img = os.path.join(self.proc_dir, f"temp_docx_{page.id}.jpg")
                     _, buf = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
-                    buf.tofile(temp_docx_img)
-                    doc.add_picture(temp_docx_img, width=docx.shared.Inches(5.5))
-                    try:
-                        os.remove(temp_docx_img)
-                    except Exception:
-                        pass
+                    doc.add_picture(io.BytesIO(buf.tobytes()), width=docx.shared.Inches(5.5))
 
                 # Add OCR Text
                 if page.ocr_data and page.ocr_data.get("full_text"):

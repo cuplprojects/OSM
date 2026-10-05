@@ -600,10 +600,11 @@ class CZURSDKClient(QObject):
             ret, frame = cap.read()
             if ret and frame is not None:
                 consecutive_failures = 0
+                self.last_raw_frame = frame
                 _, buffer = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
                 jpeg_bytes = buffer.tobytes()
                 h, w = frame.shape[:2]
-                meta = {"width": w, "height": h, "source": "direct_cv", "index": camera_index}
+                meta = {"width": w, "height": h, "source": "direct_cv", "index": camera_index, "raw_frame": frame}
                 self.frame_received.emit(jpeg_bytes, meta)
             else:
                 consecutive_failures += 1
