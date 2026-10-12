@@ -1,0 +1,211 @@
+"""
+Authentication & Session Authorization Manager for OSM Scanner Studio
+Maintains current user session, role verification, and granular permission checks.
+"""
+
+import logging
+from typing import Dict, Any, List, Optional, Callable, Set
+
+from database.connection import get_db_connection
+
+logger = logging.getLogger("OSM_AuthManager")
+
+
+class AuthManager:
+    _instance: Optional["AuthManager"] = None
+
+    def __init__(self):
+        self._current_user: Optional[Dict[str, Any]] = None
+        self._listeners: List[Callable[[Optional[Dict[str, Any]]], None]] = []
+
+    @classmethod
+    def get_instance(cls) -> "AuthManager":
+        if cls._instance is None:
+            cls._instance = AuthManager()
+        return cls._instance
+
+    @property
+    def current_user(self) -> Optional[Dict[str, Any]]:
+        return self._current_user
+
+    @property
+    def is_authenticated(self) -> bool:
+        return self._current_user is not None
+
+    def add_listener(self, callback: Callable[[Optional[Dict[str, Any]]], None]):
+        if callback not in self._listeners:
+            self._listeners.append(callback)
+
+    def remove_listener(self, callback: Callable[[Optional[Dict[str, Any]]], None]):
+        if callback in self._listeners:
+            self._listeners.remove(callback)
+
+    def _notify_listeners(self):
+        for cb in self._listeners:
+            try:
+                cb(self._current_user)
+            except Exception as e:
+                logger.error(f"Error in auth listener: {e}")
+
+    def login(self, email_or_username: str, password: str) -> tuple[bool, str, Optional[Dict[str, Any]]]:
+        """
+        Authenticates user against DatabaseManager.
+        Returns (success, message, user_dict).
+        """
+        if not email_or_username or not password:
+            return False, "Please enter both Email/Username and Password.", None
+
+        try:
+            db = get_db_connection()
+            user = db.authenticate_user(email_or_username, password)
+            if not user:
+                return False, "Invalid username or password. Please check your credentials.", None
+
+            if not user.get("IsActive", True):
+                return False, "Account is disabled. Please contact your administrator.", None
+
+            self._current_user = user
+            logger.info(f"User '{user.get('Name')}' ({user.get('RoleName')}) logged in successfully.")
+            self._notify_listeners()
+            return True, "Login successful.", user
+        except Exception as e:
+            logger.error(f"Login authentication error: {e}")
+            return False, f"Authentication error: {str(e)}", None
+
+    def logout(self):
+        """Clears current active user session."""
+        if self._current_user:
+            logger.info(f"User '{self._current_user.get('Name')}' logged out.")
+        self._current_user = None
+        self._notify_listeners()
+
+    def refresh_session(self):
+        """Reloads current active user profile and permissions directly from backend database."""
+        if not self._current_user:
+            return
+        user_id = self._current_user.get("Id")
+        if user_id:
+            try:
+                import json
+                db = get_db_connection()
+                user_data = db.get_user_by_id(user_id)
+                if user_data:
+                    user_type = str(user_data.get("UserType", "operator")).strip()
+                    role = db.get_role_by_name(user_type)
+                    if not role:
+                        role = db.get_role_by_id(user_data.get("RoleId", 4))
+                    
+                    permissions = []
+                    role_name = user_type.capitalize()
+                    hierarchy_level = 4
+                    if role:
+                        role_name = role.get("RoleName", role_name)
+                        hierarchy_level = role.get("HierarchyLevel", 4)
+                        perms_raw = role.get("Permissions")
+                        if isinstance(perms_raw, list):
+                            permissions = perms_raw
+                        elif isinstance(perms_raw, str) and perms_raw:
+                            try:
+                                permissions = json.loads(perms_raw)
+                            except Exception:
+                                permissions = [p.strip() for p in perms_raw.split(",") if p.strip()]
+
+                    self._current_user.update({
+                        "Name": user_data.get("Name"),
+                        "Email": user_data.get("Email"),
+                        "UserType": user_type,
+                        "RoleName": role_name,
+                        "RoleId": role.get("RoleId") if role else None,
+                        "HierarchyLevel": hierarchy_level,
+                        "Permissions": permissions,
+                        "Phone": user_data.get("Phone", ""),
+                        "Address": user_data.get("Address", ""),
+                        "IsActive": bool(user_data.get("IsActive", 1))
+                    })
+                    self._notify_listeners()
+            except Exception as e:
+                logger.warning(f"Error refreshing session: {e}")
+
+    def set_user_directly(self, user_dict: Dict[str, Any]):
+        """Explicitly sets active session (e.g. for testing or auto-login)."""
+        self._current_user = user_dict
+        self._notify_listeners()
+
+
+    # -------------------------------------------------------------
+    # Permission Checks
+    # -------------------------------------------------------------
+    def get_permissions(self) -> Set[str]:
+        if not self._current_user:
+            return set()
+        perms = self._current_user.get("Permissions", [])
+        return set(p.upper() for p in perms)
+
+    def has_permission(self, permission: str) -> bool:
+        """
+        Checks if current user has the specific permission dynamically from DB.
+        """
+        if not self._current_user:
+            return False
+        user_perms = self.get_permissions()
+        return permission.strip().upper() in user_perms
+
+    def has_any_permission(self, *permissions: str) -> bool:
+        if not self._current_user:
+            return False
+        user_perms = self.get_permissions()
+        return any(p.strip().upper() in user_perms for p in permissions)
+
+    def has_all_permissions(self, *permissions: str) -> bool:
+        if not self._current_user:
+            return False
+        user_perms = self.get_permissions()
+        return all(p.strip().upper() in user_perms for p in permissions)
+
+
+    def is_admin(self) -> bool:
+        if not self._current_user:
+            return False
+        role = str(self._current_user.get("RoleName", "")).lower()
+        ut = str(self._current_user.get("UserType", "")).lower()
+        return "admin" in role or "admin" in ut
+
+    def is_operator(self) -> bool:
+        if not self._current_user:
+            return False
+        role = str(self._current_user.get("RoleName", "")).lower()
+        ut = str(self._current_user.get("UserType", "")).lower()
+        return "operator" in role or "operator" in ut
+
+    def is_coordinator(self) -> bool:
+        if not self._current_user:
+            return False
+        role = str(self._current_user.get("RoleName", "")).lower()
+        ut = str(self._current_user.get("UserType", "")).lower()
+        return "coord" in role or "coord" in ut
+
+    def get_display_name(self) -> str:
+        if not self._current_user:
+            return "Guest"
+        return self._current_user.get("Name") or self._current_user.get("Email") or "User"
+
+    def get_role_name(self) -> str:
+        if not self._current_user:
+            return "Guest"
+        return self._current_user.get("RoleName") or self._current_user.get("UserType") or "Operator"
+
+    def get_role_badge(self) -> str:
+        if not self._current_user:
+            return "🔒 Guest"
+        role = self._current_user.get("RoleName", "User")
+        if self.is_admin():
+            return f"👑 {role}"
+        elif self.is_coordinator():
+            return f"📋 {role}"
+        elif self.is_operator():
+            return f"🛡️ {role}"
+        return f"👤 {role}"
+
+
+auth_manager = AuthManager.get_instance()
+

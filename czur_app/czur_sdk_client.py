@@ -148,7 +148,10 @@ class CZURSDKClient(QObject):
                 logger.info(f"Connecting to CZUR Command WS: {self.cmd_ws_url}")
                 async with websockets.connect(self.cmd_ws_url, ping_interval=10, ping_timeout=5) as ws:
                     self._cmd_ws = ws
-                    self.connected.emit(True, f"Connected to {self.cmd_ws_url}")
+                    try:
+                        self.connected.emit(True, f"Connected to {self.cmd_ws_url}")
+                    except (RuntimeError, Exception):
+                        pass
                     
                     # Spawn dedicated reader task to avoid deadlocks
                     reader_task = asyncio.create_task(self._cmd_reader(ws))
@@ -166,12 +169,16 @@ class CZURSDKClient(QObject):
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                self.connected.emit(False, str(e))
+                try:
+                    self.connected.emit(False, str(e))
+                except (RuntimeError, Exception):
+                    pass
                 self._cmd_ws = None
                 try:
                     await asyncio.sleep(3)
                 except asyncio.CancelledError:
                     break
+
 
     async def _cmd_reader(self, ws):
         """Dedicated reader loop that processes all incoming messages."""
@@ -557,7 +564,8 @@ class CZURSDKClient(QObject):
     def start_cv_camera(self, camera_index: int = 0, width: int = 1920, height: int = 1080):
         """Start local OpenCV DirectShow camera capture if SDK daemon is not used."""
         if self._cv_running:
-            return
+            self.stop_cv_camera()
+            time.sleep(0.1)
         self._cv_running = True
         self._cv_thread = threading.Thread(target=self._cv_camera_loop, args=(camera_index, width, height), daemon=True)
         self._cv_thread.start()
@@ -570,6 +578,13 @@ class CZURSDKClient(QObject):
             except Exception:
                 pass
             self._cv_capture = None
+        if self._cv_thread and self._cv_thread.is_alive():
+            try:
+                self._cv_thread.join(timeout=0.5)
+            except Exception:
+                pass
+            self._cv_thread = None
+
 
     def _cv_camera_loop(self, camera_index: int, width: int, height: int):
         if cv2 is None:

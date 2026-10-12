@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QMessageBox, QButtonGroup, QRadioButton, QFrame
 )
 
+from ..theme import theme_manager
 from ..document_manager import DocumentManager, ScannedPage
 from ..czur_image_processor import ColorMode
 
@@ -39,7 +40,8 @@ class PageViewerWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
         rect = self.rect()
-        painter.fillRect(rect, QColor("#090d16"))
+        bg_color = QColor("#090d16") if theme_manager.is_dark else QColor("#e2e8f0")
+        painter.fillRect(rect, bg_color)
 
         if self._pixmap and not self._pixmap.isNull():
             pw = self._pixmap.width()
@@ -51,7 +53,8 @@ class PageViewerWidget(QWidget):
             dy = (rect.height() - dh) / 2.0
             painter.drawPixmap(int(dx), int(dy), int(dw), int(dh), self._pixmap)
         else:
-            painter.setPen(QColor("#475569"))
+            text_color = QColor("#475569") if theme_manager.is_dark else QColor("#94a3b8")
+            painter.setPen(text_color)
             painter.setFont(QFont("Segoe UI", 14))
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "No Page Selected\nCapture scans to preview here")
 
@@ -81,7 +84,7 @@ class GalleryReviewWidget(QWidget):
         top_bar.setSpacing(8)
 
         self.page_info_lbl = QLabel("Page: -- / --")
-        self.page_info_lbl.setStyleSheet("font-weight: bold; color: #38bdf8; font-size: 14px;")
+        self.page_info_lbl.setObjectName("brandTitle")
         top_bar.addWidget(self.page_info_lbl)
 
         top_bar.addSpacing(20)
@@ -116,12 +119,12 @@ class GalleryReviewWidget(QWidget):
 
         # OCR & Export Shortcuts
         self.btn_open_folder = QPushButton("📂 Open Scan Folder")
-        self.btn_open_folder.setStyleSheet("background-color: #334155; color: white; padding: 6px 12px; font-weight: bold;")
         self.btn_open_folder.setToolTip("Open the scanned images directory in File Explorer")
         self.btn_open_folder.clicked.connect(self._open_scan_folder)
         top_bar.addWidget(self.btn_open_folder)
 
         self.btn_ocr = QPushButton("🔍 Extract OCR Text")
+        self.btn_ocr.setObjectName("infoButton")
         self.btn_ocr.clicked.connect(self._on_ocr_clicked)
         top_bar.addWidget(self.btn_ocr)
 

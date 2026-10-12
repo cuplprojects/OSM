@@ -133,6 +133,31 @@ class TestOSMScanner(unittest.TestCase):
         self.assertTrue(os.path.exists(pdf_rep["pdf_location"]))
         self.assertGreater(os.path.getsize(pdf_rep["pdf_location"]), 500)
 
+    def test_authentication_and_permissions(self):
+        """Verify user authentication, password hashing, and permission checks."""
+        from services.auth_manager import AuthManager
+
+        auth = AuthManager.get_instance()
+
+        # 1. Test Admin Login
+        success, msg, user = auth.login("admin@osm.com", "Admin@123")
+        self.assertTrue(success, f"Admin login should succeed: {msg}")
+        self.assertEqual(user["RoleName"].lower(), "admin")
+        self.assertTrue(auth.is_admin())
+        self.assertTrue(auth.has_permission("CREATE_PROJECT"))
+        self.assertTrue(auth.has_permission("MANAGE_SETTINGS"))
+        self.assertTrue(auth.has_permission("SCANNER_CONTROL"))
+
+        # 2. Test Invalid Password
+        bad_success, bad_msg, _ = auth.login("admin@osm.com", "WrongPassword123")
+        self.assertFalse(bad_success)
+
+        # 3. Test Operator Login
+        op_success, op_msg, op_user = auth.login("operator@osm.com", "Operator@123")
+        self.assertTrue(op_success, f"Operator login should succeed: {op_msg}")
+        self.assertTrue(auth.is_operator())
+        self.assertTrue(auth.has_permission("SCANNER_CONTROL") or auth.has_permission("CREATE_SCRIPT"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,7 @@ import os
 import subprocess
 import sys
 import threading
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Union
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread
 from PyQt6.QtGui import QIcon, QColor, QFont, QPixmap, QImage
@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
     QLineEdit, QComboBox, QSpinBox, QCheckBox, QTabWidget,
     QGroupBox, QTableWidget, QTableWidgetItem, QHeaderView,
     QFileDialog, QMessageBox, QProgressBar, QTextEdit, QSplitter,
-    QDialog, QFormLayout, QFrame, QScrollArea
+    QDialog, QFormLayout, QFrame, QScrollArea, QStackedWidget
 )
 
 from database.connection import get_db_connection
@@ -30,6 +30,7 @@ from services.file_loader import FileLoader
 from services.barcode_reader import BarcodeReader
 from services.page_number_validator import PageNumberValidator
 from services.watcher import HotFolderWatcher
+from services.auth_manager import auth_manager
 from utils.pdf_generator import PDFGenerator
 from .visual_template_editor import VisualTemplateEditorDialog
 from .barcode_config_dialog import BarcodeConfigDialog
@@ -51,7 +52,9 @@ class BatchWorker(QThread):
         barcode_prefix: str,
         template_config: dict,
         barcode_config: Optional[dict] = None,
-        validate_pages: bool = True
+        validate_pages: bool = True,
+        project_id: Optional[Union[str, int]] = None,
+        paper_id: Optional[Union[str, int]] = None
     ):
         super().__init__()
         self.input_folder = input_folder
@@ -61,6 +64,8 @@ class BatchWorker(QThread):
         self.template_config = template_config
         self.barcode_config = barcode_config or {}
         self.validate_pages = validate_pages
+        self.project_id = str(project_id) if project_id is not None else project_name
+        self.paper_id = str(paper_id) if paper_id is not None else None
 
     def run(self):
         booklets = FileLoader.scan_batch_directory(self.input_folder)
@@ -77,7 +82,9 @@ class BatchWorker(QThread):
                 barcode_prefix=self.barcode_prefix,
                 template_config=self.template_config,
                 barcode_config=self.barcode_config,
-                validate_page_numbers=self.validate_pages
+                validate_page_numbers=self.validate_pages,
+                project_id=self.project_id,
+                paper_id=self.paper_id
             )
             if success:
                 valid_count += 1
@@ -243,6 +250,7 @@ class ProjectDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Create New Examination Project")
         self.setMinimumWidth(440)
+        self.created_project_id = None
         layout = QVBoxLayout(self)
         form = QFormLayout()
 
@@ -274,8 +282,51 @@ class ProjectDialog(QDialog):
             QMessageBox.warning(self, "Validation", "Project Name is required.")
             return
         db = get_db_connection()
-        db.save_project(name, desc)
+        self.created_project_id = db.save_project(name, desc)
         self.accept()
+
+
+class OSMCollapsibleSection(QWidget):
+    """
+    Sleek collapsible accordion section for OSM Navigation Sidebar.
+    """
+    def __init__(self, title: str, parent=None, is_expanded: bool = True):
+        super().__init__(parent)
+        self.is_expanded = is_expanded
+        self._title = title
+        self._setup_ui()
+
+    def _setup_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        # Header Toggle Button
+        self.toggle_btn = QPushButton(f"{'▼' if self.is_expanded else '▶'}  {self._title}")
+        self.toggle_btn.setObjectName("collapsibleSectionBtn")
+        self.toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggle_btn.clicked.connect(self.toggle)
+        layout.addWidget(self.toggle_btn)
+
+        # Content Card
+        self.content_widget = QWidget()
+        self.content_layout = QVBoxLayout(self.content_widget)
+        self.content_layout.setContentsMargins(6, 6, 6, 8)
+        self.content_layout.setSpacing(4)
+        self.content_widget.setVisible(self.is_expanded)
+        self.content_widget.setObjectName("collapsibleContentCard")
+        layout.addWidget(self.content_widget)
+
+    def toggle(self):
+        self.is_expanded = not self.is_expanded
+        self.content_widget.setVisible(self.is_expanded)
+        self.toggle_btn.setText(f"{'▼' if self.is_expanded else '▶'}  {self._title}")
+
+    def addWidget(self, widget: QWidget):
+        self.content_layout.addWidget(widget)
+
+    def addLayout(self, l):
+        self.content_layout.addLayout(l)
 
 
 # =============================================================================
@@ -304,59 +355,363 @@ class OSMScannerView(QWidget):
         self._refresh_records()
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(10)
+        main_layout = QHBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(10)
 
-        # Main Tabs
-        self.sub_tabs = QTabWidget()
+        # -------------------------------------------------------------
+        # Left OSM Navigation Sidebar
+        # -------------------------------------------------------------
+        self.nav_sidebar = QFrame()
+        self.nav_sidebar.setObjectName("osmNavSidebar")
+        self.nav_sidebar.setFixedWidth(260)
+        nav_layout = QVBoxLayout(self.nav_sidebar)
+        nav_layout.setContentsMargins(6, 8, 6, 8)
+        nav_layout.setSpacing(8)
 
-        # Tab 1: Project Configuration (Primary Portal Match)
+        # Title / Section Header
+        lbl_brand = QLabel("📚 OSM NAVIGATION")
+        lbl_brand.setObjectName("osmNavHeader")
+        nav_layout.addWidget(lbl_brand)
+
+        # =========================================================
+        # Section 1: Operations Hub (Collapsible Accordion)
+        # =========================================================
+        self.sec_ops = OSMCollapsibleSection("🚀 Operations Hub", parent=self.nav_sidebar, is_expanded=True)
+
+        self.btn_nav_config = QPushButton("📊  Project Dashboard")
+        self.btn_nav_config.setObjectName("osmNavBtn")
+        self.btn_nav_config.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_nav_config.clicked.connect(self._nav_to_project_dashboard)
+        self.sec_ops.addWidget(self.btn_nav_config)
+
+        self.btn_nav_batch = QPushButton("📁  Batch Hot Folder")
+        self.btn_nav_batch.setObjectName("osmNavBtn")
+        self.btn_nav_batch.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_nav_batch.clicked.connect(lambda: self.switch_to_page(self.tab_batch))
+        self.sec_ops.addWidget(self.btn_nav_batch)
+
+        self.btn_nav_live = QPushButton("📖  Live Booklet Scan")
+        self.btn_nav_live.setObjectName("osmNavBtn")
+        self.btn_nav_live.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_nav_live.clicked.connect(lambda: self.switch_to_page(self.tab_live))
+        self.sec_ops.addWidget(self.btn_nav_live)
+
+        self.btn_nav_records = QPushButton("📑  PDF Audit Records")
+        self.btn_nav_records.setObjectName("osmNavBtn")
+        self.btn_nav_records.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_nav_records.clicked.connect(lambda: self.switch_to_page(self.tab_records))
+        self.sec_ops.addWidget(self.btn_nav_records)
+
+        nav_layout.addWidget(self.sec_ops)
+
+        # =========================================================
+        # Section 2: Master Data Registry (Collapsible Accordion)
+        # =========================================================
+        self.sec_masters = OSMCollapsibleSection("🏷️ Master Registry", parent=self.nav_sidebar, is_expanded=True)
+
+        self.btn_nav_sub = QPushButton("📚  Subjects Master")
+        self.btn_nav_sub.setObjectName("osmNavBtn")
+        self.btn_nav_sub.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_nav_sub.clicked.connect(lambda: self.switch_to_page(self.tab_sub))
+        self.sec_masters.addWidget(self.btn_nav_sub)
+
+        self.btn_nav_papers = QPushButton("📄  Paper Codes Master")
+        self.btn_nav_papers.setObjectName("osmNavBtn")
+        self.btn_nav_papers.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_nav_papers.clicked.connect(lambda: self.switch_to_page(self.tab_papers))
+        self.sec_masters.addWidget(self.btn_nav_papers)
+
+        self.btn_nav_bc = QPushButton("🏷  Barcodes Master")
+        self.btn_nav_bc.setObjectName("osmNavBtn")
+        self.btn_nav_bc.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_nav_bc.clicked.connect(lambda: self.switch_to_page(self.tab_bc))
+        self.sec_masters.addWidget(self.btn_nav_bc)
+
+        self.btn_nav_tpl = QPushButton("📐  Templates Master")
+        self.btn_nav_tpl.setObjectName("osmNavBtn")
+        self.btn_nav_tpl.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_nav_tpl.clicked.connect(lambda: self.switch_to_page(self.tab_tpl))
+        self.sec_masters.addWidget(self.btn_nav_tpl)
+
+        nav_layout.addWidget(self.sec_masters)
+        nav_layout.addStretch()
+        main_layout.addWidget(self.nav_sidebar)
+
+        # -------------------------------------------------------------
+        # Right Stacked Content Area
+        # -------------------------------------------------------------
+        self.stack_pages = QStackedWidget()
+
+        # Page 1: Project Configuration
         self.tab_config = QWidget()
         self._setup_project_config_tab()
-        self.sub_tabs.addTab(self.tab_config, "⚙ Project Dashboard")
+        self.stack_pages.addWidget(self.tab_config)
 
-        # Tab 2: Batch Processing & Hot Folder
+        # Page 2: Batch Processing & Hot Folder
         self.tab_batch = QWidget()
         self._setup_batch_tab()
-        self.sub_tabs.addTab(self.tab_batch, "📂 Batch Processing & Hot Folder")
+        self.stack_pages.addWidget(self.tab_batch)
 
-        # Tab 3: Live Booklet Scanning Mode
+        # Page 3: Live Booklet Scanning Mode
         self.tab_live = QWidget()
         self._setup_live_tab()
-        self.sub_tabs.addTab(self.tab_live, "📸 Live Booklet Assistant")
+        self.stack_pages.addWidget(self.tab_live)
 
-        # Tab 4: PDF Audit Records
+        # Page 4: PDF Audit Records
         self.tab_records = QWidget()
         self._setup_records_tab()
-        self.sub_tabs.addTab(self.tab_records, "📊 PDF Records & Audit Trail")
+        self.stack_pages.addWidget(self.tab_records)
 
-        # Tab 5: Masters & Templates Manager
-        self.tab_masters = QWidget()
-        self._setup_masters_tab()
-        self.sub_tabs.addTab(self.tab_masters, "🏷 Master Data Manager")
+        # Master Data Pages
+        self._setup_masters_pages()
+        self.stack_pages.addWidget(self.tab_sub)
+        self.stack_pages.addWidget(self.tab_papers)
+        self.stack_pages.addWidget(self.tab_bc)
+        self.stack_pages.addWidget(self.tab_tpl)
 
-        layout.addWidget(self.sub_tabs)
+        self.tab_masters = self.tab_sub  # Alias for backward-compatibility
+
+        main_layout.addWidget(self.stack_pages, 1)
+
+        # Nav map for button highlights
+        self._nav_btn_map = {
+            self.btn_nav_config: self.tab_config,
+            self.btn_nav_batch: self.tab_batch,
+            self.btn_nav_live: self.tab_live,
+            self.btn_nav_records: self.tab_records,
+            self.btn_nav_sub: self.tab_sub,
+            self.btn_nav_papers: self.tab_papers,
+            self.btn_nav_bc: self.tab_bc,
+            self.btn_nav_tpl: self.tab_tpl,
+        }
+
+        # Sub_tabs compatibility reference
+        self.sub_tabs = self
+
+        # Initial selection
+        self.switch_to_page(self.tab_config)
+
+    def switch_to_page(self, widget: QWidget):
+        """Switches the right content area to the target page and highlights the sidebar button."""
+        if hasattr(self, "stack_pages"):
+            self.stack_pages.setCurrentWidget(widget)
+
+        for btn, page in getattr(self, "_nav_btn_map", {}).items():
+            is_active = (page == widget)
+            btn.setProperty("active", "true" if is_active else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def setCurrentWidget(self, widget: QWidget):
+        if hasattr(self, "tab_masters") and widget == self.tab_masters:
+            self.switch_to_page(self.tab_sub)
+        else:
+            self.switch_to_page(widget)
+
+    def currentWidget(self):
+        return self.stack_pages.currentWidget() if hasattr(self, "stack_pages") else None
+
+    def setCurrentIndex(self, index: int):
+        if hasattr(self, "stack_pages") and 0 <= index < self.stack_pages.count():
+            self.switch_to_page(self.stack_pages.widget(index))
+
+    def currentIndex(self):
+        return self.stack_pages.currentIndex() if hasattr(self, "stack_pages") else 0
+
+
+    def _nav_to_project_dashboard(self):
+        """Navigates to the Project Dashboard overview."""
+        self.switch_to_page(self.tab_config)
+        self.back_to_projects_dashboard()
 
     # -------------------------------------------------------------
-    # Tab 1: Project Configuration Tab (Matching Requirements 1-4)
+    # Tab 1: Project Dashboard & Configuration Stack
     # -------------------------------------------------------------
     def _setup_project_config_tab(self):
+        """
+        Creates a 2-level stacked workflow:
+        1. Projects Overview Dashboard (KPI stats, search, projects grid with '⚙️ Configure' triggers)
+        2. Project Configuration & Digitization Form (Detailed settings with '← Back to Projects' navigation)
+        """
+        tab_layout = QVBoxLayout(self.tab_config)
+        tab_layout.setContentsMargins(0, 0, 0, 0)
+        tab_layout.setSpacing(0)
+
+        self.project_stack = QStackedWidget()
+
+        # View 0: Projects Overview Dashboard
+        self.view_projects_dashboard = QWidget()
+        self._setup_projects_dashboard_view()
+        self.project_stack.addWidget(self.view_projects_dashboard)
+
+        # View 1: Project Configuration Page
+        self.view_project_config = QWidget()
+        self._setup_project_config_view()
+        self.project_stack.addWidget(self.view_project_config)
+
+        tab_layout.addWidget(self.project_stack)
+
+    def _setup_projects_dashboard_view(self):
+        """Overview listing all examination projects with stats and configuration triggers."""
+        layout = QVBoxLayout(self.view_projects_dashboard)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(14)
+
+        # Header Title Banner
+        header_row = QHBoxLayout()
+        header_text_layout = QVBoxLayout()
+        header_title = QLabel("📊 Project Management & Digitization Dashboard")
+        header_title.setObjectName("sectionTitle")
+        header_sub = QLabel("Select any project below to configure settings, barcode stamping, and booklet rules")
+        header_sub.setObjectName("subtleLabel")
+        header_text_layout.addWidget(header_title)
+        header_text_layout.addWidget(header_sub)
+        header_row.addLayout(header_text_layout)
+        header_row.addStretch()
+
+        btn_new_proj_top = QPushButton("➕ Create New Project")
+        btn_new_proj_top.setObjectName("accentButton")
+        btn_new_proj_top.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_new_proj_top.clicked.connect(self._open_new_project_dialog)
+        header_row.addWidget(btn_new_proj_top)
+        layout.addLayout(header_row)
+
+        # KPI Summary Cards Row
+        kpi_row = QHBoxLayout()
+        kpi_row.setSpacing(12)
+
+        # 1. Total Projects
+        card_p = QFrame()
+        card_p.setObjectName("statCard")
+        cl_p = QVBoxLayout(card_p)
+        cl_p.setContentsMargins(12, 10, 12, 10)
+        cl_p.setSpacing(2)
+        lbl_p_title = QLabel("TOTAL PROJECTS")
+        lbl_p_title.setObjectName("statCardTitle")
+        self.lbl_kpi_total_proj = QLabel("0")
+        self.lbl_kpi_total_proj.setObjectName("statCardValue")
+        cl_p.addWidget(lbl_p_title)
+        cl_p.addWidget(self.lbl_kpi_total_proj)
+        kpi_row.addWidget(card_p)
+
+        # 2. Configured Projects
+        card_cfg = QFrame()
+        card_cfg.setObjectName("statCard")
+        cl_cfg = QVBoxLayout(card_cfg)
+        cl_cfg.setContentsMargins(12, 10, 12, 10)
+        cl_cfg.setSpacing(2)
+        lbl_cfg_title = QLabel("ACTIVE PROJECTS")
+        lbl_cfg_title.setObjectName("statCardTitle")
+        self.lbl_kpi_active_proj = QLabel("0")
+        self.lbl_kpi_active_proj.setObjectName("statCardValue")
+        cl_cfg.addWidget(lbl_cfg_title)
+        cl_cfg.addWidget(self.lbl_kpi_active_proj)
+        kpi_row.addWidget(card_cfg)
+
+        # 3. Available Subjects
+        card_sub = QFrame()
+        card_sub.setObjectName("statCard")
+        cl_sub = QVBoxLayout(card_sub)
+        cl_sub.setContentsMargins(12, 10, 12, 10)
+        cl_sub.setSpacing(2)
+        lbl_sub_title = QLabel("REGISTERED SUBJECTS")
+        lbl_sub_title.setObjectName("statCardTitle")
+        self.lbl_kpi_subjects = QLabel("0")
+        self.lbl_kpi_subjects.setObjectName("statCardValue")
+        cl_sub.addWidget(lbl_sub_title)
+        cl_sub.addWidget(self.lbl_kpi_subjects)
+        kpi_row.addWidget(card_sub)
+
+        # 4. Master Templates
+        card_tpl = QFrame()
+        card_tpl.setObjectName("statCard")
+        cl_tpl = QVBoxLayout(card_tpl)
+        cl_tpl.setContentsMargins(12, 10, 12, 10)
+        cl_tpl.setSpacing(2)
+        lbl_tpl_title = QLabel("MASTER TEMPLATES")
+        lbl_tpl_title.setObjectName("statCardTitle")
+        self.lbl_kpi_templates = QLabel("0")
+        self.lbl_kpi_templates.setObjectName("statCardValue")
+        cl_tpl.addWidget(lbl_tpl_title)
+        cl_tpl.addWidget(self.lbl_kpi_templates)
+        kpi_row.addWidget(card_tpl)
+
+        layout.addLayout(kpi_row)
+
+        # Search Toolbar
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(10)
+        self.txt_search_projects = QLineEdit()
+        self.txt_search_projects.setPlaceholderText("🔍 Filter projects by name, code, subject, template...")
+        self.txt_search_projects.textChanged.connect(lambda txt: self._filter_table(self.table_projects, txt))
+        toolbar.addWidget(self.txt_search_projects, 1)
+
+        btn_refresh_proj = QPushButton("🔄 Refresh")
+        btn_refresh_proj.clicked.connect(self._load_projects_table)
+        toolbar.addWidget(btn_refresh_proj)
+
+        layout.addLayout(toolbar)
+
+        # Projects Overview Table
+        self.table_projects = QTableWidget()
+        self.table_projects.setColumnCount(8)
+        self.table_projects.setHorizontalHeaderLabels([
+            "ID", "Project Name", "Subject / Code", "Paper Code", "Template", "Barcode Stamp Rule", "Output Directory", "Actions"
+        ])
+        self.table_projects.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table_projects.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_projects.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_projects.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_projects.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_projects.verticalHeader().setVisible(False)
+        self.table_projects.setAlternatingRowColors(True)
+        self.table_projects.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table_projects.verticalHeader().setDefaultSectionSize(44)
+        self.table_projects.doubleClicked.connect(self._on_project_table_double_clicked)
+        layout.addWidget(self.table_projects, 1)
+
+    def _setup_project_config_view(self):
+        """Detailed project configuration form with back navigation button."""
+        config_layout = QVBoxLayout(self.view_project_config)
+        config_layout.setContentsMargins(0, 0, 0, 0)
+        config_layout.setSpacing(0)
+
+        # Top Navigation Bar with Back Button & Breadcrumbs
+        top_bar = QFrame()
+        top_layout = QHBoxLayout(top_bar)
+        top_layout.setContentsMargins(16, 12, 16, 8)
+        top_layout.setSpacing(12)
+
+        self.btn_back_to_projects = QPushButton("← Back to Projects Dashboard")
+        self.btn_back_to_projects.setObjectName("backNavBtn")
+        self.btn_back_to_projects.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_back_to_projects.clicked.connect(self.back_to_projects_dashboard)
+        top_layout.addWidget(self.btn_back_to_projects)
+
+        self.lbl_config_breadcrumb = QLabel("📁 Projects / ⚙ <b>Configuration Settings</b>")
+        self.lbl_config_breadcrumb.setObjectName("sectionTitle")
+        top_layout.addWidget(self.lbl_config_breadcrumb)
+        top_layout.addStretch()
+
+        config_layout.addWidget(top_bar)
+
+        # Scroll Area for Form
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
 
         container = QWidget()
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setContentsMargins(16, 4, 16, 16)
         layout.setSpacing(16)
 
         # Header Title Banner
         header_layout = QVBoxLayout()
-        header_title = QLabel("⚙ Project Configuration & Booklet Digitization Dashboard")
-        header_title.setStyleSheet("font-size: 18px; font-weight: bold; color: #f8fafc;")
-        self.lbl_config_subtitle = QLabel("Configure settings for: TestProject_2A098090")
-        self.lbl_config_subtitle.setStyleSheet("font-size: 13px; color: #94a3b8;")
+        header_title = QLabel("⚙ Project Configuration & Booklet Digitization")
+        header_title.setObjectName("sectionTitle")
+        self.lbl_config_subtitle = QLabel("Configure settings for selected project")
+        self.lbl_config_subtitle.setObjectName("subtleLabel")
         header_layout.addWidget(header_title)
         header_layout.addWidget(self.lbl_config_subtitle)
         layout.addLayout(header_layout)
@@ -372,15 +727,13 @@ class OSMScannerView(QWidget):
         self.combo_project_select.setMinimumWidth(320)
         self.combo_project_select.currentIndexChanged.connect(self._on_project_changed)
         self.btn_new_project = QPushButton("➕ New Project")
+        self.btn_new_project.setObjectName("accentButton")
+        self.btn_new_project.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_new_project.clicked.connect(self._open_new_project_dialog)
         proj_row.addWidget(self.combo_project_select)
         proj_row.addWidget(self.btn_new_project)
         proj_row.addStretch()
 
-        self.lbl_project_id_val = QLabel("20")
-        self.lbl_project_id_val.setStyleSheet("font-weight: bold; color: #38bdf8; font-size: 14px;")
-
-        card_details_layout.addRow("Project ID:", self.lbl_project_id_val)
         card_details_layout.addRow("Select Project:*", proj_row)
         layout.addWidget(card_details)
 
@@ -395,7 +748,7 @@ class OSMScannerView(QWidget):
         self.combo_barcode = QComboBox()
         self.combo_barcode.setMinimumWidth(340)
         self.btn_add_barcode = QPushButton("🏷 Setup Barcode Rule")
-        self.btn_add_barcode.setStyleSheet("background-color: #d97706; color: white; font-weight: bold;")
+        self.btn_add_barcode.setObjectName("accentButton")
         self.btn_add_barcode.clicked.connect(self._open_barcode_editor_dialog)
         bc_row.addWidget(self.combo_barcode)
         bc_row.addWidget(self.btn_add_barcode)
@@ -407,6 +760,7 @@ class OSMScannerView(QWidget):
         self.combo_subject = QComboBox()
         self.combo_subject.setMinimumWidth(340)
         self.btn_add_sub = QPushButton("➕ Add Subject")
+        self.btn_add_sub.setObjectName("accentButton")
         self.btn_add_sub.clicked.connect(self._open_new_subject_dialog)
         sub_row.addWidget(self.combo_subject)
         sub_row.addWidget(self.btn_add_sub)
@@ -418,6 +772,7 @@ class OSMScannerView(QWidget):
         self.combo_paper_code = QComboBox()
         self.combo_paper_code.setMinimumWidth(340)
         self.btn_add_paper = QPushButton("➕ Add Paper")
+        self.btn_add_paper.setObjectName("accentButton")
         self.btn_add_paper.clicked.connect(self._open_new_paper_code_dialog)
         paper_row.addWidget(self.combo_paper_code)
         paper_row.addWidget(self.btn_add_paper)
@@ -429,12 +784,12 @@ class OSMScannerView(QWidget):
         self.combo_template = QComboBox()
         self.combo_template.setMinimumWidth(320)
         self.btn_edit_template = QPushButton("✏️ Edit Template")
-        self.btn_edit_template.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 6px 12px;")
+        self.btn_edit_template.setObjectName("infoButton")
         self.btn_edit_template.setToolTip("Edit the currently selected template")
         self.btn_edit_template.clicked.connect(lambda: self._open_visual_template_dialog())
 
         self.btn_new_template = QPushButton("➕ New Template")
-        self.btn_new_template.setStyleSheet("background-color: #059669; color: white; font-weight: bold; padding: 6px 12px;")
+        self.btn_new_template.setObjectName("accentButton")
         self.btn_new_template.setToolTip("Create a new visual template definition")
         self.btn_new_template.clicked.connect(self._open_new_template_dialog)
 
@@ -455,7 +810,7 @@ class OSMScannerView(QWidget):
 
         # Output Folder (Requirement 3 & 4)
         out_row = QHBoxLayout()
-        default_out = os.path.join(os.path.expanduser("~"), "Documents", "CzurDoc", "sources").replace("\\", "/")
+        default_out = "//192.168.1.16/dev/OSM"
         self.txt_config_output_folder = QLineEdit(default_out)
         self.btn_browse_config_out = QPushButton("📁 Browse")
         self.btn_browse_config_out.clicked.connect(lambda: self._browse_folder(self.txt_config_output_folder))
@@ -474,13 +829,13 @@ class OSMScannerView(QWidget):
 
         # Info Callout Banner
         info_banner = QLabel("ℹ Selected barcode will be incorporated onto every page of the output PDF. Template crop margin and confidential blur mask will be applied automatically during PDF creation.")
-        info_banner.setStyleSheet("background-color: #1e293b; color: #38bdf8; padding: 10px 14px; border-radius: 6px; font-style: italic;")
+        info_banner.setObjectName("infoBanner")
         info_banner.setWordWrap(True)
         card_settings_layout.addRow("", info_banner)
 
         # Required fields hint
         lbl_required = QLabel("* Required fields")
-        lbl_required.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        lbl_required.setObjectName("subtleLabel")
         card_settings_layout.addRow("", lbl_required)
 
         layout.addWidget(card_settings)
@@ -489,18 +844,22 @@ class OSMScannerView(QWidget):
         btn_bar = QHBoxLayout()
         btn_bar.setSpacing(12)
 
+        btn_back_bottom = QPushButton("← Back to Projects")
+        btn_back_bottom.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_back_bottom.clicked.connect(self.back_to_projects_dashboard)
+
         self.btn_save_config = QPushButton("💾 Save Configuration")
-        self.btn_save_config.setStyleSheet("background-color: #3b82f6; color: white; font-weight: bold; padding: 10px 20px; border-radius: 6px;")
+        self.btn_save_config.setObjectName("infoButton")
         self.btn_save_config.clicked.connect(self._save_project_configuration)
 
         self.btn_gen_pdf_direct = QPushButton("🚀 [4] Create PDF & Save in Output Folder")
-        self.btn_gen_pdf_direct.setStyleSheet("background-color: #10b981; color: white; font-weight: bold; padding: 10px 24px; border-radius: 6px; font-size: 13px;")
+        self.btn_gen_pdf_direct.setObjectName("primaryButton")
         self.btn_gen_pdf_direct.clicked.connect(self._generate_pdf_direct)
 
         self.btn_batch_mode = QPushButton("📂 Batch Ingestion & Hot Folder")
-        self.btn_batch_mode.setStyleSheet("background-color: #64748b; color: white; padding: 10px 18px; border-radius: 6px;")
         self.btn_batch_mode.clicked.connect(self._jump_to_batch_and_run)
 
+        btn_bar.addWidget(btn_back_bottom)
         btn_bar.addStretch()
         btn_bar.addWidget(self.btn_save_config)
         btn_bar.addWidget(self.btn_batch_mode)
@@ -509,10 +868,7 @@ class OSMScannerView(QWidget):
 
         layout.addStretch()
         scroll.setWidget(container)
-
-        tab_layout = QVBoxLayout(self.tab_config)
-        tab_layout.setContentsMargins(0, 0, 0, 0)
-        tab_layout.addWidget(scroll)
+        config_layout.addWidget(scroll, 1)
 
     # -------------------------------------------------------------
     # Tab 2: Batch Processing UI
@@ -535,7 +891,7 @@ class OSMScannerView(QWidget):
         f_layout.addRow("Input Scans Folder:", in_row)
 
         out_row = QHBoxLayout()
-        self.txt_batch_output_folder = QLineEdit(os.path.join(os.path.expanduser("~"), "Documents", "CzurDoc", "sources").replace("\\", "/"))
+        self.txt_batch_output_folder = QLineEdit("//192.168.1.16/dev/OSM")
         self.btn_browse_out = QPushButton("📁 Browse...")
         self.btn_browse_out.clicked.connect(lambda: self._browse_folder(self.txt_batch_output_folder))
         out_row.addWidget(self.txt_batch_output_folder)
@@ -577,6 +933,10 @@ class OSMScannerView(QWidget):
         self.table_batch.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table_batch.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.table_batch.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_batch.verticalHeader().setVisible(False)
+        self.table_batch.setAlternatingRowColors(True)
+        self.table_batch.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table_batch.verticalHeader().setDefaultSectionSize(40)
         layout.addWidget(self.table_batch)
 
     # -------------------------------------------------------------
@@ -588,26 +948,26 @@ class OSMScannerView(QWidget):
         layout.setSpacing(12)
 
         info_card = QFrame()
-        info_card.setStyleSheet("background-color: #1e293b; border-radius: 8px; padding: 12px;")
+        info_card.setObjectName("cardFrame")
         ic_layout = QHBoxLayout(info_card)
 
         self.lbl_live_status = QLabel("<b>Booklet Status:</b> Idle (Waiting for capture)")
-        self.lbl_live_status.setStyleSheet("font-size: 14px; color: #38bdf8;")
+        self.lbl_live_status.setObjectName("brandTitle")
         ic_layout.addWidget(self.lbl_live_status)
 
         self.lbl_live_counter = QLabel("<b>Progress:</b> 0 / 32 Pages")
-        self.lbl_live_counter.setStyleSheet("font-size: 14px; color: #e2e8f0;")
+        self.lbl_live_counter.setObjectName("sectionTitle")
         ic_layout.addWidget(self.lbl_live_counter)
 
         ic_layout.addStretch()
 
         self.btn_compile_live = QPushButton("📑 Assemble Booklet PDF")
-        self.btn_compile_live.setStyleSheet("background-color: #22c55e; color: black; font-weight: bold; padding: 6px 14px;")
+        self.btn_compile_live.setObjectName("accentButton")
         self.btn_compile_live.clicked.connect(self._compile_live_booklet)
         ic_layout.addWidget(self.btn_compile_live)
 
         self.btn_clear_live = QPushButton("🗑 Reset Booklet")
-        self.btn_clear_live.setStyleSheet("background-color: #ef4444; color: white; padding: 6px 14px;")
+        self.btn_clear_live.setObjectName("dangerButton")
         self.btn_clear_live.clicked.connect(self._reset_live_booklet)
         ic_layout.addWidget(self.btn_clear_live)
 
@@ -622,6 +982,10 @@ class OSMScannerView(QWidget):
         self.table_live_pages.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table_live_pages.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.table_live_pages.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_live_pages.verticalHeader().setVisible(False)
+        self.table_live_pages.setAlternatingRowColors(True)
+        self.table_live_pages.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table_live_pages.verticalHeader().setDefaultSectionSize(40)
         layout.addWidget(self.table_live_pages)
 
     # -------------------------------------------------------------
@@ -637,13 +1001,14 @@ class OSMScannerView(QWidget):
         self.txt_search_records = QLineEdit()
         self.txt_search_records.setPlaceholderText("Search by Generated Barcode, PDF Name, or Inbuilt Barcode...")
         self.txt_search_records.textChanged.connect(self._search_records)
-        search_row.addWidget(self.txt_search_records)
+        search_row.addWidget(self.txt_search_records, 1)
 
         btn_refresh = QPushButton("🔄 Refresh")
         btn_refresh.clicked.connect(self._refresh_records)
         search_row.addWidget(btn_refresh)
 
         btn_open = QPushButton("📂 Open PDF File")
+        btn_open.setObjectName("infoButton")
         btn_open.clicked.connect(self._open_selected_pdf)
         search_row.addWidget(btn_open)
 
@@ -659,51 +1024,104 @@ class OSMScannerView(QWidget):
         self.table_records.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.table_records.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self.table_records.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_records.verticalHeader().setVisible(False)
+        self.table_records.setAlternatingRowColors(True)
+        self.table_records.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table_records.verticalHeader().setDefaultSectionSize(40)
         self.table_records.doubleClicked.connect(self._open_selected_pdf)
         layout.addWidget(self.table_records)
 
     # -------------------------------------------------------------
-    # Tab 5: Masters & Template Manager
+    # Master Data Pages (Subjects, Paper Codes, Barcodes, Templates)
     # -------------------------------------------------------------
-    def _setup_masters_tab(self):
-        layout = QVBoxLayout(self.tab_masters)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(12)
+    def _setup_masters_pages(self):
+        # 1. Subjects Page
+        self.tab_sub = QWidget()
+        sub_layout = QVBoxLayout(self.tab_sub)
+        sub_layout.setContentsMargins(14, 14, 14, 14)
+        sub_layout.setSpacing(10)
 
-        masters_subtabs = QTabWidget()
+        sub_toolbar = QHBoxLayout()
+        self.txt_search_subjects = QLineEdit()
+        self.txt_search_subjects.setPlaceholderText("🔍 Filter subjects by name or code...")
+        self.txt_search_subjects.textChanged.connect(lambda txt: self._filter_table(self.table_subjects, txt))
+        sub_toolbar.addWidget(self.txt_search_subjects, 1)
 
-        # Subtab 1: Subjects
-        tab_sub = QWidget()
-        sub_layout = QVBoxLayout(tab_sub)
+        btn_new_sub = QPushButton("➕ Add Subject")
+        btn_new_sub.setObjectName("accentButton")
+        btn_new_sub.clicked.connect(self._open_new_subject_dialog)
+        sub_toolbar.addWidget(btn_new_sub)
+
+        btn_ref_sub = QPushButton("🔄 Refresh")
+        btn_ref_sub.clicked.connect(self._load_masters_data)
+        sub_toolbar.addWidget(btn_ref_sub)
+        sub_layout.addLayout(sub_toolbar)
 
         self.table_subjects = QTableWidget()
         self.table_subjects.setColumnCount(4)
         self.table_subjects.setHorizontalHeaderLabels(["ID", "Subject Name", "Subject Code", "Status"])
         self.table_subjects.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table_subjects.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_subjects.verticalHeader().setVisible(False)
+        self.table_subjects.setAlternatingRowColors(True)
+        self.table_subjects.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table_subjects.verticalHeader().setDefaultSectionSize(40)
         sub_layout.addWidget(self.table_subjects)
-        masters_subtabs.addTab(tab_sub, "📚 Subjects Master")
 
-        # Subtab 2: Paper Codes
-        tab_papers = QWidget()
-        papers_layout = QVBoxLayout(tab_papers)
+        # 2. Paper Codes Page
+        self.tab_papers = QWidget()
+        papers_layout = QVBoxLayout(self.tab_papers)
+        papers_layout.setContentsMargins(14, 14, 14, 14)
+        papers_layout.setSpacing(10)
+
+        paper_toolbar = QHBoxLayout()
+        self.txt_search_papers = QLineEdit()
+        self.txt_search_papers.setPlaceholderText("🔍 Filter paper codes by code or description...")
+        self.txt_search_papers.textChanged.connect(lambda txt: self._filter_table(self.table_papers, txt))
+        paper_toolbar.addWidget(self.txt_search_papers, 1)
+
+        btn_new_paper = QPushButton("➕ Add Paper Code")
+        btn_new_paper.setObjectName("accentButton")
+        btn_new_paper.clicked.connect(self._open_new_paper_code_dialog)
+        paper_toolbar.addWidget(btn_new_paper)
+
+        btn_ref_papers = QPushButton("🔄 Refresh")
+        btn_ref_papers.clicked.connect(self._load_masters_data)
+        paper_toolbar.addWidget(btn_ref_papers)
+        papers_layout.addLayout(paper_toolbar)
 
         self.table_papers = QTableWidget()
         self.table_papers.setColumnCount(4)
         self.table_papers.setHorizontalHeaderLabels(["ID", "Paper Code", "Description / Name", "Status"])
         self.table_papers.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table_papers.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_papers.verticalHeader().setVisible(False)
+        self.table_papers.setAlternatingRowColors(True)
+        self.table_papers.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table_papers.verticalHeader().setDefaultSectionSize(40)
         papers_layout.addWidget(self.table_papers)
-        masters_subtabs.addTab(tab_papers, "📄 Paper Codes Master")
 
-        # Subtab 3: Barcodes
-        tab_bc = QWidget()
-        bc_layout = QVBoxLayout(tab_bc)
-        bc_btn_row = QHBoxLayout()
-        btn_new_bc = QPushButton("🏷 Configure / Add Barcode Rule")
-        btn_new_bc.setStyleSheet("background-color: #d97706; color: white; font-weight: bold;")
+        # 3. Barcodes Page
+        self.tab_bc = QWidget()
+        bc_layout = QVBoxLayout(self.tab_bc)
+        bc_layout.setContentsMargins(14, 14, 14, 14)
+        bc_layout.setSpacing(10)
+
+        bc_toolbar = QHBoxLayout()
+        self.txt_search_barcodes = QLineEdit()
+        self.txt_search_barcodes.setPlaceholderText("🔍 Filter barcode rules...")
+        self.txt_search_barcodes.textChanged.connect(lambda txt: self._filter_table(self.table_barcodes, txt))
+        bc_toolbar.addWidget(self.txt_search_barcodes, 1)
+
+        btn_new_bc = QPushButton("➕ Setup Barcode Rule")
+        btn_new_bc.setObjectName("accentButton")
         btn_new_bc.clicked.connect(self._open_barcode_editor_dialog)
-        bc_btn_row.addWidget(btn_new_bc)
-        bc_btn_row.addStretch()
-        bc_layout.addLayout(bc_btn_row)
+        bc_toolbar.addWidget(btn_new_bc)
+
+        btn_ref_bc = QPushButton("🔄 Refresh")
+        btn_ref_bc.clicked.connect(self._load_masters_data)
+        bc_toolbar.addWidget(btn_ref_bc)
+        bc_layout.addLayout(bc_toolbar)
 
         self.table_barcodes = QTableWidget()
         self.table_barcodes.setColumnCount(6)
@@ -711,30 +1129,44 @@ class OSMScannerView(QWidget):
             "ID", "Barcode Identifier", "Symbology", "Prefix", "Stamp Position", "Status"
         ])
         self.table_barcodes.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table_barcodes.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_barcodes.verticalHeader().setVisible(False)
+        self.table_barcodes.setAlternatingRowColors(True)
+        self.table_barcodes.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table_barcodes.verticalHeader().setDefaultSectionSize(40)
         bc_layout.addWidget(self.table_barcodes)
-        masters_subtabs.addTab(tab_bc, "🏷 Barcodes Master")
 
-        # Subtab 4: Templates
-        tab_tpl = QWidget()
-        tpl_layout = QVBoxLayout(tab_tpl)
-        tpl_btn_row = QHBoxLayout()
-        btn_new_tpl = QPushButton("➕ Launch Visual Template Creator")
-        btn_new_tpl.setStyleSheet("background-color: #059669; color: white; font-weight: bold; padding: 6px 14px;")
+        # 4. Templates Page
+        self.tab_tpl = QWidget()
+        tpl_layout = QVBoxLayout(self.tab_tpl)
+        tpl_layout.setContentsMargins(14, 14, 14, 14)
+        tpl_layout.setSpacing(10)
+
+        tpl_toolbar = QHBoxLayout()
+        self.txt_search_templates = QLineEdit()
+        self.txt_search_templates.setPlaceholderText("🔍 Filter templates...")
+        self.txt_search_templates.textChanged.connect(lambda txt: self._filter_table(self.table_templates, txt))
+        tpl_toolbar.addWidget(self.txt_search_templates, 1)
+
+        btn_new_tpl = QPushButton("➕ Visual Template Creator")
+        btn_new_tpl.setObjectName("accentButton")
         btn_new_tpl.clicked.connect(self._open_new_template_dialog)
+        tpl_toolbar.addWidget(btn_new_tpl)
 
-        btn_edit_tpl = QPushButton("✏️ Edit Selected Template")
-        btn_edit_tpl.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 6px 14px;")
+        btn_edit_tpl = QPushButton("✏️ Edit Selected")
+        btn_edit_tpl.setObjectName("infoButton")
         btn_edit_tpl.clicked.connect(self._edit_selected_table_template)
+        tpl_toolbar.addWidget(btn_edit_tpl)
 
-        btn_del_tpl = QPushButton("🗑️ Delete Template")
-        btn_del_tpl.setStyleSheet("background-color: #dc2626; color: white; font-weight: bold; padding: 6px 14px;")
+        btn_del_tpl = QPushButton("🗑️ Delete")
+        btn_del_tpl.setObjectName("dangerButton")
         btn_del_tpl.clicked.connect(self._delete_selected_table_template)
+        tpl_toolbar.addWidget(btn_del_tpl)
 
-        tpl_btn_row.addWidget(btn_new_tpl)
-        tpl_btn_row.addWidget(btn_edit_tpl)
-        tpl_btn_row.addWidget(btn_del_tpl)
-        tpl_btn_row.addStretch()
-        tpl_layout.addLayout(tpl_btn_row)
+        btn_ref_tpl = QPushButton("🔄 Refresh")
+        btn_ref_tpl.clicked.connect(self._load_masters_data)
+        tpl_toolbar.addWidget(btn_ref_tpl)
+        tpl_layout.addLayout(tpl_toolbar)
 
         self.table_templates = QTableWidget()
         self.table_templates.setColumnCount(7)
@@ -742,11 +1174,16 @@ class OSMScannerView(QWidget):
             "Template Name", "Total Pages", "Page Range", "Skip Pages", "Page No ROI", "Blur Area", "Actions"
         ])
         self.table_templates.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table_templates.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_templates.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_templates.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_templates.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_templates.verticalHeader().setVisible(False)
+        self.table_templates.setAlternatingRowColors(True)
+        self.table_templates.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table_templates.verticalHeader().setDefaultSectionSize(40)
         self.table_templates.doubleClicked.connect(self._on_template_table_double_clicked)
         tpl_layout.addWidget(self.table_templates)
-        masters_subtabs.addTab(tab_tpl, "📐 Templates Master")
-
-        layout.addWidget(masters_subtabs)
 
     # -------------------------------------------------------------
     # Data Loading & Master Population
@@ -759,6 +1196,9 @@ class OSMScannerView(QWidget):
         for p in projects:
             self.combo_project_select.addItem(p["ProjectName"], p["ProjectId"])
         self.combo_project_select.blockSignals(False)
+
+        # Populate Projects Overview Table & Stats
+        self._load_projects_table()
 
         # 2. Subjects
         subjects = self.db.get_subjects()
@@ -848,17 +1288,121 @@ class OSMScannerView(QWidget):
             self.table_papers.setItem(row, 2, QTableWidgetItem(pc["PaperName"]))
             self.table_papers.setItem(row, 3, QTableWidgetItem("Active" if pc.get("Status") else "Inactive"))
 
+    def _load_projects_table(self):
+        """Populates the Projects Overview table with enriched metadata and action buttons."""
+        if not hasattr(self, "table_projects"):
+            return
+
+        projects_data = self.db.get_all_projects_with_details()
+        self.table_projects.setRowCount(0)
+
+        # Update KPI Counters
+        if hasattr(self, "lbl_kpi_total_proj"):
+            self.lbl_kpi_total_proj.setText(str(len(projects_data)))
+        if hasattr(self, "lbl_kpi_active_proj"):
+            active_count = sum(1 for p in projects_data if p.get("Status", 1))
+            self.lbl_kpi_active_proj.setText(str(active_count))
+        if hasattr(self, "lbl_kpi_subjects"):
+            self.lbl_kpi_subjects.setText(str(len(self.db.get_subjects())))
+        if hasattr(self, "lbl_kpi_templates"):
+            self.lbl_kpi_templates.setText(str(len(self.db.get_templates())))
+
+        for p in projects_data:
+            row = self.table_projects.rowCount()
+            self.table_projects.insertRow(row)
+
+            # Col 0: ID
+            p_id = p.get("ProjectId")
+            item_id = QTableWidgetItem(f"#{p_id}")
+            item_id.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.table_projects.setItem(row, 0, item_id)
+
+            # Col 1: Project Name
+            item_name = QTableWidgetItem(f"📁  {p.get('ProjectName', 'Untitled')}")
+            item_name.setData(Qt.ItemDataRole.UserRole, p_id)
+            item_name.setToolTip(p.get("Description") or p.get("ProjectName", ""))
+            self.table_projects.setItem(row, 1, item_name)
+
+            # Col 2: Subject
+            sub_text = f"{p['SubName']} ({p['SubCode']})" if p.get("SubName") else "— Not Set —"
+            self.table_projects.setItem(row, 2, QTableWidgetItem(sub_text))
+
+            # Col 3: Paper Code
+            paper_text = str(p.get("PaperCode") or "—")
+            self.table_projects.setItem(row, 3, QTableWidgetItem(paper_text))
+
+            # Col 4: Template
+            tpl_text = f"{p['template_name']} ({p.get('total_pages', 32)}p)" if p.get("template_name") else "Standard Booklet (32p)"
+            self.table_projects.setItem(row, 4, QTableWidgetItem(tpl_text))
+
+            # Col 5: Barcode Stamp Rule
+            bc_text = str(p.get("BarcodeText") or "EXAM_STD")
+            self.table_projects.setItem(row, 5, QTableWidgetItem(bc_text))
+
+            # Col 6: Output Directory
+            out_folder = str(p.get("output_folder") or "//192.168.1.16/dev/OSM")
+            item_out = QTableWidgetItem(out_folder)
+            item_out.setToolTip(out_folder)
+            self.table_projects.setItem(row, 6, item_out)
+
+            # Col 7: Actions (Configure Button)
+            action_widget = QWidget()
+            action_layout = QHBoxLayout(action_widget)
+            action_layout.setContentsMargins(4, 3, 4, 3)
+            action_layout.setSpacing(4)
+
+            btn_cfg = QPushButton("⚙️ Configure")
+            btn_cfg.setObjectName("tableActionBtn")
+            btn_cfg.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_cfg.setToolTip(f"Open and configure settings for {p.get('ProjectName')}")
+            btn_cfg.clicked.connect(lambda _, target_id=p_id: self.open_project_configuration(target_id))
+
+            action_layout.addWidget(btn_cfg)
+            self.table_projects.setCellWidget(row, 7, action_widget)
+
+    def _on_project_table_double_clicked(self, index):
+        """Double clicking a project row opens its configuration page."""
+        row = index.row()
+        item_name = self.table_projects.item(row, 1)
+        if item_name:
+            pid = item_name.data(Qt.ItemDataRole.UserRole)
+            if pid:
+                self.open_project_configuration(int(pid))
+
+    def open_project_configuration(self, project_id: int):
+        """Switches from the overview dashboard into the configuration form for the given project."""
+        idx = self.combo_project_select.findData(project_id)
+        if idx >= 0:
+            self.combo_project_select.blockSignals(True)
+            self.combo_project_select.setCurrentIndex(idx)
+            self.combo_project_select.blockSignals(False)
+
+        self._load_saved_project_configuration()
+
+        p_name = self.combo_project_select.currentText()
+        if hasattr(self, "lbl_config_breadcrumb"):
+            self.lbl_config_breadcrumb.setText(f"📁 Projects / ⚙ <b>{p_name}</b> - Configuration")
+
+        if hasattr(self, "project_stack"):
+            self.project_stack.setCurrentIndex(1)
+
+    def back_to_projects_dashboard(self):
+        """Returns back to the projects dashboard overview."""
+        self._load_projects_table()
+        if hasattr(self, "project_stack"):
+            self.project_stack.setCurrentIndex(0)
+
     def _load_saved_project_configuration(self):
         curr_p_id = self.combo_project_select.currentData()
         cfg = self.db.get_project_configuration(curr_p_id)
         if not cfg:
             return
 
-        # Set Project ID label & subtitle
-        p_id = cfg.get("ProjectId", 1)
+        # Set subtitle and breadcrumbs
         p_name = cfg.get("ProjectName", "TestProject_2A098090")
-        self.lbl_project_id_val.setText(str(p_id))
         self.lbl_config_subtitle.setText(f"Configure settings for: {p_name}")
+        if hasattr(self, "lbl_config_breadcrumb"):
+            self.lbl_config_breadcrumb.setText(f"📁 Projects / ⚙ <b>{p_name}</b> - Configuration")
 
         # Match Combos
         if cfg.get("SubjectId"):
@@ -892,6 +1436,18 @@ class OSMScannerView(QWidget):
         # Checkboxes
         self.chk_enable_ocr_val.setChecked(bool(cfg.get("enable_ocr_validation", 1)))
         self.chk_enable_manual_correction.setChecked(bool(cfg.get("enable_manual_correction", 1)))
+
+    def _filter_table(self, table: QTableWidget, search_text: str):
+        """Filters table rows in real-time matching the query string."""
+        query = search_text.strip().lower()
+        for row in range(table.rowCount()):
+            matched = False
+            for col in range(table.columnCount()):
+                item = table.item(row, col)
+                if item and query in item.text().lower():
+                    matched = True
+                    break
+            table.setRowHidden(row, not matched if query else False)
 
     def _on_project_changed(self, idx: int):
         self._load_saved_project_configuration()
@@ -1028,7 +1584,10 @@ class OSMScannerView(QWidget):
         dlg = ProjectDialog(self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._load_masters_data()
-            self._load_saved_project_configuration()
+            if getattr(dlg, "created_project_id", None):
+                self.open_project_configuration(dlg.created_project_id)
+            else:
+                self._load_saved_project_configuration()
 
     def _browse_folder(self, target_line_edit: QLineEdit):
         folder = QFileDialog.getExistingDirectory(self, "Select Folder", target_line_edit.text())
@@ -1080,7 +1639,8 @@ class OSMScannerView(QWidget):
         """
         in_dir = self.txt_config_input_folder.text().strip()
         out_dir = self.txt_config_output_folder.text().strip()
-        proj = self.combo_project_select.currentText() or "TestProject_2A098090"
+        proj_id = str(self.combo_project_select.currentData() or "1")
+        proj_name = self.combo_project_select.currentText() or proj_id
 
         if not os.path.exists(in_dir):
             QMessageBox.critical(self, "Error", f"Input directory does not exist:\n{in_dir}")
@@ -1120,11 +1680,12 @@ class OSMScannerView(QWidget):
             success, msg, val_rep, pdf_rep = PDFGenerator.generate_pdf_per_folder_with_page_validation(
                 input_folder=b["folder_path"],
                 output_folder=out_dir,
-                project_name=proj,
+                project_name=proj_name,
                 barcode_prefix=pfx,
                 template_config=tpl,
                 barcode_config=bc_cfg,
-                validate_page_numbers=val_pages
+                validate_page_numbers=val_pages,
+                project_id=proj_id
             )
             if success:
                 success_count += 1
@@ -1134,7 +1695,7 @@ class OSMScannerView(QWidget):
         self._refresh_records()
 
         if success_count > 0 and len(error_messages) == 0:
-            target_out = os.path.join(out_dir, proj)
+            target_out = os.path.join(out_dir, proj_id)
             QMessageBox.information(
                 self,
                 "PDF Generation Success",
@@ -1162,7 +1723,8 @@ class OSMScannerView(QWidget):
     def _run_batch(self):
         in_dir = self.txt_batch_input_folder.text().strip()
         out_dir = self.txt_batch_output_folder.text().strip()
-        proj = self.combo_project_select.currentText() or "TestProject_2A098090"
+        proj_id = str(self.combo_project_select.currentData() or "1")
+        proj_name = self.combo_project_select.currentText() or proj_id
         
         tpl = self._get_active_template_config()
         if not tpl:
@@ -1177,6 +1739,7 @@ class OSMScannerView(QWidget):
         bc_cfg = self._get_active_barcode_config()
         pfx = bc_cfg.get("Prefix", "EXAM2026")
         val_pages = self.chk_enable_ocr_val.isChecked()
+        paper_id = str(self.combo_paper_code.currentData() or "1") if hasattr(self, 'combo_paper_code') else "1"
 
         if not os.path.exists(in_dir):
             QMessageBox.critical(self, "Error", f"Input directory does not exist:\n{in_dir}")
@@ -1189,11 +1752,13 @@ class OSMScannerView(QWidget):
         self.batch_worker = BatchWorker(
             input_folder=in_dir,
             output_folder=out_dir,
-            project_name=proj,
+            project_name=proj_name,
             barcode_prefix=pfx,
             template_config=tpl,
             barcode_config=bc_cfg,
-            validate_pages=val_pages
+            validate_pages=val_pages,
+            project_id=proj_id,
+            paper_id=paper_id
         )
         self.batch_worker.progress.connect(self._on_batch_progress)
         self.batch_worker.booklet_finished.connect(self._on_booklet_finished)
@@ -1245,7 +1810,8 @@ class OSMScannerView(QWidget):
         else:
             in_dir = self.txt_batch_input_folder.text().strip()
             out_dir = self.txt_batch_output_folder.text().strip()
-            proj = self.combo_project_select.currentText() or "TestProject_2A098090"
+            proj_id = str(self.combo_project_select.currentData() or "1")
+            paper_id = str(self.combo_paper_code.currentData() or "1") if hasattr(self, 'combo_paper_code') else "1"
             bc_cfg = self._get_active_barcode_config()
             pfx = bc_cfg.get("Prefix", "EXAM2026")
             tpl = self._get_active_template_config()
@@ -1257,7 +1823,9 @@ class OSMScannerView(QWidget):
             self.watcher = HotFolderWatcher(
                 input_folder=in_dir,
                 output_folder=out_dir,
-                project_name=proj,
+                project_name=proj_id,
+                project_id=proj_id,
+                paper_id=paper_id,
                 barcode_prefix=pfx,
                 template_config=tpl,
                 poll_interval=3.0
@@ -1335,7 +1903,8 @@ class OSMScannerView(QWidget):
             return
 
         out_dir = self.txt_config_output_folder.text().strip()
-        proj = self.combo_project_select.currentText() or "TestProject_2A098090"
+        proj_id = str(self.combo_project_select.currentData() or "1")
+        paper_id = str(self.combo_paper_code.currentData() or "1") if hasattr(self, 'combo_paper_code') else "1"
         
         bc_cfg = self._get_active_barcode_config()
         pfx = bc_cfg.get("Prefix", "EXAM2026")
@@ -1349,7 +1918,7 @@ class OSMScannerView(QWidget):
 
         booklet_id = self.live_candidate_barcode or f"BOOKLET_{len(self.live_booklet_images)}P"
         final_bc = BarcodeReader.format_tracking_barcode(pfx, booklet_id)
-        proj_dir = os.path.join(out_dir, proj)
+        proj_dir = os.path.join(out_dir, proj_id, paper_id, "copies")
         os.makedirs(proj_dir, exist_ok=True)
         out_pdf_path = os.path.join(proj_dir, f"{final_bc}.pdf")
 
@@ -1425,12 +1994,101 @@ class OSMScannerView(QWidget):
         if row >= 0:
             item = self.table_records.item(row, 1)
             pdf_path = item.data(Qt.ItemDataRole.UserRole)
-            if pdf_path and os.path.exists(pdf_path):
-                if sys.platform == "win32":
-                    os.startfile(pdf_path)
-                elif sys.platform == "darwin":
-                    subprocess.call(["open", pdf_path])
+            target_path = pdf_path
+            if target_path and not os.path.exists(target_path):
+                out_base = self.txt_config_output_folder.text().strip()
+                if target_path.lower().startswith("osm/"):
+                    parent_base = os.path.dirname(out_base.rstrip("/\\"))
+                    cand1 = os.path.join(parent_base, target_path).replace("\\", "/")
+                    cand2 = os.path.join(out_base, target_path[4:]).replace("\\", "/")
+                    if os.path.exists(cand1):
+                        target_path = cand1
+                    elif os.path.exists(cand2):
+                        target_path = cand2
                 else:
-                    subprocess.call(["xdg-open", pdf_path])
+                    cand = os.path.join(out_base, target_path).replace("\\", "/")
+                    if os.path.exists(cand):
+                        target_path = cand
+
+            if target_path and os.path.exists(target_path):
+                if sys.platform == "win32":
+                    os.startfile(target_path)
+                elif sys.platform == "darwin":
+                    subprocess.call(["open", target_path])
+                else:
+                    subprocess.call(["xdg-open", target_path])
             else:
                 QMessageBox.warning(self, "Not Found", f"PDF file not found on disk: {pdf_path}")
+
+    # -------------------------------------------------------------
+    # Dynamic Role & Permission Enforcement
+    # -------------------------------------------------------------
+    def apply_permissions(self):
+        """
+        Dynamically enables/disables UI components and sub-tabs based on the active user's permissions.
+        """
+        can_create_proj = auth_manager.has_permission("CREATE_PROJECT")
+        can_create_sub = auth_manager.has_permission("CREATE_SUBJECT")
+        can_create_paper = auth_manager.has_permission("CREATE_PAPER")
+        can_manage_templates = auth_manager.has_permission("MANAGE_TEMPLATES")
+        can_manage_barcodes = auth_manager.has_permission("MANAGE_BARCODES")
+        can_auto = auth_manager.has_permission("HOTFOLDER_AUTOMATION")
+        can_gen_pdf = auth_manager.has_any_permission("CREATE_SCRIPT", "SCANNER_CONTROL")
+
+        # Navigation Sidebar dynamic visibility (Only show nav buttons that are permitted)
+        if hasattr(self, "sec_ops"):
+            can_dash = auth_manager.has_any_permission("READ_PROJECT", "CREATE_PROJECT", "UPDATE_PROJECT")
+            can_batch = auth_manager.has_any_permission("HOTFOLDER_AUTOMATION", "CREATE_SCRIPT")
+            can_live = auth_manager.has_any_permission("LIVE_ASSISTANT", "CREATE_SCRIPT", "SCANNER_CONTROL")
+            can_rec = auth_manager.has_any_permission("VIEW_REPORTS", "EXPORT_REPORTS", "READ_SCRIPT")
+            can_masters = auth_manager.has_any_permission("MANAGE_TEMPLATES", "MANAGE_BARCODES", "CREATE_PAPER", "CREATE_SUBJECT")
+
+            self.btn_nav_config.setVisible(can_dash)
+            self.btn_nav_batch.setVisible(can_batch)
+            self.btn_nav_live.setVisible(can_live)
+            self.btn_nav_records.setVisible(can_rec)
+
+            has_any_ops = can_dash or can_batch or can_live or can_rec
+            self.sec_ops.setVisible(has_any_ops)
+            self.sec_masters.setVisible(can_masters)
+
+            self.btn_nav_sub.setVisible(can_masters and auth_manager.has_permission("CREATE_SUBJECT"))
+            self.btn_nav_papers.setVisible(can_masters and auth_manager.has_permission("CREATE_PAPER"))
+            self.btn_nav_bc.setVisible(can_masters and auth_manager.has_permission("MANAGE_BARCODES"))
+            self.btn_nav_tpl.setVisible(can_masters and auth_manager.has_permission("MANAGE_TEMPLATES"))
+
+            # If current active page is hidden, switch to first visible
+            cur = self.stack_pages.currentWidget()
+            cur_btn = next((b for b, p in getattr(self, "_nav_btn_map", {}).items() if p == cur), None)
+            if cur_btn is None or not cur_btn.isVisible():
+                for btn, p in getattr(self, "_nav_btn_map", {}).items():
+                    if btn.isVisible():
+                        self.switch_to_page(p)
+                        break
+
+
+        # Configuration Card
+        if hasattr(self, "btn_new_project"):
+            self.btn_new_project.setEnabled(can_create_proj)
+        if hasattr(self, "btn_add_sub"):
+            self.btn_add_sub.setEnabled(can_create_sub)
+        if hasattr(self, "btn_add_paper"):
+            self.btn_add_paper.setEnabled(can_create_paper)
+        if hasattr(self, "btn_new_template"):
+            self.btn_new_template.setEnabled(can_manage_templates)
+        if hasattr(self, "btn_edit_template"):
+            self.btn_edit_template.setEnabled(can_manage_templates)
+        if hasattr(self, "btn_add_barcode"):
+            self.btn_add_barcode.setEnabled(can_manage_barcodes)
+
+        # Ingestion Actions
+        if hasattr(self, "btn_gen_pdf_direct"):
+            self.btn_gen_pdf_direct.setEnabled(can_gen_pdf)
+        if hasattr(self, "btn_batch_mode"):
+            self.btn_batch_mode.setEnabled(can_auto)
+        if hasattr(self, "btn_start_batch"):
+            self.btn_start_batch.setEnabled(can_auto)
+        if hasattr(self, "btn_toggle_watcher"):
+            self.btn_toggle_watcher.setEnabled(can_auto)
+
+

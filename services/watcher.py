@@ -9,7 +9,7 @@ import os
 import shutil
 import time
 import threading
-from typing import Dict, Any, Optional, Callable
+from typing import Dict, Any, Optional, Callable, Union, Set
 
 from .file_loader import FileLoader
 from utils.pdf_generator import PDFGenerator
@@ -31,7 +31,9 @@ class HotFolderWatcher:
         barcode_prefix: str = "EXAM2026",
         poll_interval: float = 2.0,
         debounce_seconds: float = 3.0,
-        on_processed_callback: Optional[Callable[[Dict[str, Any]], None]] = None
+        on_processed_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        project_id: Optional[Union[str, int]] = None,
+        paper_id: Optional[Union[str, int]] = None
     ):
         self.input_folder = input_folder
         self.output_folder = output_folder
@@ -42,6 +44,8 @@ class HotFolderWatcher:
         self.poll_interval = poll_interval
         self.debounce_seconds = debounce_seconds
         self.on_processed_callback = on_processed_callback
+        self.project_id = project_id
+        self.paper_id = paper_id
 
         self._running = False
         self._thread: Optional[threading.Thread] = None
@@ -127,7 +131,9 @@ class HotFolderWatcher:
             project_name=self.project_name,
             barcode_prefix=self.barcode_prefix,
             template_config=self.template_config,
-            validate_page_numbers=True
+            validate_page_numbers=True,
+            project_id=self.project_id,
+            paper_id=self.paper_id
         )
 
         result_event = {

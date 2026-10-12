@@ -86,10 +86,17 @@ class CameraPreviewWidget(QWidget):
     def set_latency(self, latency_ms: float):
         self._latency_ms = latency_ms
 
+    def clear_frame(self):
+        self._pixmap = None
+        self._frame_meta = {}
+        self._current_fps = 0.0
+        self.update()
+
     def reset_view(self):
         self._zoom = 1.0
         self._pan_offset = QPointF(0, 0)
         self.update()
+
 
     def wheelEvent(self, event):
         """Zoom in / out on mouse wheel."""

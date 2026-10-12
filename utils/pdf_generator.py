@@ -535,12 +535,14 @@ class PDFGenerator:
         cls,
         input_folder: str,
         output_folder: str,
-        project_name: str = "DEFAULT_PROJECT",
+        project_name: Union[str, int] = "DEFAULT_PROJECT",
         barcode_prefix: str = "EXAM2026",
         template_config: Optional[Dict[str, Any]] = None,
         barcode_config: Optional[Dict[str, Any]] = None,
         validate_page_numbers: bool = True,
-        project_config: Optional[Dict[str, Any]] = None
+        project_config: Optional[Dict[str, Any]] = None,
+        project_id: Optional[Union[str, int]] = None,
+        paper_id: Optional[Union[str, int]] = None
     ) -> Tuple[bool, str, Dict[str, Any], Dict[str, Any]]:
         """
         Master Pipeline Method:
@@ -549,8 +551,8 @@ class PDFGenerator:
         3. Reads candidate / booklet barcode from cover or ROI if template has barcode.
         4. Validates page numbers & sequence integrity (accounting for skip pages and range).
         5. Compiles multi-page PDF with template crop, initial blur, and every-page barcode stamp.
-        6. Saves final PDF into output_folder/{ProjectName}/{Barcode}.pdf.
-        7. Logs audit trail in database `pdf_records`.
+        6. Saves final PDF into output_folder/{ProjectId}/{PaperId}/copies/{Barcode}.pdf.
+        7. Logs audit trail in database `pdf_records` & `Scripts` with relative path starting from OSM/{ProjectId}/{PaperId}/copies/{Barcode}.pdf.
         """
         template_config = template_config or {}
         barcode_config = barcode_config or {}
@@ -593,8 +595,28 @@ class PDFGenerator:
                 err_summary = "; ".join(validation_report.get("errors", ["Sequence Validation Failed"]))
                 return False, f"Validation Failed: {err_summary}", validation_report, {}
 
-        # 3. Output Path Resolution
-        proj_out_dir = os.path.join(output_folder, project_name)
+        # 3. Output Path Resolution - Structure: {output_folder}/{project_id}/{paper_id}/copies/{barcode}.pdf
+        resolved_proj_id = project_id
+        if resolved_proj_id is None and project_config:
+            resolved_proj_id = project_config.get("ProjectId")
+        if resolved_proj_id is None:
+            resolved_proj_id = project_name
+
+        resolved_paper_id = paper_id
+        if resolved_paper_id is None and project_config:
+            resolved_paper_id = project_config.get("PaperId") or project_config.get("ProjectPaperId")
+        if resolved_paper_id is None:
+            try:
+                db_conn = get_db_connection()
+                active_cfg = db_conn.get_project_configuration()
+                if active_cfg:
+                    resolved_paper_id = active_cfg.get("PaperId")
+            except Exception:
+                pass
+        if resolved_paper_id is None:
+            resolved_paper_id = 1
+
+        proj_out_dir = os.path.join(output_folder, str(resolved_proj_id), str(resolved_paper_id), "copies")
         os.makedirs(proj_out_dir, exist_ok=True)
         pdf_filename = f"{final_tracking_barcode}.pdf"
         output_pdf_path = os.path.join(proj_out_dir, pdf_filename)
@@ -615,9 +637,7 @@ class PDFGenerator:
 
         # 5. Database Logging
         db = get_db_connection()
-        p_paper_id = None
-        if project_config:
-            p_paper_id = project_config.get("PaperId") or project_config.get("ProjectPaperId") or project_config.get("ProjectConfigId")
+        p_paper_id = resolved_paper_id
         record_id = db.insert_pdf_record(
             pdf_name=pdf_filename,
             pdf_location=os.path.abspath(output_pdf_path),
@@ -628,10 +648,12 @@ class PDFGenerator:
             project_paper_id=p_paper_id
         )
 
+        db_location = db.format_relative_db_path(output_pdf_path)
         pdf_report = {
             "record_id": record_id,
             "pdf_name": pdf_filename,
-            "pdf_location": os.path.abspath(output_pdf_path),
+            "pdf_location": db_location,
+            "full_path": os.path.abspath(output_pdf_path),
             "generated_barcode": final_tracking_barcode,
             "inbuilt_barcode": detected_inbuilt_bc,
             "total_pages": len(images)

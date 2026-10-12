@@ -13,8 +13,9 @@ from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 
-from czur_app.theme import DARK_THEME_QSS
+from czur_app.theme import theme_manager
 from czur_app.ui.main_window import MainWindow
+from czur_app.ui.login_dialog import LoginDialog
 
 def main():
     # Setup logging
@@ -30,9 +31,14 @@ def main():
         QApplication.setAttribute(Qt.ApplicationAttribute.AA_UseHighDpiPixmaps, True)
 
     app = QApplication(sys.argv)
-    app.setApplicationName("CZUR Scanner Studio")
+    app.setApplicationName("OSM Scanner Studio")
     app.setFont(QFont("Segoe UI", 10))
-    app.setStyleSheet(DARK_THEME_QSS)
+    app.setStyleSheet(theme_manager.get_theme_qss())
+
+    # Authentication Gateway
+    login_dlg = LoginDialog()
+    if login_dlg.exec() != LoginDialog.DialogCode.Accepted:
+        sys.exit(0)
 
     window = MainWindow()
     window.show()

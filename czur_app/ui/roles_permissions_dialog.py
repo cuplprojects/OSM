@@ -1,0 +1,1270 @@
+"""
+OSM Scanner Studio - Dynamic Role Management & Module-Wise Permissions Interface
+Replicates the modern OSM web portal design with expandable module permissions,
+dynamic database-driven permission discovery, role creation/editing modals, and user access management.
+"""
+
+from typing import Dict, Any, List, Optional, Set, Tuple
+from PyQt6.QtCore import Qt, pyqtSignal, QByteArray, QSize
+from PyQt6.QtGui import QColor, QFont, QIcon, QCursor, QPixmap, QPainter
+from PyQt6.QtSvg import QSvgRenderer
+from PyQt6.QtWidgets import (
+    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QTabWidget, QWidget, QGroupBox, QTableWidget,
+    QTableWidgetItem, QHeaderView, QCheckBox, QComboBox, QMessageBox,
+    QFormLayout, QFrame, QScrollArea, QRadioButton, QButtonGroup
+)
+
+from database.connection import get_db_connection
+from services.auth_manager import auth_manager
+
+SVG_EDIT_ICON = """<svg viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path>
+</svg>"""
+
+SVG_DELETE_ICON = """<svg viewBox="0 0 24 24" fill="none" stroke="#e11d48" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M3 6h18"></path>
+  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path>
+  <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+  <line x1="10" y1="11" x2="10" y2="17"></line>
+  <line x1="14" y1="11" x2="14" y2="17"></line>
+</svg>"""
+
+SVG_DELETE_DISABLED_ICON = """<svg viewBox="0 0 24 24" fill="none" stroke="#cbd5e1" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M3 6h18"></path>
+  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path>
+  <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+  <line x1="10" y1="11" x2="10" y2="17"></line>
+  <line x1="14" y1="11" x2="14" y2="17"></line>
+</svg>"""
+
+SVG_CLOSE_ICON = """<svg viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+  <line x1="18" y1="6" x2="6" y2="18"></line>
+  <line x1="6" y1="6" x2="18" y2="18"></line>
+</svg>"""
+
+SVG_CHEVRON_RIGHT = """<svg viewBox="0 0 24 24" fill="none" stroke="#0f766e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+  <polyline points="9 18 15 12 9 6"></polyline>
+</svg>"""
+
+SVG_CHEVRON_DOWN = """<svg viewBox="0 0 24 24" fill="none" stroke="#0f766e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+  <polyline points="6 9 12 15 18 9"></polyline>
+</svg>"""
+
+
+def get_svg_icon(svg_str: str, size: int = 16) -> QIcon:
+    renderer = QSvgRenderer(QByteArray(svg_str.encode("utf-8")))
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    renderer.render(painter)
+    painter.end()
+    return QIcon(pixmap)
+
+
+# =============================================================================
+# Collapsible Dynamic Module Permission Item Widget
+# =============================================================================
+class ModulePermissionWidget(QWidget):
+    """
+    Renders an expandable module item with:
+    [▶ / ▼] [☐] Module Name                            [count pill]
+       ├── [☐] Action Name (PERMISSION_CODE)
+       └── [☐] Action Name (PERMISSION_CODE)
+    """
+    def __init__(self, module_name: str, permissions: List[Tuple[str, str]], parent=None):
+        super().__init__(parent)
+        self.module_name = module_name
+        self.permissions = permissions
+        self.is_expanded = False
+        self.child_checkboxes: Dict[str, QCheckBox] = {}
+
+        self._setup_ui()
+
+    def _setup_ui(self):
+        self.main_layout = QVBoxLayout(self)
+        self.main_layout.setContentsMargins(0, 2, 0, 4)
+        self.main_layout.setSpacing(3)
+
+        # Header Row Container
+        self.header_card = QFrame()
+        self.header_card.setObjectName("moduleHeaderCard")
+        self.header_card.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.header_card.setStyleSheet("""
+            #moduleHeaderCard {
+                background-color: #f8fafc;
+                border: 1.2px solid #e2e8f0;
+                border-radius: 6px;
+                padding: 2px 6px;
+            }
+            #moduleHeaderCard:hover {
+                background-color: #f1f5f9;
+                border-color: #0f766e;
+            }
+        """)
+
+        header_layout = QHBoxLayout(self.header_card)
+        header_layout.setContentsMargins(10, 6, 8, 6)
+        header_layout.setSpacing(8)
+
+        # 1. Parent Module Checkbox (Left side)
+        self.chk_module = QCheckBox(self.module_name)
+        self.chk_module.setStyleSheet("""
+            QCheckBox {
+                font-weight: 700;
+                font-size: 13px;
+                color: #0f172a;
+                spacing: 8px;
+            }
+            QCheckBox::indicator {
+                width: 17px;
+                height: 17px;
+                border-radius: 4px;
+                border: 1.5px solid #94a3b8;
+                background: #ffffff;
+            }
+            QCheckBox::indicator:hover {
+                border-color: #0f766e;
+            }
+            QCheckBox::indicator:checked {
+                background-color: #0f766e;
+                border-color: #0f766e;
+            }
+            QCheckBox::indicator:indeterminate {
+                background-color: #0f766e;
+                border-color: #0f766e;
+            }
+        """)
+        self.chk_module.clicked.connect(self._on_parent_checkbox_clicked)
+        header_layout.addWidget(self.chk_module, 1)
+
+        # 2. Count Badge (Clickable)
+        self.lbl_count = QPushButton(f"{len(self.permissions)}")
+        self.lbl_count.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.lbl_count.setToolTip("Click to expand/collapse permissions list")
+        self.lbl_count.setStyleSheet("""
+            QPushButton {
+                background-color: #e2e8f0;
+                color: #475569;
+                font-size: 11px;
+                font-weight: 700;
+                padding: 2px 8px;
+                border: none;
+                border-radius: 8px;
+                min-width: 24px;
+            }
+            QPushButton:hover {
+                background-color: #cbd5e1;
+            }
+        """)
+        self.lbl_count.clicked.connect(self.toggle_expand)
+        header_layout.addWidget(self.lbl_count)
+
+        # 3. Expand Chevron Button (Right side, placed cleanly after badge)
+        self.btn_expand = QPushButton()
+        self.btn_expand.setIcon(get_svg_icon(SVG_CHEVRON_RIGHT, size=14))
+        self.btn_expand.setIconSize(QSize(14, 14))
+        self.btn_expand.setFixedSize(26, 26)
+        self.btn_expand.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_expand.setToolTip("Click to expand/collapse permissions")
+        self.btn_expand.setStyleSheet("""
+            QPushButton {
+                background-color: #f1f5f9;
+                border: 1px solid #e2e8f0;
+                border-radius: 4px;
+            }
+            QPushButton:hover {
+                background-color: #e2e8f0;
+                border-color: #cbd5e1;
+            }
+        """)
+        self.btn_expand.clicked.connect(self.toggle_expand)
+        header_layout.addWidget(self.btn_expand)
+
+        self.main_layout.addWidget(self.header_card)
+
+        # Children Container (Collapsible nested card)
+        self.children_container = QFrame()
+        self.children_container.setObjectName("childrenContainer")
+        self.children_container.setStyleSheet("""
+            #childrenContainer {
+                background-color: #f8fafc;
+                border: 1px solid #e2e8f0;
+                border-radius: 6px;
+                padding: 4px;
+                margin-left: 8px;
+                margin-right: 2px;
+            }
+        """)
+        self.children_layout = QVBoxLayout(self.children_container)
+        self.children_layout.setContentsMargins(14, 8, 10, 8)
+        self.children_layout.setSpacing(6)
+
+        for code, desc in self.permissions:
+            chk_child = QCheckBox(f"{desc}  <span style='color: #64748b; font-size: 11px;'>({code})</span>")
+            chk_child.setStyleSheet("""
+                QCheckBox {
+                    font-size: 12px;
+                    color: #334155;
+                    spacing: 8px;
+                }
+                QCheckBox::indicator {
+                    width: 15px;
+                    height: 15px;
+                    border-radius: 3px;
+                    border: 1.2px solid #cbd5e1;
+                    background: #ffffff;
+                }
+                QCheckBox::indicator:hover {
+                    border-color: #0f766e;
+                }
+                QCheckBox::indicator:checked {
+                    background-color: #0f766e;
+                    border-color: #0f766e;
+                }
+            """)
+            chk_child.clicked.connect(self._on_child_checkbox_clicked)
+            self.child_checkboxes[code] = chk_child
+            self.children_layout.addWidget(chk_child)
+
+        self.children_container.setVisible(False)
+        self.main_layout.addWidget(self.children_container)
+
+    def toggle_expand(self, *args):
+        self.is_expanded = not self.is_expanded
+        self._apply_expansion_state()
+
+    def set_expanded(self, expand: bool):
+        self.is_expanded = expand
+        self._apply_expansion_state()
+
+    def _apply_expansion_state(self):
+        self.children_container.setVisible(self.is_expanded)
+        self.btn_expand.setIcon(get_svg_icon(SVG_CHEVRON_DOWN if self.is_expanded else SVG_CHEVRON_RIGHT, size=14))
+        if self.is_expanded:
+            self.header_card.setStyleSheet("""
+                #moduleHeaderCard {
+                    background-color: #f0fdfa;
+                    border: 1.5px solid #0f766e;
+                    border-radius: 6px;
+                    padding: 2px 6px;
+                }
+            """)
+        else:
+            self.header_card.setStyleSheet("""
+                #moduleHeaderCard {
+                    background-color: #f8fafc;
+                    border: 1.2px solid #e2e8f0;
+                    border-radius: 6px;
+                    padding: 2px 6px;
+                }
+                #moduleHeaderCard:hover {
+                    background-color: #f1f5f9;
+                    border-color: #0f766e;
+                }
+            """)
+
+    def _on_parent_checkbox_clicked(self, checked: bool):
+        for chk in self.child_checkboxes.values():
+            chk.setChecked(checked)
+        self._update_badge()
+
+    def _on_child_checkbox_clicked(self):
+        total = len(self.child_checkboxes)
+        checked_count = sum(1 for chk in self.child_checkboxes.values() if chk.isChecked())
+        if checked_count == total:
+            self.chk_module.setCheckState(Qt.CheckState.Checked)
+        elif checked_count == 0:
+            self.chk_module.setCheckState(Qt.CheckState.Unchecked)
+        else:
+            self.chk_module.setCheckState(Qt.CheckState.PartiallyChecked)
+        self._update_badge()
+
+    def _update_badge(self):
+        total = len(self.child_checkboxes)
+        checked_count = sum(1 for chk in self.child_checkboxes.values() if chk.isChecked())
+        if checked_count == total and total > 0:
+            self.lbl_count.setText(f"{checked_count}/{total}")
+            self.lbl_count.setStyleSheet("""
+                QPushButton {
+                    background-color: #dcfce7;
+                    color: #15803d;
+                    font-size: 11px;
+                    font-weight: 700;
+                    padding: 2px 8px;
+                    border: none;
+                    border-radius: 8px;
+                    min-width: 24px;
+                }
+                QPushButton:hover { background-color: #bbf7d0; }
+            """)
+        elif checked_count > 0:
+            self.lbl_count.setText(f"{checked_count}/{total}")
+            self.lbl_count.setStyleSheet("""
+                QPushButton {
+                    background-color: #e0f2fe;
+                    color: #0369a1;
+                    font-size: 11px;
+                    font-weight: 700;
+                    padding: 2px 8px;
+                    border: none;
+                    border-radius: 8px;
+                    min-width: 24px;
+                }
+                QPushButton:hover { background-color: #bae6fd; }
+            """)
+        else:
+            self.lbl_count.setText(f"{total}")
+            self.lbl_count.setStyleSheet("""
+                QPushButton {
+                    background-color: #e2e8f0;
+                    color: #475569;
+                    font-size: 11px;
+                    font-weight: 700;
+                    padding: 2px 8px;
+                    border: none;
+                    border-radius: 8px;
+                    min-width: 24px;
+                }
+                QPushButton:hover { background-color: #cbd5e1; }
+            """)
+
+    def set_permissions_state(self, active_perms: Set[str], locked_all: bool = False):
+        total = len(self.child_checkboxes)
+        checked_count = 0
+        for code, chk in self.child_checkboxes.items():
+            chk.blockSignals(True)
+            is_active = locked_all or (code in active_perms)
+            chk.setChecked(is_active)
+            chk.setEnabled(not locked_all)
+            if is_active:
+                checked_count += 1
+            chk.blockSignals(False)
+
+        self.chk_module.blockSignals(True)
+        self.chk_module.setEnabled(not locked_all)
+        if checked_count == total:
+            self.chk_module.setCheckState(Qt.CheckState.Checked)
+        elif checked_count == 0:
+            self.chk_module.setCheckState(Qt.CheckState.Unchecked)
+        else:
+            self.chk_module.setCheckState(Qt.CheckState.PartiallyChecked)
+        self.chk_module.blockSignals(False)
+        self._update_badge()
+
+    def get_selected_permissions(self) -> List[str]:
+        return [code for code, chk in self.child_checkboxes.items() if chk.isChecked()]
+
+
+# =============================================================================
+# Add / Edit Role Modal Dialog (Replicates Image 1)
+# =============================================================================
+class RoleEditDialog(QDialog):
+    """
+    Add New Role / Edit Role modal with:
+    - ROLE NAME *
+    - STATUS * (Enable / Disable radio buttons)
+    - PERMISSIONS (Dynamic database-driven collapsible module checklist)
+    - Cancel & Save Role buttons
+    """
+    def __init__(self, role_data: Optional[Dict[str, Any]] = None, parent=None):
+        super().__init__(parent)
+        self.role_data = role_data or {}
+        self.is_edit = bool(role_data and role_data.get("RoleId"))
+        self.setWindowTitle("Edit Role" if self.is_edit else "Add New Role")
+        self.setFixedSize(560, 660)
+        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.CustomizeWindowHint | Qt.WindowType.WindowTitleHint | Qt.WindowType.WindowCloseButtonHint)
+        self.db = get_db_connection()
+        self.module_widgets: List[ModulePermissionWidget] = []
+
+        self._setup_ui()
+        self._populate_data()
+
+    def _setup_ui(self):
+        main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(24, 20, 24, 20)
+        main_layout.setSpacing(14)
+
+        # Header Title
+        header = QHBoxLayout()
+        title = QLabel("Edit Role" if self.is_edit else "Add New Role")
+        title.setStyleSheet("font-size: 20px; font-weight: 800; color: #0f172a;")
+        header.addWidget(title)
+        header.addStretch()
+
+        btn_close = QPushButton()
+        btn_close.setIcon(get_svg_icon(SVG_CLOSE_ICON, 12))
+        btn_close.setIconSize(QSize(12, 12))
+        btn_close.setFixedSize(28, 28)
+        btn_close.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        btn_close.setStyleSheet("""
+            QPushButton {
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                background: #ffffff;
+            }
+            QPushButton:hover {
+                background: #fee2e2;
+                border-color: #fca5a5;
+            }
+        """)
+        btn_close.clicked.connect(self.reject)
+        header.addWidget(btn_close)
+        main_layout.addLayout(header)
+
+        # 1. Role Name
+        lbl_rname = QLabel("ROLE NAME *")
+        lbl_rname.setStyleSheet("font-weight: 800; font-size: 11px; color: #475569; letter-spacing: 0.5px;")
+        main_layout.addWidget(lbl_rname)
+
+        self.txt_role_name = QLineEdit()
+        self.txt_role_name.setPlaceholderText("e.g. Administrator")
+        self.txt_role_name.setFixedHeight(40)
+        self.txt_role_name.setStyleSheet("""
+            QLineEdit {
+                border: 1.5px solid #cbd5e1;
+                border-radius: 8px;
+                padding: 8px 12px;
+                font-size: 13px;
+                background-color: #ffffff;
+                color: #0f172a;
+            }
+            QLineEdit:focus {
+                border-color: #0f766e;
+                background-color: #ffffff;
+            }
+        """)
+        main_layout.addWidget(self.txt_role_name)
+
+        # 2. Status Radios
+        lbl_status = QLabel("STATUS *")
+        lbl_status.setStyleSheet("font-weight: 800; font-size: 11px; color: #475569; letter-spacing: 0.5px;")
+        main_layout.addWidget(lbl_status)
+
+        status_card = QFrame()
+        status_card.setObjectName("statusCard")
+        status_card.setStyleSheet("""
+            #statusCard {
+                background-color: #f8fafc;
+                border: 1.5px solid #e2e8f0;
+                border-radius: 8px;
+            }
+        """)
+        status_layout = QHBoxLayout(status_card)
+        status_layout.setContentsMargins(14, 8, 14, 8)
+        status_layout.setSpacing(28)
+
+        self.radio_enable = QRadioButton("Enable")
+        self.radio_enable.setChecked(True)
+        self.radio_enable.setStyleSheet("""
+            QRadioButton {
+                font-weight: 600;
+                font-size: 13px;
+                color: #0f172a;
+                spacing: 8px;
+            }
+            QRadioButton::indicator {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                border: 1.5px solid #94a3b8;
+                background: #ffffff;
+            }
+            QRadioButton::indicator:checked {
+                background: #0284c7;
+                border-color: #0284c7;
+            }
+        """)
+
+        self.radio_disable = QRadioButton("Disable")
+        self.radio_disable.setStyleSheet("""
+            QRadioButton {
+                font-weight: 600;
+                font-size: 13px;
+                color: #0f172a;
+                spacing: 8px;
+            }
+            QRadioButton::indicator {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                border: 1.5px solid #94a3b8;
+                background: #ffffff;
+            }
+            QRadioButton::indicator:checked {
+                background: #dc2626;
+                border-color: #dc2626;
+            }
+        """)
+
+        self.status_group = QButtonGroup(self)
+        self.status_group.addButton(self.radio_enable)
+        self.status_group.addButton(self.radio_disable)
+
+        status_layout.addWidget(self.radio_enable)
+        status_layout.addWidget(self.radio_disable)
+        status_layout.addStretch()
+        main_layout.addWidget(status_card)
+
+        # 3. Dynamic Permissions Tree Container
+        perms_header_row = QHBoxLayout()
+        lbl_perms = QLabel("PERMISSIONS")
+        lbl_perms.setStyleSheet("font-weight: 800; font-size: 11px; color: #475569; letter-spacing: 0.5px;")
+        perms_header_row.addWidget(lbl_perms)
+        perms_header_row.addStretch()
+
+        btn_expand_all = QPushButton("Expand All")
+        btn_expand_all.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        btn_expand_all.setStyleSheet("background: transparent; border: none; color: #0f766e; font-size: 11px; font-weight: 700;")
+        btn_expand_all.clicked.connect(lambda: self._set_all_expanded(True))
+
+        btn_collapse_all = QPushButton("Collapse All")
+        btn_collapse_all.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        btn_collapse_all.setStyleSheet("background: transparent; border: none; color: #64748b; font-size: 11px; font-weight: 700;")
+        btn_collapse_all.clicked.connect(lambda: self._set_all_expanded(False))
+
+        perms_header_row.addWidget(btn_expand_all)
+        perms_header_row.addWidget(QLabel("<span style='color:#cbd5e1;'>|</span>"))
+        perms_header_row.addWidget(btn_collapse_all)
+        main_layout.addLayout(perms_header_row)
+
+        scroll_frame = QFrame()
+        scroll_frame.setObjectName("permsScrollFrame")
+        scroll_frame.setStyleSheet("""
+            #permsScrollFrame {
+                background-color: #ffffff;
+                border: 1.5px solid #e2e8f0;
+                border-radius: 8px;
+            }
+        """)
+        scroll_layout = QVBoxLayout(scroll_frame)
+        scroll_layout.setContentsMargins(6, 6, 6, 6)
+
+        scroll_area = QScrollArea()
+        scroll_area.setObjectName("permsScrollArea")
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        scroll_area.setStyleSheet("""
+            #permsScrollArea {
+                background: transparent;
+                border: none;
+            }
+            QScrollBar:vertical {
+                border: none;
+                background: #f1f5f9;
+                width: 8px;
+                border-radius: 4px;
+            }
+            QScrollBar::handle:vertical {
+                background: #cbd5e1;
+                min-height: 20px;
+                border-radius: 4px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: #94a3b8;
+            }
+        """)
+
+        container = QWidget()
+        container.setObjectName("permsInnerContainer")
+        container.setStyleSheet("#permsInnerContainer { background: transparent; }")
+        container_layout = QVBoxLayout(container)
+        container_layout.setContentsMargins(4, 4, 4, 4)
+        container_layout.setSpacing(4)
+
+        # Dynamically load modules and permissions from database
+        modules_data = self.db.get_modules_and_permissions()
+        for mod_name, perms in modules_data.items():
+            mod_widget = ModulePermissionWidget(mod_name, perms, parent=container)
+            self.module_widgets.append(mod_widget)
+            container_layout.addWidget(mod_widget)
+
+        container_layout.addStretch()
+        scroll_area.setWidget(container)
+        scroll_layout.addWidget(scroll_area)
+        main_layout.addWidget(scroll_frame, 1)
+
+        # 4. Action Buttons Footer
+        footer = QHBoxLayout()
+        footer.setSpacing(12)
+        footer.addStretch()
+
+        self.btn_cancel = QPushButton("Cancel")
+        self.btn_cancel.setFixedSize(100, 38)
+        self.btn_cancel.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_cancel.setStyleSheet("""
+            QPushButton {
+                background-color: #ffffff;
+                border: 1.5px solid #cbd5e1;
+                border-radius: 6px;
+                color: #334155;
+                font-weight: 700;
+                font-size: 13px;
+            }
+            QPushButton:hover {
+                background-color: #f1f5f9;
+                border-color: #94a3b8;
+            }
+        """)
+        self.btn_cancel.clicked.connect(self.reject)
+        footer.addWidget(self.btn_cancel)
+
+        self.btn_save = QPushButton("Save Role")
+        self.btn_save.setFixedSize(120, 38)
+        self.btn_save.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_save.setStyleSheet("""
+            QPushButton {
+                background-color: #0f766e;
+                border: none;
+                border-radius: 6px;
+                color: #ffffff;
+                font-weight: 800;
+                font-size: 13px;
+            }
+            QPushButton:hover {
+                background-color: #0d9488;
+            }
+        """)
+        self.btn_save.clicked.connect(self._save_role)
+        footer.addWidget(self.btn_save)
+
+        main_layout.addLayout(footer)
+
+    def _set_all_expanded(self, expand: bool):
+        for mod in self.module_widgets:
+            mod.toggle_expand(expand)
+
+    def _populate_data(self):
+        if not self.is_edit:
+            return
+
+        r_name = self.role_data.get("RoleName", "")
+        self.txt_role_name.setText(r_name)
+        is_active = bool(self.role_data.get("IsActive", 1))
+        self.radio_enable.setChecked(is_active)
+        self.radio_disable.setChecked(not is_active)
+
+        is_admin = r_name.lower() == "admin"
+        if is_admin:
+            self.txt_role_name.setEnabled(False)
+            self.radio_disable.setEnabled(False)
+
+        perms_raw = self.role_data.get("Permissions", [])
+        active_perms: Set[str] = set(p.upper() for p in perms_raw)
+
+        for mod in self.module_widgets:
+            mod.set_permissions_state(active_perms, locked_all=is_admin)
+
+    def _save_role(self):
+        role_name = self.txt_role_name.text().strip()
+        if not role_name:
+            QMessageBox.warning(self, "Validation Error", "Role Name is required.")
+            return
+
+        is_active = 1 if self.radio_enable.isChecked() else 0
+
+        # Collect all selected permissions from all module widgets
+        selected_perms: List[str] = []
+        for mod in self.module_widgets:
+            selected_perms.extend(mod.get_selected_permissions())
+
+        try:
+            if self.is_edit:
+                role_id = self.role_data["RoleId"]
+                self.db.update_role(
+                    role_id=role_id,
+                    role_name=role_name,
+                    is_active=is_active,
+                    permissions=selected_perms
+                )
+                QMessageBox.information(self, "Success", f"Role '{role_name}' updated successfully ({len(selected_perms)} permissions).")
+            else:
+                self.db.create_role(
+                    role_name=role_name,
+                    description=f"{role_name} system role",
+                    hierarchy_level=3,
+                    permissions=selected_perms,
+                    is_active=is_active
+                )
+                QMessageBox.information(self, "Success", f"New role '{role_name}' created successfully ({len(selected_perms)} permissions).")
+            self.accept()
+        except Exception as e:
+            QMessageBox.critical(self, "Database Error", f"Failed to save role:\n{e}")
+
+
+# =============================================================================
+# Main Role Management Dialog (Replicates Image 2)
+# =============================================================================
+class RolesPermissionsDialog(QDialog):
+    """
+    Role Management Interface matching reference Image 2:
+    - Top title & subtitle: 'Role Management'
+    - Search bar & 'NEW ROLE' action button
+    - Clean table with fixed column widths: ID (#1), NAME, STATUS (● ENABLE / ● DISABLE pill), ACTIONS (✏️, 🗑️)
+    - Tab navigation for Roles Management & Users Directory
+    """
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Role Management - OSM Scanner Studio")
+        self.setMinimumSize(960, 620)
+        self.db = get_db_connection()
+        self.all_roles: List[Dict[str, Any]] = []
+
+        self._setup_ui()
+        self._load_roles()
+
+    def _setup_ui(self):
+        main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(20, 20, 20, 20)
+        main_layout.setSpacing(14)
+
+        tabs = QTabWidget()
+        tabs.setStyleSheet("""
+            QTabWidget::pane {
+                border: 1px solid #e2e8f0;
+                background: #ffffff;
+                border-radius: 8px;
+            }
+            QTabBar::tab {
+                background: #f1f5f9;
+                color: #475569;
+                font-weight: 700;
+                font-size: 13px;
+                padding: 10px 20px;
+                border-top-left-radius: 8px;
+                border-top-right-radius: 8px;
+                margin-right: 4px;
+            }
+            QTabBar::tab:selected {
+                background: #0284c7;
+                color: #ffffff;
+            }
+        """)
+
+        # -------------------------------------------------------------
+        # Tab 1: Role Management (Replicates Image 2)
+        # -------------------------------------------------------------
+        tab_roles = QWidget()
+        r_layout = QVBoxLayout(tab_roles)
+        r_layout.setContentsMargins(16, 16, 16, 16)
+        r_layout.setSpacing(14)
+
+        # Header Row
+        header_row = QHBoxLayout()
+        header_row.setSpacing(12)
+
+        # Title & Subtitle
+        title_box = QVBoxLayout()
+        title_box.setSpacing(2)
+        lbl_title = QLabel("Role Management")
+        lbl_title.setStyleSheet("font-size: 22px; font-weight: 800; color: #0f172a;")
+        lbl_sub = QLabel("Manage system roles and permissions")
+        lbl_sub.setStyleSheet("font-size: 13px; color: #64748b;")
+        title_box.addWidget(lbl_title)
+        title_box.addWidget(lbl_sub)
+        header_row.addLayout(title_box)
+
+        header_row.addStretch()
+
+        # Search Bar
+        self.txt_search_roles = QLineEdit()
+        self.txt_search_roles.setPlaceholderText("🔍 Search roles...")
+        self.txt_search_roles.setFixedWidth(240)
+        self.txt_search_roles.setFixedHeight(38)
+        self.txt_search_roles.setStyleSheet("""
+            QLineEdit {
+                border: 1.5px solid #e2e8f0;
+                border-radius: 8px;
+                padding: 6px 12px;
+                font-size: 13px;
+                background-color: #f8fafc;
+                color: #0f172a;
+            }
+            QLineEdit:focus {
+                border-color: #0f766e;
+                background-color: #ffffff;
+            }
+        """)
+        self.txt_search_roles.textChanged.connect(self._filter_roles)
+        header_row.addWidget(self.txt_search_roles)
+
+        # NEW ROLE Button
+        self.btn_new_role = QPushButton("NEW ROLE")
+        self.btn_new_role.setFixedHeight(38)
+        self.btn_new_role.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_new_role.setStyleSheet("""
+            QPushButton {
+                background-color: #0f766e;
+                color: #ffffff;
+                font-weight: 800;
+                font-size: 12px;
+                padding: 8px 18px;
+                border: none;
+                border-radius: 8px;
+                letter-spacing: 0.5px;
+            }
+            QPushButton:hover {
+                background-color: #0d9488;
+            }
+        """)
+        self.btn_new_role.clicked.connect(self._open_new_role_modal)
+        header_row.addWidget(self.btn_new_role)
+
+        r_layout.addLayout(header_row)
+
+        # Roles Table (Image 2) with fixed column widths for Status and Actions
+        self.table_roles = QTableWidget()
+        self.table_roles.setColumnCount(4)
+        self.table_roles.setHorizontalHeaderLabels(["ID", "NAME", "STATUS", "ACTIONS"])
+        self.table_roles.verticalHeader().setVisible(False)
+        
+        self.table_roles.setColumnWidth(0, 80)
+        self.table_roles.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self.table_roles.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table_roles.setColumnWidth(2, 140)
+        self.table_roles.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        self.table_roles.setColumnWidth(3, 120)
+        self.table_roles.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        
+        self.table_roles.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table_roles.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table_roles.verticalHeader().setDefaultSectionSize(52)
+        self.table_roles.setShowGrid(False)
+        self.table_roles.setStyleSheet("""
+            QTableWidget {
+                background-color: #ffffff;
+                border: 1px solid #e2e8f0;
+                border-radius: 8px;
+            }
+            QHeaderView::section {
+                background-color: #f8fafc;
+                color: #475569;
+                font-weight: 800;
+                font-size: 11px;
+                letter-spacing: 0.5px;
+                padding: 10px 14px;
+                border: none;
+                border-bottom: 1.5px solid #e2e8f0;
+            }
+            QTableWidget::item {
+                padding: 0px 12px;
+                color: #0f172a;
+                font-size: 13px;
+                border-bottom: 1px solid #f1f5f9;
+            }
+            QTableWidget::item:selected {
+                background-color: #f0fdf4;
+                color: #0f172a;
+            }
+        """)
+        r_layout.addWidget(self.table_roles)
+
+        # Footer Pagination Row
+        footer_row = QHBoxLayout()
+        self.lbl_showing = QLabel("SHOWING 1-6 OF 6")
+        self.lbl_showing.setStyleSheet("font-size: 11px; font-weight: 700; color: #64748b; letter-spacing: 0.5px;")
+        footer_row.addWidget(self.lbl_showing)
+        footer_row.addStretch()
+
+        combo_pages = QComboBox()
+        combo_pages.addItems(["10 PER PAGE", "25 PER PAGE", "50 PER PAGE"])
+        combo_pages.setFixedHeight(28)
+        combo_pages.setStyleSheet("font-size: 11px; font-weight: 600; padding: 2px 8px; border: 1px solid #cbd5e1; border-radius: 4px; background: #ffffff;")
+        footer_row.addWidget(combo_pages)
+        r_layout.addLayout(footer_row)
+
+        tabs.addTab(tab_roles, "🛡️ Role Management")
+
+        # -------------------------------------------------------------
+        # Tab 2: User Accounts Directory
+        # -------------------------------------------------------------
+        tab_users = QWidget()
+        u_layout = QVBoxLayout(tab_users)
+        u_layout.setContentsMargins(16, 16, 16, 16)
+        u_layout.setSpacing(12)
+
+        u_bar = QHBoxLayout()
+        btn_add_u = QPushButton("➕ Add User")
+        btn_add_u.setFixedHeight(36)
+        btn_add_u.setStyleSheet("""
+            QPushButton {
+                background-color: #0f766e;
+                color: #ffffff;
+                font-weight: 700;
+                padding: 6px 16px;
+                border-radius: 6px;
+            }
+            QPushButton:hover {
+                background-color: #0d9488;
+            }
+        """)
+        btn_add_u.clicked.connect(self._open_new_user_dialog)
+        u_bar.addWidget(btn_add_u)
+        u_bar.addStretch()
+
+        btn_ref_u = QPushButton("🔄 Refresh")
+        btn_ref_u.setFixedHeight(36)
+        btn_ref_u.setStyleSheet("padding: 6px 14px; font-weight: 600; border: 1px solid #cbd5e1; border-radius: 6px; background: #ffffff;")
+        btn_ref_u.clicked.connect(self._load_users)
+        u_bar.addWidget(btn_ref_u)
+        u_layout.addLayout(u_bar)
+
+        self.table_users = QTableWidget()
+        self.table_users.setColumnCount(5)
+        self.table_users.setHorizontalHeaderLabels(["ID", "Name", "Email", "Assigned Role", "Status"])
+        self.table_users.verticalHeader().setVisible(False)
+        self.table_users.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table_users.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table_users.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table_users.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table_users.verticalHeader().setDefaultSectionSize(52)
+        self.table_users.setShowGrid(False)
+        self.table_users.setStyleSheet("""
+            QTableWidget {
+                background-color: #ffffff;
+                border: 1px solid #e2e8f0;
+                border-radius: 8px;
+            }
+            QHeaderView::section {
+                background-color: #f8fafc;
+                color: #475569;
+                font-weight: 800;
+                font-size: 11px;
+                padding: 10px 14px;
+                border: none;
+                border-bottom: 1.5px solid #e2e8f0;
+            }
+            QTableWidget::item {
+                padding: 0px 12px;
+                color: #0f172a;
+                font-size: 13px;
+                border-bottom: 1px solid #f1f5f9;
+            }
+        """)
+        u_layout.addWidget(self.table_users)
+
+        tabs.addTab(tab_users, "👥 Users Directory")
+
+        main_layout.addWidget(tabs)
+
+        # Close Button
+        btn_close_box = QHBoxLayout()
+        btn_close_box.addStretch()
+        btn_close = QPushButton("Close")
+        btn_close.setFixedSize(90, 36)
+        btn_close.setStyleSheet("""
+            QPushButton {
+                background: #ffffff;
+                border: 1.5px solid #cbd5e1;
+                border-radius: 6px;
+                font-weight: 700;
+                color: #334155;
+            }
+            QPushButton:hover {
+                background: #f1f5f9;
+            }
+        """)
+        btn_close.clicked.connect(self.accept)
+        btn_close_box.addWidget(btn_close)
+        main_layout.addLayout(btn_close_box)
+
+    # -------------------------------------------------------------
+    # Role Management Logic
+    # -------------------------------------------------------------
+    def _load_roles(self):
+        self.all_roles = self.db.get_roles()
+        self._render_roles_table(self.all_roles)
+        self._load_users()
+
+    def _render_roles_table(self, roles: List[Dict[str, Any]]):
+        self.table_roles.setRowCount(0)
+        self.lbl_showing.setText(f"SHOWING 1-{len(roles)} OF {len(roles)}")
+
+        for r in roles:
+            row = self.table_roles.rowCount()
+            self.table_roles.insertRow(row)
+
+            # 1. ID Column (#1)
+            r_id = r.get("RoleId")
+            id_item = QTableWidgetItem(f"#{r_id}")
+            id_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            id_item.setForeground(QColor("#64748b"))
+            self.table_roles.setItem(row, 0, id_item)
+
+            # 2. NAME Column
+            r_name = r.get("RoleName", "Role")
+            name_item = QTableWidgetItem(r_name)
+            name_font = QFont()
+            name_font.setBold(True)
+            name_item.setFont(name_font)
+            self.table_roles.setItem(row, 1, name_item)
+
+            # 3. STATUS Column (● ENABLE / ● DISABLE Pill)
+            is_active = bool(r.get("IsActive", 1))
+            status_container = QWidget()
+            status_container.setStyleSheet("background: transparent;")
+            s_layout = QHBoxLayout(status_container)
+            s_layout.setContentsMargins(4, 4, 4, 4)
+            s_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+            pill = QLabel("● ENABLE" if is_active else "● DISABLE")
+            if is_active:
+                pill.setStyleSheet("""
+                    background-color: #dcfce7;
+                    color: #15803d;
+                    font-weight: 800;
+                    font-size: 11px;
+                    padding: 4px 12px;
+                    border-radius: 12px;
+                """)
+            else:
+                pill.setStyleSheet("""
+                    background-color: #fee2e2;
+                    color: #dc2626;
+                    font-weight: 800;
+                    font-size: 11px;
+                    padding: 4px 12px;
+                    border-radius: 12px;
+                """)
+            s_layout.addWidget(pill)
+            self.table_roles.setCellWidget(row, 2, status_container)
+
+            # 4. ACTIONS Column (✏️ Edit, 🗑️ Delete)
+            actions_container = QWidget()
+            actions_container.setStyleSheet("background: transparent; border: none;")
+            a_layout = QHBoxLayout(actions_container)
+            a_layout.setContentsMargins(0, 0, 0, 0)
+            a_layout.setSpacing(6)
+            a_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+            # Edit Button (Green outline + Vector Icon)
+            btn_edit = QPushButton()
+            btn_edit.setIcon(get_svg_icon(SVG_EDIT_ICON, 14))
+            btn_edit.setIconSize(QSize(14, 14))
+            btn_edit.setFixedSize(28, 28)
+            btn_edit.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            btn_edit.setToolTip(f"Edit Role: {r_name}")
+            btn_edit.setStyleSheet("""
+                QPushButton {
+                    border: 1px solid #bbf7d0;
+                    background-color: #f0fdf4;
+                    border-radius: 6px;
+                    margin: 0px;
+                    padding: 0px;
+                }
+                QPushButton:hover {
+                    background-color: #dcfce7;
+                    border-color: #22c55e;
+                }
+            """)
+            r_copy = dict(r)
+            btn_edit.clicked.connect(lambda _, role=r_copy: self._open_edit_role_modal(role))
+            a_layout.addWidget(btn_edit)
+
+            # Delete Button (Red outline + Vector Icon)
+            btn_del = QPushButton()
+            btn_del.setFixedSize(28, 28)
+            btn_del.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            btn_del.setToolTip(f"Delete Role: {r_name}")
+            if r_id == 1:
+                btn_del.setIcon(get_svg_icon(SVG_DELETE_DISABLED_ICON, 14))
+                btn_del.setIconSize(QSize(14, 14))
+                btn_del.setEnabled(False)
+                btn_del.setStyleSheet("""
+                    QPushButton {
+                        border: 1px solid #e2e8f0;
+                        background-color: #f8fafc;
+                        border-radius: 6px;
+                        margin: 0px;
+                        padding: 0px;
+                    }
+                """)
+            else:
+                btn_del.setIcon(get_svg_icon(SVG_DELETE_ICON, 14))
+                btn_del.setIconSize(QSize(14, 14))
+                btn_del.setStyleSheet("""
+                    QPushButton {
+                        border: 1px solid #fecdd3;
+                        background-color: #fff1f2;
+                        border-radius: 6px;
+                        margin: 0px;
+                        padding: 0px;
+                    }
+                    QPushButton:hover {
+                        background-color: #fee2e2;
+                        border-color: #ef4444;
+                    }
+                """)
+                btn_del.clicked.connect(lambda _, rid=r_id, rname=r_name: self._confirm_delete_role(rid, rname))
+            a_layout.addWidget(btn_del)
+
+            self.table_roles.setCellWidget(row, 3, actions_container)
+
+    def _filter_roles(self, query: str):
+        query = query.strip().lower()
+        if not query:
+            self._render_roles_table(self.all_roles)
+            return
+        filtered = [r for r in self.all_roles if query in r.get("RoleName", "").lower() or query in str(r.get("RoleId", ""))]
+        self._render_roles_table(filtered)
+
+    def _open_new_role_modal(self):
+        dlg = RoleEditDialog(parent=self)
+        if dlg.exec():
+            self._load_roles()
+
+    def _open_edit_role_modal(self, role: Dict[str, Any]):
+        dlg = RoleEditDialog(role_data=role, parent=self)
+        if dlg.exec():
+            self._load_roles()
+
+    def _confirm_delete_role(self, role_id: int, role_name: str):
+        confirm = QMessageBox.question(
+            self,
+            "Confirm Delete Role",
+            f"Are you sure you want to delete role '{role_name}' (#{role_id})?\nUsers with this role will revert to default permissions.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        if confirm == QMessageBox.StandardButton.Yes:
+            self.db.delete_role(role_id)
+            self._load_roles()
+            QMessageBox.information(self, "Deleted", f"Role '{role_name}' has been deleted.")
+
+    # -------------------------------------------------------------
+    # User Directory Logic
+    # -------------------------------------------------------------
+    def _load_users(self):
+        self.table_users.setRowCount(0)
+        users = self.db.get_users()
+        for u in users:
+            row = self.table_users.rowCount()
+            self.table_users.insertRow(row)
+
+            self.table_users.setItem(row, 0, QTableWidgetItem(str(u.get("Id", ""))))
+            self.table_users.setItem(row, 1, QTableWidgetItem(str(u.get("Name", ""))))
+            self.table_users.setItem(row, 2, QTableWidgetItem(str(u.get("Email", ""))))
+            self.table_users.setItem(row, 3, QTableWidgetItem(str(u.get("RoleName", u.get("UserType", "Operator")))))
+
+            is_active = bool(u.get("IsActive", 1))
+            st_item = QTableWidgetItem("● Active" if is_active else "● Inactive")
+            st_item.setForeground(QColor("#15803d") if is_active else QColor("#dc2626"))
+            self.table_users.setItem(row, 4, st_item)
+
+    def _open_new_user_dialog(self):
+        dlg = UserEditDialog(parent=self)
+        if dlg.exec():
+            self._load_users()
+
+
+class UserEditDialog(QDialog):
+    """Sub-modal for creating or updating user credentials & roles."""
+    def __init__(self, user_data: Optional[Dict[str, Any]] = None, parent=None):
+        super().__init__(parent)
+        self.user_data = user_data or {}
+        self.is_edit = bool(user_data and user_data.get("Id"))
+        self.setWindowTitle("Edit User Account" if self.is_edit else "Create New User")
+        self.setFixedSize(440, 480)
+        self.db = get_db_connection()
+        self._setup_ui()
+
+    def _setup_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(14)
+
+        card = QGroupBox("User Profile & Security Tier")
+        form = QFormLayout(card)
+        form.setSpacing(10)
+
+        self.txt_name = QLineEdit(self.user_data.get("Name", ""))
+        self.txt_name.setPlaceholderText("Full Name")
+        form.addRow("Full Name:*", self.txt_name)
+
+        self.txt_email = QLineEdit(self.user_data.get("Email", ""))
+        self.txt_email.setPlaceholderText("user@osm.com")
+        form.addRow("Email Address:*", self.txt_email)
+
+        self.txt_password = QLineEdit()
+        self.txt_password.setPlaceholderText("Leave blank to keep current" if self.is_edit else "Enter temporary password")
+        self.txt_password.setEchoMode(QLineEdit.EchoMode.Password)
+        form.addRow("Password:" if self.is_edit else "Password:*", self.txt_password)
+
+        self.combo_role = QComboBox()
+        roles = self.db.get_roles()
+        for r in roles:
+            self.combo_role.addItem(f"{r['RoleName']}", r["RoleName"])
+        
+        # Set current role
+        current_ut = str(self.user_data.get("UserType", "Operator")).lower()
+        for idx in range(self.combo_role.count()):
+            if self.combo_role.itemData(idx).lower() == current_ut:
+                self.combo_role.setCurrentIndex(idx)
+                break
+        form.addRow("Assigned Role:*", self.combo_role)
+
+        self.txt_phone = QLineEdit(self.user_data.get("Phone", ""))
+        self.txt_phone.setPlaceholderText("+91-9876543210")
+        form.addRow("Phone:", self.txt_phone)
+
+        self.chk_active = QCheckBox("Account Active & Enabled")
+        self.chk_active.setChecked(bool(self.user_data.get("IsActive", 1)))
+        form.addRow("", self.chk_active)
+
+        layout.addWidget(card)
+
+        # Buttons
+        btn_bar = QHBoxLayout()
+        btn_bar.addStretch()
+        btn_cancel = QPushButton("Cancel")
+        btn_cancel.clicked.connect(self.reject)
+        btn_bar.addWidget(btn_cancel)
+
+        btn_save = QPushButton("💾 Save User" if self.is_edit else "➕ Create User")
+        btn_save.setObjectName("primaryButton")
+        btn_save.clicked.connect(self._save_user)
+        btn_bar.addWidget(btn_save)
+
+        layout.addLayout(btn_bar)
+
+    def _save_user(self):
+        name = self.txt_name.text().strip()
+        email = self.txt_email.text().strip()
+        password = self.txt_password.text()
+        role = self.combo_role.currentData()
+        phone = self.txt_phone.text().strip()
+        is_active = 1 if self.chk_active.isChecked() else 0
+
+        if not name or not email:
+            QMessageBox.warning(self, "Missing Fields", "Please enter both Full Name and Email Address.")
+            return
+
+        if not self.is_edit and not password:
+            QMessageBox.warning(self, "Password Required", "Please enter a password for the new user account.")
+            return
+
+        try:
+            if self.is_edit:
+                update_data = {
+                    "Name": name,
+                    "Email": email,
+                    "UserType": role,
+                    "Phone": phone,
+                    "IsActive": is_active
+                }
+                if password:
+                    update_data["Password"] = password
+                self.db.update_user(self.user_data["Id"], update_data)
+                QMessageBox.information(self, "Saved", f"User '{name}' updated successfully.")
+            else:
+                self.db.create_user(
+                    name=name,
+                    email=email,
+                    password=password,
+                    user_type=role,
+                    phone=phone,
+                    is_active=is_active
+                )
+                QMessageBox.information(self, "Created", f"User '{name}' created successfully.")
+            self.accept()
+        except Exception as e:
+            QMessageBox.critical(self, "Database Error", f"Failed to save user:\n{e}")

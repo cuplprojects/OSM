@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (
     QFileDialog, QMessageBox, QTabWidget, QWidget
 )
 
+from ..theme import theme_manager
 from ..czur_sdk_client import CZURSDKClient
 from ..document_manager import DocumentManager
 
@@ -23,7 +24,7 @@ class SettingsDialog(QDialog):
         self.sdk_client = sdk_client
         self.doc_manager = doc_manager
         self.setWindowTitle("CZUR Scanner & Storage Settings")
-        self.setMinimumSize(560, 520)
+        self.setMinimumSize(580, 540)
 
         self._setup_ui()
 
@@ -44,7 +45,7 @@ class SettingsDialog(QDialog):
         save_layout.setSpacing(10)
 
         save_hint = QLabel("Select the folder on your computer where raw scans, enhanced images, and thumbnails are automatically saved:")
-        save_hint.setStyleSheet("color: #94a3b8; font-size: 12px;")
+        save_hint.setObjectName("subtleLabel")
         save_hint.setWordWrap(True)
         save_layout.addWidget(save_hint)
 
@@ -53,7 +54,7 @@ class SettingsDialog(QDialog):
         self.txt_storage_path = QLineEdit(current_dir)
         self.txt_storage_path.setMinimumHeight(32)
         btn_browse_storage = QPushButton("📁 Browse...")
-        btn_browse_storage.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 6px 14px;")
+        btn_browse_storage.setObjectName("infoButton")
         btn_browse_storage.clicked.connect(self._browse_storage_folder)
 
         h_dir.addWidget(self.txt_storage_path, 1)
@@ -61,12 +62,47 @@ class SettingsDialog(QDialog):
         save_layout.addLayout(h_dir)
 
         structure_info = QLabel("Subfolders automatically created:\n • /raw - Original uncompressed camera frames\n • /processed - Enhanced, cropped, and color-filtered pages\n • /thumbnails - Gallery preview thumbnails")
-        structure_info.setStyleSheet("background-color: #0f172a; color: #38bdf8; padding: 10px; border-radius: 6px; font-family: monospace; font-size: 11px;")
+        structure_info.setObjectName("infoBanner")
         save_layout.addWidget(structure_info)
 
         storage_layout.addWidget(grp_save)
         storage_layout.addStretch()
         tabs.addTab(tab_storage, "📁 Storage & Paths")
+
+        # Tab: Appearance & Theme
+        tab_appearance = QWidget()
+        app_layout = QVBoxLayout(tab_appearance)
+        app_layout.setSpacing(14)
+
+        grp_theme = QGroupBox("🎨 Visual Theme & Appearance")
+        theme_box_layout = QVBoxLayout(grp_theme)
+        theme_box_layout.setSpacing(10)
+
+        theme_hint = QLabel("Select your preferred interface look and feel:")
+        theme_hint.setObjectName("subtleLabel")
+        theme_box_layout.addWidget(theme_hint)
+
+        h_theme = QHBoxLayout()
+        h_theme.addWidget(QLabel("Application Theme:"))
+        self.combo_theme = QComboBox()
+        self.combo_theme.addItem("🌙 Slate Dark Mode (High-Contrast Sapphire)", theme_manager.THEME_DARK)
+        self.combo_theme.addItem("☀️ Crisp Light Mode (Modern Clean Slate)", theme_manager.THEME_LIGHT)
+        
+        # Set active index
+        curr_idx = 0 if theme_manager.is_dark else 1
+        self.combo_theme.setCurrentIndex(curr_idx)
+        self.combo_theme.currentIndexChanged.connect(self._on_theme_selection_changed)
+
+        h_theme.addWidget(self.combo_theme, 1)
+        theme_box_layout.addLayout(h_theme)
+
+        theme_note = QLabel("ℹ Theme changes apply instantly and will be remembered across sessions.")
+        theme_note.setObjectName("infoBanner")
+        theme_box_layout.addWidget(theme_note)
+
+        app_layout.addWidget(grp_theme)
+        app_layout.addStretch()
+        tabs.addTab(tab_appearance, "🎨 Appearance")
 
         # Tab 2: SDK Daemon & Connection
         tab_sdk = QWidget()
@@ -184,11 +220,21 @@ class SettingsDialog(QDialog):
 
         self.sdk_client.authenticate(token, _on_auth)
 
+    def _on_theme_selection_changed(self, index: int):
+        theme_val = self.combo_theme.itemData(index)
+        if theme_val:
+            theme_manager.apply_theme(theme_val)
+
     def _save_settings(self):
         self.sdk_client.host = self.host_input.text().strip()
         self.sdk_client.cmd_port = self.cmd_port_input.value()
         self.sdk_client.video_port = self.video_port_input.value()
         self.sdk_client.api_token = self.token_input.text().strip()
+
+        # Update theme setting
+        theme_val = self.combo_theme.currentData()
+        if theme_val:
+            theme_manager.apply_theme(theme_val)
 
         # Update storage directory if changed
         if self.doc_manager:

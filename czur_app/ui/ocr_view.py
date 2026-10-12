@@ -52,7 +52,7 @@ class OCRInspectorWidget(QWidget):
         # Top Bar
         top_bar = QHBoxLayout()
         self.lbl_title = QLabel("<b>OCR Text Recognition & Extraction</b>")
-        self.lbl_title.setStyleSheet("font-size: 14px; color: #38bdf8;")
+        self.lbl_title.setObjectName("brandTitle")
         top_bar.addWidget(self.lbl_title)
 
         top_bar.addSpacing(20)
@@ -101,7 +101,7 @@ class OCRInspectorWidget(QWidget):
         # Left: Image Viewer
         self.image_lbl = QLabel()
         self.image_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.image_lbl.setStyleSheet("background-color: #090d16; border-radius: 8px;")
+        self.image_lbl.setObjectName("cardFrame")
         splitter.addWidget(self.image_lbl)
 
         # Right: Text Editor
