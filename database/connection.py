@@ -844,13 +844,16 @@ class DatabaseManager:
             return self._fetch_all("SELECT * FROM projects WHERE Status = 1 ORDER BY ProjectId ASC")
 
     def get_all_projects_with_details(self) -> List[Dict[str, Any]]:
-        query = """
+        paper_tbl = "papers" if self.is_mysql else "paper_codes"
+        bc_join = "LEFT JOIN barcode_configuration bc ON pc.BarcodeId = bc.BarcodeId" if self.is_mysql else ""
+        bc_col = "COALESCE(b.BarcodeText, bc.Barcode, '')" if self.is_mysql else "COALESCE(b.BarcodeText, '')"
+        query = f"""
         SELECT p.ProjectId, p.ProjectName,
                pc.ProjectConfigId, pc.input_folder, pc.output_folder,
                s.SubName, s.SubCode,
-               COALESCE(pap.PaperCode, pc.PaperCode, '') AS PaperCode,
+               COALESCE(pap.PaperCode, '') AS PaperCode,
                t.template_name, t.total_pages,
-               COALESCE(b.BarcodeText, bc.Barcode, '') AS BarcodeText
+               {bc_col} AS BarcodeText
         FROM projects p
         LEFT JOIN (
             SELECT pc1.*
@@ -862,10 +865,10 @@ class DatabaseManager:
             ) pc2 ON pc1.ProjectId = pc2.ProjectId AND pc1.ProjectConfigId = pc2.max_id
         ) pc ON p.ProjectId = pc.ProjectId
         LEFT JOIN subjects s ON pc.SubjectId = s.SubjectId
-        LEFT JOIN papers pap ON pc.PaperId = pap.PaperId
+        LEFT JOIN {paper_tbl} pap ON pc.PaperId = pap.PaperId
         LEFT JOIN template_configuration t ON pc.TemplateId = t.template_id
         LEFT JOIN barcode_configurations b ON pc.BarcodeId = b.BarcodeId
-        LEFT JOIN barcode_configuration bc ON pc.BarcodeId = bc.BarcodeId
+        {bc_join}
         ORDER BY p.ProjectId ASC
         """
         try:
@@ -877,7 +880,6 @@ class DatabaseManager:
                 SELECT p.ProjectId, p.ProjectName,
                        pc.ProjectConfigId, pc.input_folder, pc.output_folder,
                        s.SubName, s.SubCode,
-                       COALESCE(pc.PaperCode, '') AS PaperCode,
                        t.template_name, t.total_pages
                 FROM projects p
                 LEFT JOIN project_configuration pc ON p.ProjectId = pc.ProjectId

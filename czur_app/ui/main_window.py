@@ -224,6 +224,7 @@ class MainWindow(QMainWindow):
         self.device_combo.setMinimumWidth(200)
         self.device_combo.setMaximumWidth(280)
         self.device_combo.addItem("Scanning for CZUR devices...", None)
+        self.device_combo.currentIndexChanged.connect(self._on_device_selection_changed)
         header_bar.addWidget(self.device_combo)
 
         self.btn_refresh_dev = QPushButton()
@@ -508,26 +509,44 @@ class MainWindow(QMainWindow):
     def _on_sdk_connected(self, connected: bool, message: str):
         if connected:
             self.status_dot.setStyleSheet("color: #22c55e; font-size: 14px;")  # Green
-            self.conn_label.setText("Online")
+            self.conn_label.setText("Online (SDK)")
             self.status_bar.showMessage("Connected to CZUR SDK Daemon. Hardware button ready.")
             self._probe_devices()
         else:
-            self.status_dot.setStyleSheet("color: #ef4444; font-size: 14px;")  # Red
-            self.conn_label.setText("Offline")
-            self.status_bar.showMessage(f"Connection notice: {message}")
+            # Resilient check: Do not mark Offline if USB camera is streaming or ready
+            if self.sdk_client._cv_running or self.sdk_client.is_video_running:
+                self.status_dot.setStyleSheet("color: #22c55e; font-size: 14px;")
+                self.conn_label.setText("Online")
+            elif hasattr(self, "device_combo") and self.device_combo.count() > 0 and self.device_combo.currentData() is not None:
+                self.status_dot.setStyleSheet("color: #22c55e; font-size: 14px;")
+                self.conn_label.setText("Ready (USB)")
+            else:
+                self.status_dot.setStyleSheet("color: #ef4444; font-size: 14px;")  # Red
+                self.conn_label.setText("Offline")
+                self.status_bar.showMessage(f"Device status: {message}")
 
     def _on_ping_updated(self, latency_ms: float):
         self.camera_view.set_latency(latency_ms)
+
+    def _on_device_selection_changed(self, index: int):
+        if index < 0:
+            return
+        # If camera is currently streaming, cleanly switch to the new device
+        if self.sdk_client._cv_running or self.sdk_client.is_video_running:
+            self.sdk_client.stop_cv_camera()
+            self.sdk_client.stop_video_stream()
+            QTimer.singleShot(250, self._auto_start_stream)
 
     def _probe_devices(self):
         # Prevent wiping combo box if camera is actively streaming
         if self.sdk_client._cv_running or self.sdk_client.is_video_running:
             return
 
+        self.device_combo.blockSignals(True)
         self.device_combo.clear()
         
-        # 1. Inspect Native CZUR DLL devices to dynamically determine scanner camera index
-        czur_cam_idx = 2  # Default index for external USB DirectShow CZUR scanners
+        # 1. Inspect Native CZUR DLL devices if loaded
+        czur_cam_idx = None
         czur_dev_info = None
         other_devices = []
         
@@ -536,34 +555,80 @@ class MainWindow(QMainWindow):
             for i, dev in enumerate(dll_devices):
                 dev_id = dev.get("device_id", "")
                 name = dev.get("display_name") or dev.get("model") or "CZUR Device"
-                status = dev.get("status", "online")
                 vid = dev.get("vid", 0)
                 
                 is_czur = ("ET" in name or "CZUR" in name or "Aura" in name or "Shine" in name or vid == 1276)
                 if is_czur:
-                    czur_cam_idx = i  # Map DirectShow index from DLL enumeration
+                    czur_cam_idx = i
                     czur_dev_info = (f"⭐ CZUR {name} (Native SDK & Camera {i})", {"type": "czur_dll", "id": dev_id, "cam_idx": i, "width": 1920, "height": 1080})
                 else:
                     other_devices.append((f"{name} (Camera {i})", {"type": "direct_cv", "index": i, "width": 1280, "height": 720}))
 
-        # Prioritize CZUR Scanner as the top items
+        # 2. Probe DirectShow / OpenCV cameras dynamically
+        detected_cams = []
+        if cv2 is not None:
+            for idx in range(4):
+                try:
+                    cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+                    if cap.isOpened():
+                        # Test maximum supported resolution
+                        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 4000)
+                        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 3000)
+                        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                        detected_cams.append((idx, w, h))
+                        cap.release()
+                except Exception:
+                    pass
+
+        # Identify CZUR scanner camera index:
+        # CZUR overhead scanners have 16MP / ultra high resolution sensors (>= 3000x2000)
+        if czur_cam_idx is None:
+            for idx, w, h in detected_cams:
+                if w >= 3000 or h >= 2000:
+                    czur_cam_idx = idx
+                    break
+            if czur_cam_idx is None and detected_cams:
+                # If multiple cameras and none exceeded 3000, secondary camera (index 1) is typically the external USB scanner
+                czur_cam_idx = detected_cams[1][0] if len(detected_cams) > 1 else detected_cams[0][0]
+
+        # Prioritize CZUR Scanner as top item
         if czur_dev_info:
             self.device_combo.addItem(czur_dev_info[0], czur_dev_info[1])
         
-        self.device_combo.addItem(f"⭐ CZUR Scanner - Camera {czur_cam_idx} (HD 1080p)", {"type": "direct_cv", "index": czur_cam_idx, "width": 1920, "height": 1080})
+        if czur_cam_idx is not None:
+            res_str = "1080p Full HD"
+            for idx, w, h in detected_cams:
+                if idx == czur_cam_idx:
+                    res_str = f"1080p HD ({w}x{h} max)"
+                    break
+            self.device_combo.addItem(
+                f"⭐ CZUR Scanner - Camera {czur_cam_idx} ({res_str})", 
+                {"type": "direct_cv", "index": czur_cam_idx, "width": 1920, "height": 1080}
+            )
         
-        # Add other potential devices
         for text, data in other_devices:
             self.device_combo.addItem(text, data)
             
-        for idx in [0, 1, 2]:
+        for idx, w, h in detected_cams:
             if idx != czur_cam_idx:
-                label = f"Webcam / Device (Camera {idx})"
+                label = f"Webcam / Auxiliary Camera (Index {idx} - {w}x{h})"
                 self.device_combo.addItem(label, {"type": "direct_cv", "index": idx, "width": 1280, "height": 720})
+
+        self.device_combo.blockSignals(False)
+
+        if self.device_combo.count() == 0:
+            self.device_combo.addItem("No Camera Detected", None)
+            self.status_dot.setStyleSheet("color: #ef4444; font-size: 14px;")
+            self.conn_label.setText("Offline")
+            self.status_bar.showMessage("No scanner or camera detected. Check USB connection.")
+            return
 
         # Auto-select CZUR device (first item)
         self.device_combo.setCurrentIndex(0)
-        self.status_bar.showMessage(f"CZUR ET18 Pro Scanner detected on Camera {czur_cam_idx}!")
+        self.status_dot.setStyleSheet("color: #22c55e; font-size: 14px;")
+        self.conn_label.setText("Ready (USB)")
+        self.status_bar.showMessage(f"CZUR Scanner detected on Camera {czur_cam_idx} (Ready)!")
         
         # Auto-start preview stream for instant readiness
         QTimer.singleShot(200, self._auto_start_stream)
@@ -582,31 +647,42 @@ class MainWindow(QMainWindow):
             self.sdk_client.stop_cv_camera()
             if self.sdk_client.opened_device_id:
                 self.sdk_client.close_device()
-            self.btn_toggle_device.setText("Open Device")
+            self.btn_toggle_device.setText("Open Camera")
+            self.conn_label.setText("Ready (USB)")
+            self.status_dot.setStyleSheet("color: #22c55e; font-size: 14px;")
             self.status_bar.showMessage("Camera stream stopped.")
             return
 
         dev_type = data.get("type")
         if dev_type == "direct_cv":
-            cam_idx = data.get("index", 2)
+            cam_idx = data.get("index", 1)
             w = data.get("width", 1920)
             h = data.get("height", 1080)
             self.sdk_client.start_cv_camera(cam_idx, width=w, height=h)
             self.btn_toggle_device.setText("Close Camera")
-            self.status_bar.showMessage(f"Streaming from CZUR Camera (Index {cam_idx} @ {w}x{h})...")
+            self.conn_label.setText("Online")
+            self.status_dot.setStyleSheet("color: #22c55e; font-size: 14px;")
+            self.status_bar.showMessage(f"Streaming from CZUR Scanner (Camera {cam_idx} @ {w}x{h})...")
 
         elif dev_type == "czur_dll":
             dev_id = data.get("id")
-            cam_idx = data.get("cam_idx", 2)
+            cam_idx = data.get("cam_idx", 1)
             # Start stream on CZUR hardware camera
             self.sdk_client.start_cv_camera(cam_idx, width=1920, height=1080)
             self.sdk_client.opened_device_id = dev_id
-            self.btn_toggle_device.setText("Close Device")
+            self.btn_toggle_device.setText("Close Camera")
+            self.conn_label.setText("Online")
+            self.status_dot.setStyleSheet("color: #22c55e; font-size: 14px;")
             self.status_bar.showMessage(f"Connected to CZUR Scanner: {self.device_combo.currentText()}")
 
     def _on_frame_received(self, frame_bytes: bytes, meta: Dict[str, Any]):
         self.camera_view.update_frame(frame_bytes, meta)
         
+        # Ensure status is marked online when receiving active video frames
+        if self.conn_label.text() != "Online":
+            self.status_dot.setStyleSheet("color: #22c55e; font-size: 14px;")
+            self.conn_label.setText("Online")
+
         # Save last frame for instant capture & page turn detection
         raw_f = meta.get("raw_frame") if meta else None
         if raw_f is not None:

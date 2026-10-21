@@ -1,4 +1,4 @@
-"""
+r"""
 CZUR Native DLL Bridge - Direct C/C++ Binding to CZUR Provider & CV Libraries
 Loads czcv_scan.dll, sdk_private_providers.dll from C:\Program Files\CZUR\sdk-open
 """

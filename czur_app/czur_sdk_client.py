@@ -175,7 +175,7 @@ class CZURSDKClient(QObject):
                     pass
                 self._cmd_ws = None
                 try:
-                    await asyncio.sleep(3)
+                    await asyncio.sleep(10)
                 except asyncio.CancelledError:
                     break
 
@@ -610,6 +610,16 @@ class CZURSDKClient(QObject):
 
         self._cv_capture = cap
         
+        if not cap.isOpened():
+            logger.error(f"Failed to open camera index {camera_index}")
+            try:
+                self.error_occurred.emit("camera", f"Failed to open Camera {camera_index}")
+            except Exception:
+                pass
+            self._cv_running = False
+            self._cv_capture = None
+            return
+
         consecutive_failures = 0
         while self._cv_running and cap.isOpened():
             ret, frame = cap.read()
