@@ -602,21 +602,22 @@ class PDFGenerator:
         if resolved_proj_id is None:
             resolved_proj_id = project_name
 
+        db = get_db_connection()
         resolved_paper_id = paper_id
         if resolved_paper_id is None and project_config:
             resolved_paper_id = project_config.get("PaperId") or project_config.get("ProjectPaperId")
         if resolved_paper_id is None:
             try:
-                db_conn = get_db_connection()
-                active_cfg = db_conn.get_project_configuration()
+                active_cfg = db.get_project_configuration(resolved_proj_id) if resolved_proj_id else db.get_project_configuration()
                 if active_cfg:
                     resolved_paper_id = active_cfg.get("PaperId")
             except Exception:
                 pass
-        if resolved_paper_id is None:
-            resolved_paper_id = 1
 
-        proj_out_dir = os.path.join(output_folder, str(resolved_proj_id), str(resolved_paper_id), "copies")
+        # Resolve to valid ProjectPaperId from projectpapers table
+        p_paper_id = db._resolve_project_paper_id(resolved_paper_id, project_id=resolved_proj_id)
+
+        proj_out_dir = os.path.join(output_folder, str(resolved_proj_id), str(p_paper_id), "copies")
         os.makedirs(proj_out_dir, exist_ok=True)
         pdf_filename = f"{final_tracking_barcode}.pdf"
         output_pdf_path = os.path.join(proj_out_dir, pdf_filename)
@@ -636,8 +637,6 @@ class PDFGenerator:
             return False, "Failed to compile multi-page PDF.", validation_report, {}
 
         # 5. Database Logging
-        db = get_db_connection()
-        p_paper_id = resolved_paper_id
         record_id = db.insert_pdf_record(
             pdf_name=pdf_filename,
             pdf_location=os.path.abspath(output_pdf_path),
@@ -645,7 +644,8 @@ class PDFGenerator:
             inbuilt_barcode=detected_inbuilt_bc,
             total_pages=len(images),
             status="VALID",
-            project_paper_id=p_paper_id
+            project_paper_id=p_paper_id,
+            project_id=resolved_proj_id
         )
 
         db_location = db.format_relative_db_path(output_pdf_path)

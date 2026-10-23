@@ -206,8 +206,10 @@ class SubjectDialog(QDialog):
 
 
 class PaperCodeDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, project_id: Optional[int] = None):
         super().__init__(parent)
+        self.project_id = project_id
+        self.created_project_paper_id = None
         self.setWindowTitle("Add / Edit Paper Code")
         self.setMinimumWidth(440)
         layout = QVBoxLayout(self)
@@ -241,7 +243,7 @@ class PaperCodeDialog(QDialog):
             QMessageBox.warning(self, "Validation", "Paper Code and Description are both required.")
             return
         db = get_db_connection()
-        db.save_paper_code(code, desc)
+        self.created_project_paper_id = db.save_paper_code(code, desc, project_id=self.project_id)
         self.accept()
 
 
@@ -1274,19 +1276,42 @@ class OSMScannerView(QWidget):
             self.table_barcodes.setItem(row, 4, QTableWidgetItem(str(pos)))
             self.table_barcodes.setItem(row, 5, QTableWidgetItem("Active" if b.get("Status") else "Inactive"))
 
-        # 5. Paper Codes
+        # 5. Paper Codes (Populates dropdown with Project Papers mapping PaperId to Papers)
+        curr_p_id = self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else None
+        self._load_project_papers_dropdown(curr_p_id)
+
         paper_codes = self.db.get_paper_codes()
-        self.combo_paper_code.clear()
         self.table_papers.setRowCount(0)
         for pc in paper_codes:
-            display_text = f"{pc['PaperCode']} - {pc['PaperName']}"
-            self.combo_paper_code.addItem(display_text, pc["PaperId"])
             row = self.table_papers.rowCount()
             self.table_papers.insertRow(row)
             self.table_papers.setItem(row, 0, QTableWidgetItem(str(pc["PaperId"])))
             self.table_papers.setItem(row, 1, QTableWidgetItem(pc["PaperCode"]))
             self.table_papers.setItem(row, 2, QTableWidgetItem(pc["PaperName"]))
             self.table_papers.setItem(row, 3, QTableWidgetItem("Active" if pc.get("Status") else "Inactive"))
+
+    def _load_project_papers_dropdown(self, project_id: Optional[int] = None):
+        """Populates the Paper Code dropdown with Project Papers (storing ProjectPaperId) mapped to Papers."""
+        curr_p_id = project_id if project_id is not None else (self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else None)
+        project_papers = self.db.get_project_papers(curr_p_id)
+
+        prev_selected = self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else None
+
+        self.combo_paper_code.blockSignals(True)
+        self.combo_paper_code.clear()
+        for pp in project_papers:
+            code = pp.get("PaperCode") or f"Paper #{pp.get('PaperId')}"
+            name = pp.get("PaperName") or ""
+            display_text = f"{code} - {name}" if name else str(code)
+            # Store ProjectPaperId (Id from projectpapers)
+            proj_paper_id = pp.get("ProjectPaperId") or pp.get("Id")
+            self.combo_paper_code.addItem(display_text, proj_paper_id)
+
+        if prev_selected is not None:
+            idx = self.combo_paper_code.findData(prev_selected)
+            if idx >= 0:
+                self.combo_paper_code.setCurrentIndex(idx)
+        self.combo_paper_code.blockSignals(False)
 
     def _load_projects_table(self):
         """Populates the Projects Overview table with enriched metadata and action buttons."""
@@ -1450,6 +1475,8 @@ class OSMScannerView(QWidget):
             table.setRowHidden(row, not matched if query else False)
 
     def _on_project_changed(self, idx: int):
+        curr_p_id = self.combo_project_select.currentData()
+        self._load_project_papers_dropdown(curr_p_id)
         self._load_saved_project_configuration()
 
     def _save_project_configuration(self):
@@ -1575,10 +1602,15 @@ class OSMScannerView(QWidget):
             self._load_saved_project_configuration()
 
     def _open_new_paper_code_dialog(self):
-        dlg = PaperCodeDialog(self)
+        curr_p_id = self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else 1
+        dlg = PaperCodeDialog(self, project_id=curr_p_id)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._load_masters_data()
             self._load_saved_project_configuration()
+            if getattr(dlg, "created_project_paper_id", None):
+                idx = self.combo_paper_code.findData(dlg.created_project_paper_id)
+                if idx >= 0:
+                    self.combo_paper_code.setCurrentIndex(idx)
 
     def _open_new_project_dialog(self):
         dlg = ProjectDialog(self)
@@ -1659,6 +1691,7 @@ class OSMScannerView(QWidget):
         bc_cfg = self._get_active_barcode_config()
         val_pages = self.chk_enable_ocr_val.isChecked()
         pfx = bc_cfg.get("Prefix", "EXAM2026")
+        paper_id = self.combo_paper_code.currentData() if hasattr(self, 'combo_paper_code') else None
 
         # Check if input directory is a single booklet or batch container
         booklets = FileLoader.scan_batch_directory(in_dir)
@@ -1685,7 +1718,8 @@ class OSMScannerView(QWidget):
                 template_config=tpl,
                 barcode_config=bc_cfg,
                 validate_page_numbers=val_pages,
-                project_id=proj_id
+                project_id=proj_id,
+                paper_id=paper_id
             )
             if success:
                 success_count += 1
@@ -1918,7 +1952,8 @@ class OSMScannerView(QWidget):
 
         booklet_id = self.live_candidate_barcode or f"BOOKLET_{len(self.live_booklet_images)}P"
         final_bc = BarcodeReader.format_tracking_barcode(pfx, booklet_id)
-        proj_dir = os.path.join(out_dir, proj_id, paper_id, "copies")
+        p_paper_id = self.db._resolve_project_paper_id(paper_id, project_id=proj_id)
+        proj_dir = os.path.join(out_dir, str(proj_id), str(p_paper_id), "copies")
         os.makedirs(proj_dir, exist_ok=True)
         out_pdf_path = os.path.join(proj_dir, f"{final_bc}.pdf")
 
@@ -1933,7 +1968,6 @@ class OSMScannerView(QWidget):
         )
 
         if success:
-            paper_id = self.combo_paper_code.currentData() if hasattr(self, 'combo_paper_code') else None
             self.db.insert_pdf_record(
                 pdf_name=f"{final_bc}.pdf",
                 pdf_location=os.path.abspath(out_pdf_path),
@@ -1941,7 +1975,8 @@ class OSMScannerView(QWidget):
                 inbuilt_barcode=self.live_candidate_barcode,
                 total_pages=len(self.live_booklet_images),
                 status="VALID",
-                project_paper_id=paper_id
+                project_paper_id=p_paper_id,
+                project_id=proj_id
             )
             self._refresh_records()
             QMessageBox.information(self, "PDF Created", f"Successfully created and logged:\n{out_pdf_path}")

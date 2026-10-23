@@ -184,6 +184,97 @@ class SettingsDialog(QDialog):
         scan_layout.addStretch()
         tabs.addTab(tab_scan, "Scanning & Camera")
 
+        # Tab: Database & MySQL Sync
+        from database.db_config import DB_CONFIG
+        from database.sync_service import get_sync_service
+
+        tab_db = QWidget()
+        db_layout = QVBoxLayout(tab_db)
+        db_layout.setSpacing(12)
+
+        # Primary SQLite Card
+        grp_sqlite = QGroupBox("⚡ Primary Application Engine (SQLite)")
+        sq_box_layout = QVBoxLayout(grp_sqlite)
+        sq_box_layout.setSpacing(8)
+
+        sq_hint = QLabel("The application runs offline-first on SQLite for sub-millisecond local queries, fast scans, and instant startup.")
+        sq_hint.setObjectName("subtleLabel")
+        sq_hint.setWordWrap(True)
+        sq_box_layout.addWidget(sq_hint)
+
+        h_sq_path = QHBoxLayout()
+        h_sq_path.addWidget(QLabel("Database File:"))
+        self.txt_sqlite_path = QLineEdit(DB_CONFIG.get("sqlite_path", ""))
+        self.txt_sqlite_path.setReadOnly(True)
+        btn_open_sq_dir = QPushButton("📂 Open Directory")
+        btn_open_sq_dir.clicked.connect(self._open_sqlite_dir)
+        h_sq_path.addWidget(self.txt_sqlite_path, 1)
+        h_sq_path.addWidget(btn_open_sq_dir)
+        sq_box_layout.addLayout(h_sq_path)
+        db_layout.addWidget(grp_sqlite)
+
+        # Remote MySQL Sync Target Card
+        grp_mysql = QGroupBox("🌐 Remote MySQL Synchronization Target")
+        my_box_layout = QVBoxLayout(grp_mysql)
+        my_box_layout.setSpacing(8)
+
+        h_my_host = QHBoxLayout()
+        h_my_host.addWidget(QLabel("Server Host:"))
+        self.txt_mysql_host = QLineEdit(str(DB_CONFIG.get("host", "192.168.1.27")))
+        h_my_host.addWidget(self.txt_mysql_host, 2)
+        h_my_host.addWidget(QLabel("Port:"))
+        self.spin_mysql_port = QSpinBox()
+        self.spin_mysql_port.setRange(1, 65535)
+        self.spin_mysql_port.setValue(int(DB_CONFIG.get("port", 3306)))
+        h_my_host.addWidget(self.spin_mysql_port, 1)
+        my_box_layout.addLayout(h_my_host)
+
+        h_my_user = QHBoxLayout()
+        h_my_user.addWidget(QLabel("Username:"))
+        self.txt_mysql_user = QLineEdit(str(DB_CONFIG.get("user", "VM5")))
+        h_my_user.addWidget(self.txt_mysql_user, 1)
+        h_my_user.addWidget(QLabel("Password:"))
+        self.txt_mysql_pass = QLineEdit(str(DB_CONFIG.get("password", "")))
+        self.txt_mysql_pass.setEchoMode(QLineEdit.EchoMode.Password)
+        h_my_user.addWidget(self.txt_mysql_pass, 1)
+        my_box_layout.addLayout(h_my_user)
+
+        h_my_db = QHBoxLayout()
+        h_my_db.addWidget(QLabel("Database Name:"))
+        self.txt_mysql_db = QLineEdit(str(DB_CONFIG.get("database", "osm")))
+        h_my_db.addWidget(self.txt_mysql_db, 1)
+        my_box_layout.addLayout(h_my_db)
+
+        h_my_btns = QHBoxLayout()
+        btn_test_mysql = QPushButton("⚡ Test MySQL Connection")
+        btn_test_mysql.clicked.connect(self._test_mysql_connection)
+        h_my_btns.addWidget(btn_test_mysql)
+
+        btn_open_sync_mgr = QPushButton("🔄 Open Sync Manager...")
+        btn_open_sync_mgr.setObjectName("primaryButton")
+        btn_open_sync_mgr.clicked.connect(self._open_sync_dialog)
+        h_my_btns.addWidget(btn_open_sync_mgr)
+        my_box_layout.addLayout(h_my_btns)
+
+        db_layout.addWidget(grp_mysql)
+
+        # Sync Preferences Card
+        grp_sync_prefs = QGroupBox("⏱ Synchronization Preferences")
+        pref_layout = QVBoxLayout(grp_sync_prefs)
+        pref_layout.setSpacing(6)
+
+        self.chk_sync_enabled = QCheckBox("Enable background synchronization with MySQL")
+        self.chk_sync_enabled.setChecked(DB_CONFIG.get("sync_enabled", True))
+        pref_layout.addWidget(self.chk_sync_enabled)
+
+        self.chk_sync_startup = QCheckBox("Pull latest master data from MySQL on startup")
+        self.chk_sync_startup.setChecked(DB_CONFIG.get("sync_on_startup", True))
+        pref_layout.addWidget(self.chk_sync_startup)
+
+        db_layout.addWidget(grp_sync_prefs)
+        db_layout.addStretch()
+        tabs.addTab(tab_db, "🔄 Database & Sync")
+
         main_layout.addWidget(tabs)
 
         # Dialog Buttons
@@ -200,6 +291,39 @@ class SettingsDialog(QDialog):
         btn_box.addWidget(btn_save)
 
         main_layout.addLayout(btn_box)
+
+    def _open_sqlite_dir(self):
+        from database.db_config import DB_CONFIG
+        p = os.path.dirname(os.path.abspath(DB_CONFIG.get("sqlite_path", "")))
+        if os.path.exists(p):
+            if sys.platform == "win32":
+                os.startfile(p)
+            else:
+                import subprocess
+                subprocess.call(["xdg-open", p])
+
+    def _test_mysql_connection(self):
+        from database.sync_service import get_sync_service
+        sync = get_sync_service()
+        # Temporarily use form values
+        old_cfg = dict(sync.mysql_config)
+        sync.mysql_config["host"] = self.txt_mysql_host.text().strip()
+        sync.mysql_config["port"] = self.spin_mysql_port.value()
+        sync.mysql_config["user"] = self.txt_mysql_user.text().strip()
+        sync.mysql_config["password"] = self.txt_mysql_pass.text()
+        sync.mysql_config["database"] = self.txt_mysql_db.text().strip()
+
+        online, msg = sync.is_mysql_available(timeout=3)
+        if online:
+            QMessageBox.information(self, "MySQL Connected", f"Successfully connected to MySQL database:\n\n{msg}")
+        else:
+            sync.mysql_config = old_cfg
+            QMessageBox.warning(self, "Connection Failed", f"Could not connect to MySQL server:\n\n{msg}")
+
+    def _open_sync_dialog(self):
+        from .database_sync_dialog import DatabaseSyncDialog
+        dlg = DatabaseSyncDialog(self)
+        dlg.exec()
 
     def _browse_storage_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Select Scanned Images Save Folder", self.txt_storage_path.text())
@@ -242,5 +366,26 @@ class SettingsDialog(QDialog):
             if new_storage:
                 self.doc_manager.set_workspace_dir(new_storage)
 
+        # Update Database & MySQL configuration
+        if hasattr(self, "txt_mysql_host"):
+            from database.db_config import DB_CONFIG
+            from database.sync_service import get_sync_service
+
+            DB_CONFIG["host"] = self.txt_mysql_host.text().strip()
+            DB_CONFIG["port"] = self.spin_mysql_port.value()
+            DB_CONFIG["user"] = self.txt_mysql_user.text().strip()
+            DB_CONFIG["password"] = self.txt_mysql_pass.text()
+            DB_CONFIG["database"] = self.txt_mysql_db.text().strip()
+            DB_CONFIG["sync_enabled"] = self.chk_sync_enabled.isChecked()
+            DB_CONFIG["sync_on_startup"] = self.chk_sync_startup.isChecked()
+
+            sync = get_sync_service()
+            sync.mysql_config["host"] = DB_CONFIG["host"]
+            sync.mysql_config["port"] = DB_CONFIG["port"]
+            sync.mysql_config["user"] = DB_CONFIG["user"]
+            sync.mysql_config["password"] = DB_CONFIG["password"]
+            sync.mysql_config["database"] = DB_CONFIG["database"]
+
         self.settings_saved.emit()
         self.accept()
+

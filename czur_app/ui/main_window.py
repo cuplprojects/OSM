@@ -160,6 +160,13 @@ class MainWindow(QMainWindow):
         self._ping_timer.timeout.connect(self.sdk_client.ping)
         self._ping_timer.start()
 
+        # Database Sync Status Heartbeat
+        self._db_sync_timer = QTimer(self)
+        self._db_sync_timer.setInterval(15000)
+        self._db_sync_timer.timeout.connect(self._update_db_sync_button)
+        self._db_sync_timer.start()
+        QTimer.singleShot(1500, self._update_db_sync_button)
+
         # Also probe native DLL devices
         QTimer.singleShot(1000, self._probe_devices)
 
@@ -260,6 +267,18 @@ class MainWindow(QMainWindow):
         self.btn_settings.setToolTip("Scanner & System Settings")
         self.btn_settings.clicked.connect(self._open_settings)
         header_bar.addWidget(self.btn_settings)
+
+        header_bar.addSpacing(4)
+
+        # Database Sync Status Pill Button
+        self.btn_db_sync = QPushButton("🔄 SQLite (Sync)")
+        self.btn_db_sync.setObjectName("dbSyncPill")
+        self.btn_db_sync.setFixedHeight(36)
+        self.btn_db_sync.setStyleSheet("background-color: #0f766e; color: #f0fdfa; padding: 6px 12px; font-weight: 600; font-size: 11px; border-radius: 6px; border: 1px solid #14b8a6;")
+        self.btn_db_sync.setToolTip("Primary Database: SQLite (Local-First)\nClick to manage MySQL Synchronization")
+        self.btn_db_sync.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_db_sync.clicked.connect(self._open_database_sync)
+        header_bar.addWidget(self.btn_db_sync)
 
         header_bar.addSpacing(4)
 
@@ -1143,14 +1162,52 @@ class MainWindow(QMainWindow):
             action_settings = menu.addAction("⚙ Scanner & Storage Settings...")
             action_settings.triggered.connect(self._open_settings)
 
-        if can_manage_roles or can_settings:
-            menu.addSeparator()
+        # Database Sync Manager
+        action_sync = menu.addAction("🔄 Database Synchronization (MySQL ⇄ SQLite)...")
+        action_sync.triggered.connect(self._open_database_sync)
+
+        menu.addSeparator()
 
         # Logout Action
         action_logout = menu.addAction("🚪 Sign Out / Switch User...")
         action_logout.triggered.connect(self._logout)
 
         menu.exec(self.btn_user_profile.mapToGlobal(self.btn_user_profile.rect().bottomLeft()))
+
+    def _open_database_sync(self):
+        from .database_sync_dialog import DatabaseSyncDialog
+        dlg = DatabaseSyncDialog(self)
+        dlg.sync_completed.connect(self._on_sync_completed_refresh)
+        dlg.exec()
+
+    def _on_sync_completed_refresh(self, result):
+        if hasattr(self, "osm_view"):
+            try:
+                self.osm_view._load_masters_data()
+                self.osm_view._refresh_records()
+            except Exception:
+                pass
+        self._update_db_sync_button()
+
+    def _update_db_sync_button(self):
+        if not hasattr(self, "btn_db_sync"):
+            return
+        try:
+            from database.sync_service import get_sync_service
+            status = get_sync_service().get_sync_status()
+            online = status.get("mysql_online", False)
+            pending = status.get("total_unsynced", 0)
+            if not online:
+                self.btn_db_sync.setText("⚡ SQLite (Offline)")
+                self.btn_db_sync.setStyleSheet("background-color: #334155; color: #cbd5e1; padding: 6px 12px; font-weight: 600; font-size: 11px; border-radius: 6px; border: 1px solid #475569;")
+            elif pending > 0:
+                self.btn_db_sync.setText(f"🔄 SQLite ({pending} pending)")
+                self.btn_db_sync.setStyleSheet("background-color: #854d0e; color: #fef08a; padding: 6px 12px; font-weight: 600; font-size: 11px; border-radius: 6px; border: 1px solid #eab308;")
+            else:
+                self.btn_db_sync.setText("✓ SQLite (Synced)")
+                self.btn_db_sync.setStyleSheet("background-color: #065f46; color: #a7f3d0; padding: 6px 12px; font-weight: 600; font-size: 11px; border-radius: 6px; border: 1px solid #10b981;")
+        except Exception:
+            pass
 
     def _open_roles_permissions(self):
         dlg = RolesPermissionsDialog(parent=self)

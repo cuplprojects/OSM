@@ -7,7 +7,7 @@ Includes full schema for Subjects, Templates, Barcodes, Paper Codes, Projects, C
 import logging
 import os
 import sqlite3
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from .db_config import DB_CONFIG
 
@@ -44,42 +44,51 @@ class DatabaseManager:
             cls._instance = DatabaseManager()
         return cls._instance
 
-    def _init_connection(self):
-        """Attempts connection to MySQL, defaults to SQLite if unavailable."""
-        if mysql is not None:
-            try:
-                # First try connecting to MySQL server directly
-                conn = mysql.connector.connect(
-                    host=self.mysql_config["host"],
-                    port=self.mysql_config["port"],
-                    user=self.mysql_config["user"],
-                    password=self.mysql_config["password"],
-                    connection_timeout=3
-                )
-                cursor = conn.cursor()
-                cursor.execute(f"CREATE DATABASE IF NOT EXISTS `{self.mysql_config['database']}`")
-                cursor.close()
-                conn.close()
+    def _trigger_background_sync(self):
+        """Asynchronously dispatches background sync with MySQL without blocking application."""
+        try:
+            from .sync_service import get_sync_service
+            get_sync_service().trigger_async_sync()
+        except Exception as e:
+            logger.debug(f"Async sync dispatch note: {e}")
 
-                # Now connect to target database
+    def _init_connection(self):
+        """Initializes SQLite as the primary application database engine."""
+        primary = str(DB_CONFIG.get("primary_engine", "sqlite")).lower().strip()
+        if primary == "mysql" and mysql is not None:
+            try:
                 test_conn = mysql.connector.connect(**self.mysql_config, connection_timeout=3)
                 test_conn.close()
                 self.is_mysql = True
-                logger.info(f"Connected successfully to MySQL Database: {self.mysql_config['database']}")
+                logger.info(f"Connected directly to MySQL Database: {self.mysql_config['database']}")
                 return
             except Exception as e:
-                logger.warning(f"MySQL unavailable ({e}). Falling back to local SQLite database.")
+                logger.warning(f"MySQL unavailable ({e}). Using local SQLite database.")
 
         self.is_mysql = False
-        logger.info(f"Using SQLite database at: {self.sqlite_path}")
+        logger.info(f"Using SQLite as primary database engine: {self.sqlite_path}")
+
+        # Dispatch background sync on startup if enabled
+        if DB_CONFIG.get("sync_on_startup", True):
+            self._trigger_background_sync()
 
     def get_raw_connection(self):
         if self.is_mysql and mysql is not None:
             return mysql.connector.connect(**self.mysql_config)
         else:
-            conn = sqlite3.connect(self.sqlite_path)
+            conn = sqlite3.connect(self.sqlite_path, timeout=30.0)
             conn.row_factory = sqlite3.Row
             return conn
+
+    def sync_with_mysql(self):
+        """Triggers full bidirectional synchronization with MySQL."""
+        from .sync_service import get_sync_service
+        return get_sync_service().sync_all()
+
+    def get_sync_status(self) -> Dict[str, Any]:
+        """Returns current synchronization status and metrics."""
+        from .sync_service import get_sync_service
+        return get_sync_service().get_sync_status()
 
     def _create_tables(self):
         """Initializes database schema according to the OSM Scanner specifications."""
@@ -183,6 +192,21 @@ class DatabaseManager:
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     INDEX idx_pdf_generated_barcode (generated_barcode),
                     INDEX idx_pdf_inbuilt_barcode (inbuilt_barcode)
+                );
+                """)
+
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS projectpapers (
+                    Id INT AUTO_INCREMENT PRIMARY KEY,
+                    ProjectId INT NOT NULL,
+                    PaperId INT NOT NULL,
+                    CatchNo LONGTEXT,
+                    QuestionPaperPdfUrl LONGTEXT,
+                    IsActive TINYINT(1) DEFAULT 1,
+                    CreatedAt DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
+                    UpdatedAt DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+                    INDEX idx_pp_project (ProjectId),
+                    INDEX idx_pp_paper (PaperId)
                 );
                 """)
 
@@ -323,6 +347,19 @@ class DatabaseManager:
                 """)
 
                 cursor.execute("""
+                CREATE TABLE IF NOT EXISTS projectpapers (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ProjectId INTEGER NOT NULL,
+                    PaperId INTEGER NOT NULL,
+                    CatchNo TEXT DEFAULT '',
+                    QuestionPaperPdfUrl TEXT DEFAULT NULL,
+                    IsActive INTEGER DEFAULT 1,
+                    CreatedAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    UpdatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+                """)
+
+                cursor.execute("""
                 CREATE TABLE IF NOT EXISTS roles (
                     RoleId INTEGER PRIMARY KEY AUTOINCREMENT,
                     RoleName TEXT UNIQUE NOT NULL,
@@ -412,6 +449,13 @@ class DatabaseManager:
                         cursor.execute("ALTER TABLE barcode_configurations ADD COLUMN CustomFormat TEXT DEFAULT '{PREFIX}-{BOOKLET_ID}-P{PAGE:02d}'")
             except Exception as e:
                 logger.warning(f"Migration column check: {e}")
+
+            if not self.is_mysql:
+                try:
+                    from .sync_service import get_sync_service
+                    get_sync_service()._ensure_sqlite_tables_migrated()
+                except Exception as ex_mig:
+                    logger.debug(f"SQLite migration check: {ex_mig}")
 
             conn.commit()
             self._seed_default_data(cursor, conn)
@@ -684,7 +728,9 @@ class DatabaseManager:
             )
             cursor.execute(sql, values)
             conn.commit()
-            return cursor.lastrowid
+            rec_id = cursor.lastrowid
+            self._trigger_background_sync()
+            return rec_id
         finally:
             cursor.close()
             conn.close()
@@ -729,7 +775,10 @@ class DatabaseManager:
             )
             cursor.execute(sql, values)
             conn.commit()
-            return cursor.rowcount > 0
+            ok = cursor.rowcount > 0
+            if ok:
+                self._trigger_background_sync()
+            return ok
         finally:
             cursor.close()
             conn.close()
@@ -741,7 +790,10 @@ class DatabaseManager:
             q = "UPDATE template_configuration SET status = 0 WHERE template_id = %s" if self.is_mysql else "UPDATE template_configuration SET status = 0 WHERE template_id = ?"
             cursor.execute(q, (int(template_id),))
             conn.commit()
-            return cursor.rowcount > 0
+            ok = cursor.rowcount > 0
+            if ok:
+                self._trigger_background_sync()
+            return ok
         finally:
             cursor.close()
             conn.close()
@@ -763,7 +815,9 @@ class DatabaseManager:
                 q = "INSERT INTO subjects (SubName, SubCode, Status) VALUES (%s, %s, 1)" if self.is_mysql else "INSERT INTO subjects (SubName, SubCode, Status) VALUES (?, ?, 1)"
                 cursor.execute(q, (sub_name, sub_code))
             conn.commit()
-            return cursor.lastrowid
+            rec_id = cursor.lastrowid
+            self._trigger_background_sync()
+            return rec_id
         finally:
             cursor.close()
             conn.close()
@@ -780,18 +834,199 @@ class DatabaseManager:
             pass
         return self._fetch_all("SELECT * FROM paper_codes WHERE Status = 1 ORDER BY PaperId ASC")
 
-    def save_paper_code(self, paper_code: str, paper_name: str) -> int:
+    def get_project_papers(self, project_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        """
+        Retrieves project papers joined with papers to map PaperId to PaperCode and PaperName.
+        The dropdown binds ProjectPaperId (Id from projectpapers).
+        If project_id is provided, filters for that specific project.
+        """
+        # 1. Primary query: projectpapers JOIN papers
+        try:
+            if project_id is not None and int(project_id) > 0:
+                q = """
+                SELECT 
+                    pp.Id AS ProjectPaperId,
+                    pp.Id,
+                    pp.ProjectId,
+                    pp.PaperId,
+                    pp.CatchNo,
+                    COALESCE(p.PaperCode, '') AS PaperCode,
+                    COALESCE(p.PaperName, '') AS PaperName,
+                    pp.IsActive AS Status
+                FROM projectpapers pp
+                LEFT JOIN papers p ON pp.PaperId = p.PaperId
+                WHERE pp.IsActive = 1 AND pp.ProjectId = ?
+                ORDER BY pp.Id ASC
+                """ if not self.is_mysql else """
+                SELECT 
+                    pp.Id AS ProjectPaperId,
+                    pp.Id,
+                    pp.ProjectId,
+                    pp.PaperId,
+                    pp.CatchNo,
+                    COALESCE(p.PaperCode, '') AS PaperCode,
+                    COALESCE(p.PaperName, '') AS PaperName,
+                    pp.IsActive AS Status
+                FROM projectpapers pp
+                LEFT JOIN papers p ON pp.PaperId = p.PaperId
+                WHERE pp.IsActive = 1 AND pp.ProjectId = %s
+                ORDER BY pp.Id ASC
+                """
+                res = self._fetch_all(q, (int(project_id),))
+                if res:
+                    return res
+            else:
+                q = """
+                SELECT 
+                    pp.Id AS ProjectPaperId,
+                    pp.Id,
+                    pp.ProjectId,
+                    pp.PaperId,
+                    pp.CatchNo,
+                    COALESCE(p.PaperCode, '') AS PaperCode,
+                    COALESCE(p.PaperName, '') AS PaperName,
+                    pp.IsActive AS Status
+                FROM projectpapers pp
+                LEFT JOIN papers p ON pp.PaperId = p.PaperId
+                WHERE pp.IsActive = 1
+                ORDER BY pp.Id ASC
+                """
+                res = self._fetch_all(q)
+                if res:
+                    return res
+        except Exception as ex:
+            logger.debug(f"get_project_papers primary query note: {ex}")
+
+        # 2. Secondary fallback: projectpapers JOIN paper_codes
+        try:
+            if project_id is not None and int(project_id) > 0:
+                q = """
+                SELECT 
+                    pp.Id AS ProjectPaperId,
+                    pp.Id,
+                    pp.ProjectId,
+                    pp.PaperId,
+                    pp.CatchNo,
+                    COALESCE(p.PaperCode, '') AS PaperCode,
+                    COALESCE(p.PaperName, '') AS PaperName,
+                    pp.IsActive AS Status
+                FROM projectpapers pp
+                LEFT JOIN paper_codes p ON pp.PaperId = p.PaperId
+                WHERE pp.IsActive = 1 AND pp.ProjectId = ?
+                ORDER BY pp.Id ASC
+                """ if not self.is_mysql else """
+                SELECT 
+                    pp.Id AS ProjectPaperId,
+                    pp.Id,
+                    pp.ProjectId,
+                    pp.PaperId,
+                    pp.CatchNo,
+                    COALESCE(p.PaperCode, '') AS PaperCode,
+                    COALESCE(p.PaperName, '') AS PaperName,
+                    pp.IsActive AS Status
+                FROM projectpapers pp
+                LEFT JOIN paper_codes p ON pp.PaperId = p.PaperId
+                WHERE pp.IsActive = 1 AND pp.ProjectId = %s
+                ORDER BY pp.Id ASC
+                """
+                res = self._fetch_all(q, (int(project_id),))
+                if res:
+                    return res
+        except Exception as ex:
+            logger.debug(f"get_project_papers secondary join note: {ex}")
+
+        # 3. Third fallback: All projectpapers if project_id had 0 papers
+        try:
+            all_pp = self._fetch_all("""
+            SELECT 
+                pp.Id AS ProjectPaperId,
+                pp.Id,
+                pp.ProjectId,
+                pp.PaperId,
+                pp.CatchNo,
+                COALESCE(p.PaperCode, '') AS PaperCode,
+                COALESCE(p.PaperName, '') AS PaperName,
+                pp.IsActive AS Status
+            FROM projectpapers pp
+            LEFT JOIN papers p ON pp.PaperId = p.PaperId
+            WHERE pp.IsActive = 1
+            ORDER BY pp.Id ASC
+            """)
+            if all_pp:
+                return all_pp
+        except Exception:
+            pass
+
+        # 4. Final fallback: Map paper_codes / papers directly so dropdown is never empty
+        papers = self.get_paper_codes()
+        res = []
+        for p in papers:
+            p_dict = dict(p)
+            p_dict["ProjectPaperId"] = p.get("PaperId", 1)
+            p_dict["Id"] = p.get("PaperId", 1)
+            p_dict["ProjectId"] = project_id or 1
+            res.append(p_dict)
+        return res
+
+    def save_project_paper(self, project_id: int, paper_id: int, catch_no: str = "") -> int:
+        """Adds a project-paper mapping to projectpapers."""
+        conn = self.get_raw_connection()
+        cursor = conn.cursor()
+        try:
+            if self.is_mysql:
+                q = """
+                INSERT INTO projectpapers (ProjectId, PaperId, CatchNo, IsActive, CreatedAt, UpdatedAt)
+                VALUES (%s, %s, %s, 1, NOW(), NOW())
+                """
+                cursor.execute(q, (project_id, paper_id, catch_no))
+            else:
+                q = """
+                INSERT INTO projectpapers (ProjectId, PaperId, CatchNo, IsActive, CreatedAt, UpdatedAt, sync_status, synced_at)
+                VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0, NULL)
+                """
+                cursor.execute(q, (project_id, paper_id, catch_no))
+            conn.commit()
+            rec_id = cursor.lastrowid
+            self._trigger_background_sync()
+            return rec_id
+        finally:
+            cursor.close()
+            conn.close()
+
+    def save_paper_code(self, paper_code: str, paper_name: str, project_id: Optional[int] = None) -> int:
         conn = self.get_raw_connection()
         cursor = conn.cursor()
         try:
             try:
-                q = "INSERT INTO papers (PaperCode, PaperName, IsActive, CreatedAt, UpdatedAt) VALUES (%s, %s, 1, NOW(), NOW())" if self.is_mysql else "INSERT INTO paper_codes (PaperCode, PaperName, Status) VALUES (?, ?, 1)"
+                q = "INSERT INTO papers (PaperCode, PaperName, IsActive, CreatedAt, UpdatedAt) VALUES (%s, %s, 1, NOW(), NOW())" if self.is_mysql else "INSERT INTO papers (PaperCode, PaperName, IsActive, CreatedAt, UpdatedAt, sync_status) VALUES (?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)"
                 cursor.execute(q, (paper_code, paper_name))
             except Exception:
-                q = "INSERT INTO paper_codes (PaperCode, PaperName, Status) VALUES (%s, %s, 1)" if self.is_mysql else "INSERT INTO paper_codes (PaperCode, PaperName, Status) VALUES (?, ?, 1)"
+                q = "INSERT INTO paper_codes (PaperCode, PaperName, Status) VALUES (%s, %s, 1)" if self.is_mysql else "INSERT INTO paper_codes (PaperCode, PaperName, Status, sync_status) VALUES (?, ?, 1, 0)"
                 cursor.execute(q, (paper_code, paper_name))
+            paper_id = cursor.lastrowid
+
+            # Mirror into paper_codes if papers was used
+            try:
+                if not self.is_mysql:
+                    cursor.execute("INSERT OR IGNORE INTO paper_codes (PaperId, PaperCode, PaperName, Status, sync_status) VALUES (?, ?, ?, 1, 0)", (paper_id, paper_code, paper_name))
+            except Exception:
+                pass
+
+            # Link into projectpapers if project_id is given
+            proj_paper_id = paper_id
+            if project_id and int(project_id) > 0:
+                try:
+                    if self.is_mysql:
+                        cursor.execute("INSERT INTO projectpapers (ProjectId, PaperId, CatchNo, IsActive, CreatedAt, UpdatedAt) VALUES (%s, %s, '', 1, NOW(), NOW())", (int(project_id), paper_id))
+                    else:
+                        cursor.execute("INSERT INTO projectpapers (ProjectId, PaperId, CatchNo, IsActive, CreatedAt, UpdatedAt, sync_status) VALUES (?, ?, '', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)", (int(project_id), paper_id))
+                    proj_paper_id = cursor.lastrowid
+                except Exception as ex_pp:
+                    logger.warning(f"Could not link new paper to projectpapers: {ex_pp}")
+
             conn.commit()
-            return cursor.lastrowid
+            self._trigger_background_sync()
+            return proj_paper_id
         finally:
             cursor.close()
             conn.close()
@@ -822,14 +1057,18 @@ class DatabaseManager:
                 q = "INSERT INTO barcode_configuration (Barcode, prefix, suffix, subject_code, Status, created_at, updated_at) VALUES (%s, %s, %s, %s, 1, NOW(), NOW())" if self.is_mysql else "INSERT INTO barcode_configuration (Barcode, prefix, suffix, subject_code, Status, created_at, updated_at) VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
                 cursor.execute(q, (barcode_text, prefix, "001", barcode_type))
                 conn.commit()
-                return cursor.lastrowid
+                rec_id = cursor.lastrowid
+                self._trigger_background_sync()
+                return rec_id
             except Exception:
                 placeholder = "%s" if self.is_mysql else "?"
                 ts_now = "NOW()" if self.is_mysql else "CURRENT_TIMESTAMP"
                 q = f"INSERT INTO barcode_configurations (BarcodeText, BarcodeType, Prefix, Position, CustomFormat, Status, created_at) VALUES ({', '.join([placeholder]*6)}, {ts_now})"
                 cursor.execute(q, (barcode_text, barcode_type, prefix, position, custom_format, 1))
                 conn.commit()
-                return cursor.lastrowid
+                rec_id = cursor.lastrowid
+                self._trigger_background_sync()
+                return rec_id
         finally:
             cursor.close()
             conn.close()
@@ -911,7 +1150,9 @@ class DatabaseManager:
                     q = "INSERT INTO projects (ProjectName, Description, Status) VALUES (%s, %s, 1)" if self.is_mysql else "INSERT INTO projects (ProjectName, Description, Status) VALUES (?, ?, 1)"
                     cursor.execute(q, (project_name, description))
             conn.commit()
-            return cursor.lastrowid
+            rec_id = cursor.lastrowid
+            self._trigger_background_sync()
+            return rec_id
         finally:
             cursor.close()
             conn.close()
@@ -921,20 +1162,25 @@ class DatabaseManager:
     # -------------------------------------------------------------
     def get_project_configuration(self, project_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         base_q = """
-        SELECT pc.*, p.ProjectName,
+        SELECT pc.ProjectConfigId, pc.ProjectId, pc.SubjectId, pc.TemplateId, pc.BarcodeId, pc.PaperId,
+               pc.input_folder, pc.output_folder, pc.enable_ocr_validation, pc.enable_manual_correction,
+               pc.status, pc.created_at, pc.updated_at,
+               p.ProjectName,
                s.SubName, s.SubCode,
                t.template_name, t.total_pages, t.page_range,
                COALESCE(b.BarcodeText, 'EXAM_STD') AS BarcodeText,
                COALESCE(b.BarcodeType, 'CODE128') AS BarcodeType,
                COALESCE(b.Prefix, 'EXAM') AS BarcodePrefix,
-               COALESCE(pap.PaperCode, '') AS PaperCode,
-               COALESCE(pap.PaperName, '') AS PaperName
+               COALESCE(pap.PaperCode, pap_direct.PaperCode, pc.PaperCode, '') AS PaperCode,
+               COALESCE(pap.PaperName, pap_direct.PaperName, '') AS PaperName
         FROM project_configuration pc
         LEFT JOIN projects p ON pc.ProjectId = p.ProjectId
         LEFT JOIN subjects s ON pc.SubjectId = s.SubjectId
         LEFT JOIN template_configuration t ON pc.TemplateId = t.template_id
         LEFT JOIN barcode_configurations b ON pc.BarcodeId = b.BarcodeId
-        LEFT JOIN paper_codes pap ON pc.PaperId = pap.PaperId
+        LEFT JOIN projectpapers pp ON pc.PaperId = pp.Id
+        LEFT JOIN papers pap ON pp.PaperId = pap.PaperId
+        LEFT JOIN papers pap_direct ON pc.PaperId = pap_direct.PaperId
         """
         if project_id is not None:
             where_clause = "WHERE pc.ProjectId = %s OR pc.ProjectConfigId = %s" if self.is_mysql else "WHERE pc.ProjectId = ? OR pc.ProjectConfigId = ?"
@@ -975,7 +1221,7 @@ class DatabaseManager:
                 UPDATE project_configuration
                 SET SubjectId = ?, TemplateId = ?, BarcodeId = ?, PaperId = ?,
                     input_folder = ?, output_folder = ?, enable_ocr_validation = ?,
-                    enable_manual_correction = ?, updated_at = {ts_now}
+                    enable_manual_correction = ?, updated_at = {ts_now}, sync_status = 0
                 WHERE ProjectConfigId = ?
                 """
                 cursor.execute(upd_q, (
@@ -990,6 +1236,7 @@ class DatabaseManager:
                     config_id
                 ))
                 conn.commit()
+                self._trigger_background_sync()
                 return config_id
             else:
                 placeholder = "%s" if self.is_mysql else "?"
@@ -997,6 +1244,10 @@ class DatabaseManager:
                 INSERT INTO project_configuration
                 (ProjectId, SubjectId, TemplateId, BarcodeId, PaperId, input_folder, output_folder, enable_ocr_validation, enable_manual_correction, status, created_at, updated_at)
                 VALUES ({', '.join([placeholder]*10)}, {ts_now}, {ts_now})
+                """ if self.is_mysql else f"""
+                INSERT INTO project_configuration
+                (ProjectId, SubjectId, TemplateId, BarcodeId, PaperId, input_folder, output_folder, enable_ocr_validation, enable_manual_correction, status, created_at, updated_at, sync_status)
+                VALUES ({', '.join([placeholder]*10)}, {ts_now}, {ts_now}, 0)
                 """
                 cursor.execute(ins_q, (
                     project_id,
@@ -1011,7 +1262,9 @@ class DatabaseManager:
                     1
                 ))
                 conn.commit()
-                return cursor.lastrowid
+                rec_id = cursor.lastrowid
+                self._trigger_background_sync()
+                return rec_id
         finally:
             cursor.close()
             conn.close()
@@ -1086,6 +1339,91 @@ class DatabaseManager:
             return "OSM/" + norm[4:]
         return norm.lstrip("/")
 
+    def _resolve_project_paper_id(self, candidate_id: Any = None, project_id: Any = None) -> int:
+        """
+        Resolves candidate paper id to a valid ProjectPaperId (Id from the projectpapers table).
+        1. If candidate_id exists in projectpapers.Id -> return it directly.
+        2. If candidate_id matches projectpapers.PaperId -> maps to projectpapers.Id for this project.
+        3. If candidate_id is None, checks project_configuration for PaperId.
+        4. If project_id provided, finds the first active projectpapers.Id for that ProjectId.
+        5. Fallback to first row in projectpapers or 1.
+        """
+        c_int = None
+        if candidate_id is not None and str(candidate_id).strip() != "":
+            try:
+                c_int = int(candidate_id)
+            except Exception:
+                pass
+
+        p_int = None
+        if project_id is not None and str(project_id).strip() != "":
+            try:
+                p_int = int(project_id)
+            except Exception:
+                pass
+
+        # 1. Does candidate_id exist directly as an Id in projectpapers?
+        if c_int is not None and c_int > 0:
+            try:
+                q = "SELECT Id FROM projectpapers WHERE Id = %s LIMIT 1" if self.is_mysql else "SELECT Id FROM projectpapers WHERE Id = ? LIMIT 1"
+                row = self._fetch_one(q, (c_int,))
+                if row:
+                    return int(row["Id"] if isinstance(row, dict) else row[0])
+            except Exception:
+                pass
+
+            # 2. Was candidate_id passed as PaperId from papers table? Map to projectpapers.Id
+            try:
+                if p_int is not None and p_int > 0:
+                    q = "SELECT Id FROM projectpapers WHERE PaperId = %s AND ProjectId = %s ORDER BY Id ASC LIMIT 1" if self.is_mysql else "SELECT Id FROM projectpapers WHERE PaperId = ? AND ProjectId = ? ORDER BY Id ASC LIMIT 1"
+                    row = self._fetch_one(q, (c_int, p_int))
+                    if row:
+                        return int(row["Id"] if isinstance(row, dict) else row[0])
+
+                q = "SELECT Id FROM projectpapers WHERE PaperId = %s ORDER BY Id ASC LIMIT 1" if self.is_mysql else "SELECT Id FROM projectpapers WHERE PaperId = ? ORDER BY Id ASC LIMIT 1"
+                row = self._fetch_one(q, (c_int,))
+                if row:
+                    return int(row["Id"] if isinstance(row, dict) else row[0])
+            except Exception:
+                pass
+
+        # 3. Check project configuration
+        try:
+            cfg = self.get_project_configuration(p_int) if p_int else self.get_project_configuration()
+            if cfg and cfg.get("PaperId"):
+                cfg_p_id = int(cfg["PaperId"])
+                q = "SELECT Id FROM projectpapers WHERE Id = %s LIMIT 1" if self.is_mysql else "SELECT Id FROM projectpapers WHERE Id = ? LIMIT 1"
+                row = self._fetch_one(q, (cfg_p_id,))
+                if row:
+                    return int(row["Id"] if isinstance(row, dict) else row[0])
+
+                q = "SELECT Id FROM projectpapers WHERE PaperId = %s ORDER BY Id ASC LIMIT 1" if self.is_mysql else "SELECT Id FROM projectpapers WHERE PaperId = ? ORDER BY Id ASC LIMIT 1"
+                row = self._fetch_one(q, (cfg_p_id,))
+                if row:
+                    return int(row["Id"] if isinstance(row, dict) else row[0])
+        except Exception:
+            pass
+
+        # 4. If project_id is given, pick first projectpaper of this project
+        if p_int is not None and p_int > 0:
+            try:
+                q = "SELECT Id FROM projectpapers WHERE ProjectId = %s ORDER BY Id ASC LIMIT 1" if self.is_mysql else "SELECT Id FROM projectpapers WHERE ProjectId = ? ORDER BY Id ASC LIMIT 1"
+                row = self._fetch_one(q, (p_int,))
+                if row:
+                    return int(row["Id"] if isinstance(row, dict) else row[0])
+            except Exception:
+                pass
+
+        # 5. First row in projectpapers
+        try:
+            row = self._fetch_one("SELECT Id FROM projectpapers ORDER BY Id ASC LIMIT 1")
+            if row:
+                return int(row["Id"] if isinstance(row, dict) else row[0])
+        except Exception:
+            pass
+
+        return c_int or 1
+
     def insert_pdf_record(
         self,
         pdf_name: str,
@@ -1094,9 +1432,10 @@ class DatabaseManager:
         inbuilt_barcode: Optional[str] = None,
         total_pages: int = 0,
         status: str = "VALID",
-        project_paper_id: Optional[int] = None,
+        project_paper_id: Optional[Union[int, str]] = None,
         roll_number: Optional[str] = None,
-        remarks: Optional[str] = None
+        remarks: Optional[str] = None,
+        project_id: Optional[Union[int, str]] = None
     ) -> int:
         conn = self.get_raw_connection()
         cursor = conn.cursor()
@@ -1130,19 +1469,12 @@ class DatabaseManager:
                     logger.warning(f"Could not insert into generated_pdfs: {ex}")
 
             # 2. Insert into Scripts table (C# EF Core API.Models.Script mapping)
+            # Resolve to valid ProjectPaperId from projectpapers table
+            p_paper_id = self._resolve_project_paper_id(project_paper_id, project_id=project_id)
+            logger.info(f"insert_pdf_record: mapped project_paper_id={project_paper_id} to projectpapers.Id={p_paper_id} (project_id={project_id})")
+
             try:
                 clean_url = db_pdf_location
-                p_paper_id = project_paper_id
-                if p_paper_id is None:
-                    try:
-                        active_cfg = self.get_project_configuration()
-                        if active_cfg:
-                            p_paper_id = active_cfg.get("PaperId") or active_cfg.get("ProjectConfigId") or 1
-                        else:
-                            p_paper_id = 1
-                    except Exception:
-                        p_paper_id = 1
-
                 script_status = "pending" if status.upper() in ["VALID", "SUCCESS", "PENDING"] else status.lower()
                 r_num = roll_number if roll_number else (inbuilt_barcode if inbuilt_barcode else None)
 
@@ -1159,8 +1491,8 @@ class DatabaseManager:
                 UpdatedAt = NOW()
                 """ if self.is_mysql else """
                 INSERT INTO Scripts 
-                (InBuiltBarcode, GeneratedBarcode, ProjectPaperId, CleanPdfUrl, Status, IsReEvaluationRequested, RollNumber, TotalMarks, Percentage, Remarks, CreatedAt, UpdatedAt)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                (InBuiltBarcode, GeneratedBarcode, ProjectPaperId, CleanPdfUrl, Status, IsReEvaluationRequested, RollNumber, TotalMarks, Percentage, Remarks, CreatedAt, UpdatedAt, sync_status, synced_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0, NULL)
                 """
                 cursor.execute(script_sql, (
                     inbuilt_barcode,
@@ -1190,8 +1522,8 @@ class DatabaseManager:
                     UpdatedAt = NOW()
                     """ if self.is_mysql else """
                     INSERT INTO scripts 
-                    (InBuiltBarcode, GeneratedBarcode, ProjectPaperId, CleanPdfUrl, Status, IsReEvaluationRequested, RollNumber, TotalMarks, Percentage, Remarks, CreatedAt, UpdatedAt)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    (InBuiltBarcode, GeneratedBarcode, ProjectPaperId, CleanPdfUrl, Status, IsReEvaluationRequested, RollNumber, TotalMarks, Percentage, Remarks, CreatedAt, UpdatedAt, sync_status, synced_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0, NULL)
                     """
                     cursor.execute(script_sql_lower, (
                         inbuilt_barcode,
@@ -1215,10 +1547,15 @@ class DatabaseManager:
             INSERT INTO pdf_records 
             (pdf_name, pdf_location, generated_barcode, inbuilt_barcode, total_pages, status, created_at)
             VALUES ({', '.join([placeholder]*6)}, {ts_now})
+            """ if self.is_mysql else f"""
+            INSERT INTO pdf_records 
+            (pdf_name, pdf_location, generated_barcode, inbuilt_barcode, total_pages, status, created_at, sync_status, synced_at)
+            VALUES ({', '.join([placeholder]*6)}, {ts_now}, 0, NULL)
             """
             cursor.execute(sql, (pdf_name, db_pdf_location, generated_barcode, inbuilt_barcode, total_pages, status))
             conn.commit()
             rec_id = cursor.lastrowid
+            self._trigger_background_sync()
             return rec_id
         except Exception:
             try:
@@ -1227,7 +1564,9 @@ class DatabaseManager:
                 sql = f"INSERT INTO pdf_records (pdf_name, pdf_location, generated_barcode, inbuilt_barcode, created_at) VALUES ({', '.join([placeholder]*4)}, {ts_now})"
                 cursor.execute(sql, (pdf_name, db_pdf_location, generated_barcode, inbuilt_barcode))
                 conn.commit()
-                return cursor.lastrowid
+                rec_id = cursor.lastrowid
+                self._trigger_background_sync()
+                return rec_id
             except Exception as e:
                 logger.error(f"Error saving pdf record: {e}")
                 return 0
