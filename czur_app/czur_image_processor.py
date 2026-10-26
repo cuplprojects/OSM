@@ -6,6 +6,7 @@ Includes: Flattening/Dewarping, Finger Erase, Color Filters, Auto Deskew/Crop, F
 import logging
 import math
 import os
+import re
 from typing import Tuple, Optional, List, Dict, Any
 
 try:
@@ -33,8 +34,184 @@ class ColorMode:
 
 class CZURImageProcessor:
     """
-    Image enhancement and book scanning processor.
+    Image enhancement and book scanning processor with brightness measurement
+    and template-driven automatic orientation correction.
     """
+
+    @staticmethod
+    def calculate_brightness(img: "np.ndarray") -> float:
+        """
+        Calculates average frame luminance as a percentage from 0.0% to 100.0%.
+        Utilizes sub-sampled nearest-neighbor evaluation for high real-time FPS throughput (<0.2ms).
+        """
+        if img is None or img.size == 0 or cv2 is None or np is None:
+            return 0.0
+
+        h, w = img.shape[:2]
+        if w > 320 or h > 240:
+            scale = 320.0 / max(w, 1)
+            target_h = max(1, int(h * scale))
+            sub = cv2.resize(img, (320, target_h), interpolation=cv2.INTER_NEAREST)
+        else:
+            sub = img
+
+        if len(sub.shape) == 3:
+            gray = cv2.cvtColor(sub, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = sub
+
+        mean_lum = float(np.mean(gray))
+        return round((mean_lum / 255.0) * 100.0, 1)
+
+    @staticmethod
+    def auto_rotate_by_template(
+        img: "np.ndarray",
+        template_config: Optional[Dict[str, Any]] = None,
+        default_canvas_size: Tuple[int, int] = (2400, 3200)
+    ) -> Tuple["np.ndarray", int]:
+        """
+        Detects document orientation relative to the template's designated feature positions
+        (Candidate Barcode ROI and Page Number ROI).
+        Rotates image automatically to upright orientation (0°, 90°, 180°, or 270°).
+
+        Returns:
+            (oriented_image, rotation_angle_deg) where rotation_angle_deg is in [0, 90, 180, 270].
+        """
+        if img is None or img.size == 0 or not template_config or cv2 is None or np is None:
+            return img, 0
+
+        h, w = img.shape[:2]
+
+        # Determine reference canvas dimensions
+        p_dim_str = str(template_config.get("page_dimension") or "")
+        dim_match = re.search(r'(\d+)x(\d+)', p_dim_str)
+        if dim_match:
+            tpl_w, tpl_h = int(dim_match.group(1)), int(dim_match.group(2))
+        else:
+            tpl_w, tpl_h = default_canvas_size
+
+        # -------------------------------------------------------------
+        # Technique 1: Barcode Position Alignment
+        # -------------------------------------------------------------
+        bc_roi_str = template_config.get("barcode_dimensions")
+        has_barcode = bool(template_config.get("has_barcode", True))
+        
+        try:
+            from services.barcode_reader import BarcodeReader
+            parsed_bc_roi = BarcodeReader.parse_roi(bc_roi_str) if bc_roi_str else None
+        except Exception:
+            parsed_bc_roi = None
+
+        if has_barcode and (parsed_bc_roi or template_config.get("barcode_availability")):
+            try:
+                from services.barcode_reader import BarcodeReader
+                barcode_matches = BarcodeReader._decode_frame(img)
+                if barcode_matches:
+                    bc = barcode_matches[0]
+                    bx, by, bw_d, bh_d = bc["rect"]
+                    bc_cx = bx + bw_d / 2.0
+                    bc_cy = by + bh_d / 2.0
+
+                    if parsed_bc_roi:
+                        tx, ty, tw, th = parsed_bc_roi
+                        target_norm_x = (tx + tw / 2.0) / float(tpl_w)
+                        target_norm_y = (ty + th / 2.0) / float(tpl_h)
+                    else:
+                        avail = str(template_config.get("barcode_availability") or "top-right").lower()
+                        target_norm_x = 0.8 if "right" in avail else (0.2 if "left" in avail else 0.5)
+                        target_norm_y = 0.85 if "bottom" in avail else 0.15
+
+                    # Options for clockwise corrective rotation:
+                    # Angle 0: current normalized coords
+                    # Angle 90 (CW): new_cx = h - bc_cy, new_cy = bc_cx
+                    # Angle 180: new_cx = w - bc_cx, new_cy = h - bc_cy
+                    # Angle 270 (CW / 90 CCW): new_cx = bc_cy, new_cy = w - bc_cx
+                    candidates = [
+                        (0, bc_cx / float(w), bc_cy / float(h)),
+                        (90, (float(h) - bc_cy) / float(h), bc_cx / float(w)),
+                        (180, (float(w) - bc_cx) / float(w), (float(h) - bc_cy) / float(h)),
+                        (270, bc_cy / float(h), (float(w) - bc_cx) / float(w))
+                    ]
+
+                    best_angle = 0
+                    min_dist_sq = float("inf")
+                    for angle, nx, ny in candidates:
+                        dist_sq = (nx - target_norm_x) ** 2 + (ny - target_norm_y) ** 2
+                        if dist_sq < min_dist_sq:
+                            min_dist_sq = dist_sq
+                            best_angle = angle
+
+                    if best_angle != 0:
+                        logger.info(f"Auto-rotated {best_angle}° based on template barcode position alignment.")
+                        if best_angle == 90:
+                            return cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE), 90
+                        elif best_angle == 180:
+                            return cv2.rotate(img, cv2.ROTATE_180), 180
+                        elif best_angle == 270:
+                            return cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE), 270
+            except Exception as e:
+                logger.warning(f"Barcode template rotation check failed: {e}")
+
+        # -------------------------------------------------------------
+        # Technique 2: Page Number OCR Alignment (for pages without barcode)
+        # -------------------------------------------------------------
+        pno_roi_str = template_config.get("page_no_position")
+        if pno_roi_str:
+            try:
+                from services.page_number_validator import PageNumberValidator
+                parsed_pno = PageNumberValidator.parse_roi(pno_roi_str)
+                if parsed_pno:
+                    px, py, pw, ph = parsed_pno
+                    is_frame_landscape = (w > h)
+                    is_tpl_landscape = (tpl_w > tpl_h)
+
+                    # Compare 0° vs 180° if aspect ratio matches; test 90° vs 270° if aspect ratio is transposed
+                    test_angles = [0, 180] if (is_frame_landscape == is_tpl_landscape) else [90, 270]
+
+                    best_angle = 0
+                    best_conf = -1.0
+                    found_valid_digit = False
+
+                    for angle in test_angles:
+                        if angle == 0:
+                            test_img = img
+                        elif angle == 90:
+                            test_img = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
+                        elif angle == 180:
+                            test_img = cv2.rotate(img, cv2.ROTATE_180)
+                        elif angle == 270:
+                            test_img = cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
+
+                        tw_img, th_img = test_img.shape[1], test_img.shape[0]
+                        sx = float(tw_img) / float(tpl_w)
+                        sy = float(th_img) / float(tpl_h)
+                        rx = max(0, min(int(px * sx), tw_img - 10))
+                        ry = max(0, min(int(py * sy), th_img - 10))
+                        rw = max(10, min(int(pw * sx), tw_img - rx))
+                        rh = max(10, min(int(ph * sy), th_img - ry))
+
+                        crop = test_img[ry:ry+rh, rx:rx+rw]
+                        if crop.size > 0:
+                            ocr_res = PageNumberValidator.read_page_number_from_image(crop)
+                            det_page = ocr_res.get("page_number")
+                            conf = ocr_res.get("confidence", 0.0)
+                            if det_page is not None and conf > best_conf:
+                                best_conf = conf
+                                best_angle = angle
+                                found_valid_digit = True
+
+                    if found_valid_digit and best_angle != 0:
+                        logger.info(f"Auto-rotated {best_angle}° based on template page number OCR match.")
+                        if best_angle == 90:
+                            return cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE), 90
+                        elif best_angle == 180:
+                            return cv2.rotate(img, cv2.ROTATE_180), 180
+                        elif best_angle == 270:
+                            return cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE), 270
+            except Exception as e:
+                logger.warning(f"Page number template rotation check failed: {e}")
+
+        return img, 0
 
     @staticmethod
     def process_scanned_image(
@@ -43,7 +220,9 @@ class CZURImageProcessor:
         remove_fingers: bool = True,
         auto_deskew: bool = True,
         auto_crop: bool = True,
-        flatten_curve: bool = False
+        flatten_curve: bool = False,
+        template_config: Optional[Dict[str, Any]] = None,
+        auto_rotate_template: bool = True
     ):
         """
         Main processing pipeline for a single captured page.
@@ -65,6 +244,10 @@ class CZURImageProcessor:
 
         if img is None:
             raise ValueError("Failed to load image for processing")
+
+        # Step 0: Template-Driven Auto-Orientation (0°, 90°, 180°, 270°)
+        if auto_rotate_template and template_config:
+            img, _ = CZURImageProcessor.auto_rotate_by_template(img, template_config)
 
         # Step 1: Finger / Thumb Removal (if enabled)
         if remove_fingers:

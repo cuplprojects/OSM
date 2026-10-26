@@ -645,6 +645,8 @@ class PDFGenerator:
             inbuilt_barcode=detected_inbuilt_bc,
             total_pages=len(images),
             status="VALID",
+            project_id=resolved_proj_id,
+            paper_id=resolved_paper_id,
             project_paper_id=p_paper_id
         )
 

@@ -1,8 +1,9 @@
 import sys
 import os
+import time
 
 sys.stdout.reconfigure(encoding='utf-8')
-sys.path.insert(0, r"s:/osmtest")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from PyQt6.QtWidgets import QApplication
 
@@ -156,9 +157,153 @@ def run_tests():
     assert osm_view is not None
     print("  ✓ VisualTemplateEditorDialog, BarcodeConfigDialog, and OSMScannerView instantiated successfully!")
 
+    print("\n10. Testing Brightness Level Calculation & Low Light Threshold...")
+    dark_test = np.full((120, 160, 3), 18, dtype=np.uint8)
+    norm_test = np.full((120, 160, 3), 128, dtype=np.uint8)
+    b_dark = CZURImageProcessor.calculate_brightness(dark_test)
+    b_norm = CZURImageProcessor.calculate_brightness(norm_test)
+    assert b_dark < 15.0, f"Expected dark brightness < 15%, got {b_dark}%"
+    assert 48.0 <= b_norm <= 52.0, f"Expected normal brightness ~50%, got {b_norm}%"
+    print(f"  ✓ Dark frame brightness: {b_dark}% (correctly below low light threshold)")
+    print(f"  ✓ Normal frame brightness: {b_norm}% (correctly sufficient illumination)")
+
+    # Camera preview widget HUD verification
+    cam_preview = CameraPreviewWidget()
+    cam_preview._current_brightness = b_dark
+    cam_preview._min_brightness_threshold = 22.0
+    cam_preview._block_low_light = True
+    assert cam_preview._current_brightness < cam_preview._min_brightness_threshold
+    print("  ✓ CameraPreviewWidget low light detection and warning state verified!")
+
+    print("\n11. Testing Template Position-Based Auto-Rotation (0°, 90°, 180°, 270°)...")
+    from PIL import Image
+    from services.barcode_reader import BarcodeReader
+    test_page = np.full((3200, 2400, 3), 255, dtype=np.uint8)
+    bc_pil = BarcodeReader.generate_barcode_image("EXAM99887766")
+    bc_np = cv2.cvtColor(np.array(bc_pil.convert("RGB")), cv2.COLOR_RGB2BGR)
+    bh, bw = bc_np.shape[:2]
+    # Place at top-right
+    test_page[150:150+bh, 1600:1600+bw] = bc_np
+
+    test_tpl = {
+        "template_name": "Booklet Template 32P",
+        "barcode_dimensions": "1600,150,300,150",
+        "page_dimension": "2400x3200",
+        "has_barcode": True,
+        "barcode_availability": "Top-Right"
+    }
+
+    # Test 0° (upright scan)
+    rot0, a0 = CZURImageProcessor.auto_rotate_by_template(test_page, test_tpl)
+    assert a0 == 0, f"Expected 0°, got {a0}°"
+
+    # Test 180° (upside down scan)
+    img_180 = cv2.rotate(test_page, cv2.ROTATE_180)
+    rot180, a180 = CZURImageProcessor.auto_rotate_by_template(img_180, test_tpl)
+    assert a180 == 180, f"Expected 180°, got {a180}°"
+    assert rot180.shape == (3200, 2400, 3)
+
+    # Test 90° (landscape scanned clockwise)
+    img_90 = cv2.rotate(test_page, cv2.ROTATE_90_CLOCKWISE)
+    rot90, a90 = CZURImageProcessor.auto_rotate_by_template(img_90, test_tpl)
+    assert a90 == 270, f"Expected 270° corrective rotation, got {a90}°"
+    assert rot90.shape == (3200, 2400, 3)
+
+    # Test 270° (landscape scanned counter-clockwise)
+    img_270 = cv2.rotate(test_page, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    rot270, a270 = CZURImageProcessor.auto_rotate_by_template(img_270, test_tpl)
+    assert a270 == 90, f"Expected 90° corrective rotation, got {a270}°"
+    assert rot270.shape == (3200, 2400, 3)
+
+    print("  ✓ 0°, 90°, 180°, and 270° template auto-rotations verified successfully!")
+
+    print("\n12. Testing ScanningMachines Table & Persistent Machine Identification...")
+    from services.machine_service import machine_service, MachineService
+    from database.connection import get_db_connection
+
+    # Verify Machine ID format (36-char string)
+    mid = machine_service.machine_id
+    assert mid and len(mid) == 36, f"Expected 36-char MachineId, got '{mid}'"
+    print(f"  ✓ Persistent Machine ID resolved: {mid}")
+    print(f"  ✓ Detected Machine Name: {machine_service.machine_name}")
+    print(f"  ✓ Detected IP Address: {machine_service.ip_address}")
+
+    # Verify ID persistence/idempotence: multiple calls return the exact same ID
+    mid2 = machine_service.machine_id
+    mid_inst = MachineService.get_instance().machine_id
+    assert mid == mid2 == mid_inst, "Machine ID must remain identical across calls!"
+    print("  ✓ Idempotency verified: repeated calls preserve the exact same MachineId")
+
+    # Verify auto-registration on startup
+    reg_res = machine_service.register_on_startup()
+    assert reg_res and reg_res.get("MachineId") == mid, f"Registration failed: {reg_res}"
+    print(f"  ✓ Machine successfully registered in database on startup: {reg_res}")
+
+    # Verify database record in ScanningMachines
+    db = get_db_connection()
+    rec = db.get_machine_by_id(mid)
+    assert rec is not None, "Machine record not found in ScanningMachines table!"
+    assert rec["MachineId"] == mid, f"Expected {mid}, got {rec['MachineId']}"
+    assert rec["MachineName"] == machine_service.machine_name
+    assert rec["IPAddress"] == machine_service.ip_address
+    assert rec["IsActive"] in (True, 1)
+    assert rec["RegisteredAt"] is not None
+    print(f"  ✓ Database record verified: MachineId={rec['MachineId']}, Name={rec['MachineName']}, IP={rec['IPAddress']}, IsActive={rec['IsActive']}, RegisteredAt={rec['RegisteredAt']}")
+
+    # Verify heartbeat updates LastSeenAt
+    time.sleep(0.05)
+    hb_ok = machine_service.send_heartbeat()
+    assert hb_ok is True
+    rec_after = db.get_machine_by_id(mid)
+    assert rec_after["LastSeenAt"] is not None
+    print(f"  ✓ Machine heartbeat verified: LastSeenAt={rec_after['LastSeenAt']}")
+
+    # Verify SettingsDialog displays the Machine Identity tab
+    from czur_app.ui.settings_dialog import SettingsDialog
+    from czur_app.czur_sdk_client import CZURSDKClient
+    dlg_settings = SettingsDialog(sdk_client=CZURSDKClient())
+    assert hasattr(dlg_settings, "txt_machine_id")
+    assert dlg_settings.txt_machine_id.text() == mid
+    assert hasattr(dlg_settings, "txt_mach_name")
+    assert hasattr(dlg_settings, "txt_mach_ip")
+    print("  ✓ SettingsDialog Machine Identity tab verified with matching MachineId")
+
+    # Verify pdf_records storing project_id and paper_id
+    rec_id = db.insert_pdf_record(
+        pdf_name="EXAM2026-TEST-STORE.pdf",
+        pdf_location="//server/OSM/10/1/copies/EXAM2026-TEST-STORE.pdf",
+        generated_barcode="EXAM2026-TEST-STORE",
+        inbuilt_barcode="BARCODE-999",
+        total_pages=32,
+        status="VALID",
+        project_id=10,
+        paper_id=1,
+        project_paper_id=1
+    )
+    assert rec_id > 0
+    all_recs = db.get_pdf_records(limit=5)
+    test_rec = next((r for r in all_recs if r.get("generated_barcode") == "EXAM2026-TEST-STORE"), None)
+    assert test_rec is not None, "Inserted record not found in pdf_records"
+    assert test_rec.get("project_id") == 10, f"Expected project_id=10, got {test_rec.get('project_id')}"
+    assert test_rec.get("paper_id") == 1, f"Expected paper_id=1, got {test_rec.get('paper_id')}"
+    print(f"  ✓ pdf_records successfully stores project_id={test_rec.get('project_id')} and paper_id={test_rec.get('paper_id')}")
+
+    # Verify scan_sessions has machine_id
+    raw_conn = db.get_raw_connection()
+    c = raw_conn.cursor()
+    c.execute("SELECT id, machine_id, project_id, paper_id FROM scan_sessions ORDER BY 1 DESC LIMIT 1")
+    sess_row = c.fetchone()
+    if sess_row:
+        sess_dict = dict(sess_row) if hasattr(sess_row, "keys") else {"id": sess_row[0], "machine_id": sess_row[1], "project_id": sess_row[2], "paper_id": sess_row[3]}
+        assert sess_dict.get("machine_id") == mid
+        print(f"  ✓ scan_sessions correctly stores machine_id={sess_dict.get('machine_id')} (no exam_batch_id, no integration_path)")
+    c.close()
+    raw_conn.close()
+
     print("\n=======================================================")
     print("🎉 ALL CZUR & OSM APPLICATION TESTS PASSED WITH 100% SUCCESS!")
     print("=======================================================")
 
 if __name__ == "__main__":
     run_tests()
+

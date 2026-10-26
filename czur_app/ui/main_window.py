@@ -8,7 +8,7 @@ import sys
 import time
 from typing import Dict, Any, List, Optional
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QSize, QByteArray
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QSize, QByteArray, QSettings
 from PyQt6.QtGui import QIcon, QKeySequence, QShortcut, QPixmap, QImage, QColor, QPainter
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import (
@@ -38,6 +38,7 @@ from .settings_dialog import SettingsDialog
 from .osm_scanner_view import OSMScannerView
 from .roles_permissions_dialog import RolesPermissionsDialog
 from services.auth_manager import auth_manager
+from services.machine_service import machine_service
 
 SVG_REFRESH_ICON = """<svg viewBox="0 0 24 24" fill="none" stroke="#0284c7" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
   <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.3"/>
@@ -130,6 +131,13 @@ class MainWindow(QMainWindow):
         self.dll_bridge = CZURDLLBridge()
         self.doc_manager = DocumentManager()
 
+        # Settings & Illumination / Template Auto-Rotation Preferences
+        self._settings = QSettings("OSM", "CZUR_Scanner")
+        self.min_brightness_threshold = float(self._settings.value("min_brightness_threshold", 22.0))
+        self.block_low_light = bool(int(self._settings.value("block_low_light", 1)))
+        self.auto_rotate_template = bool(int(self._settings.value("auto_rotate_template", 1)))
+        self.current_brightness = 0.0
+
         # State
         self.last_frame_raw = None
         self.last_frame_time = 0
@@ -162,6 +170,13 @@ class MainWindow(QMainWindow):
 
         # Also probe native DLL devices
         QTimer.singleShot(1000, self._probe_devices)
+
+        # Scanning Machine Auto-Registration & Heartbeat
+        self.machine_info = machine_service.register_on_startup()
+        self._machine_heartbeat_timer = QTimer(self)
+        self._machine_heartbeat_timer.setInterval(60000)  # Heartbeat every 60s
+        self._machine_heartbeat_timer.timeout.connect(machine_service.send_heartbeat)
+        self._machine_heartbeat_timer.start()
 
     def _setup_ui(self):
         central_widget = QWidget(self)
@@ -346,6 +361,14 @@ class MainWindow(QMainWindow):
         self.chk_finger_removal.setChecked(True)
         self.chk_auto_deskew = QCheckBox("Auto Deskew & Alignment")
         self.chk_auto_deskew.setChecked(True)
+        self.chk_auto_rotate_template = QCheckBox("Auto-Rotate by Template")
+        self.chk_auto_rotate_template.setChecked(self.auto_rotate_template)
+        self.chk_auto_rotate_template.setToolTip("Automatically rotates page upright based on template Barcode & Page Number positions")
+        self.chk_auto_rotate_template.toggled.connect(self._on_auto_rotate_toggled)
+        self.chk_block_low_light = QCheckBox("Block Capture in Low Light")
+        self.chk_block_low_light.setChecked(self.block_low_light)
+        self.chk_block_low_light.setToolTip("Blocks camera and foot pedal capture when lighting is insufficient")
+        self.chk_block_low_light.toggled.connect(self._on_block_low_light_toggled)
         self.chk_auto_crop = QCheckBox("Auto Edge Crop")
         self.chk_auto_crop.setChecked(True)
         self.chk_flatten = QCheckBox("Book Curve Flattening")
@@ -353,6 +376,8 @@ class MainWindow(QMainWindow):
 
         adv_layout.addWidget(self.chk_finger_removal)
         adv_layout.addWidget(self.chk_auto_deskew)
+        adv_layout.addWidget(self.chk_auto_rotate_template)
+        adv_layout.addWidget(self.chk_block_low_light)
         adv_layout.addWidget(self.chk_auto_crop)
         adv_layout.addWidget(self.chk_flatten)
         self.adv_drawer.setVisible(False)
@@ -472,6 +497,17 @@ class MainWindow(QMainWindow):
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
         self.status_bar.showMessage("Ready. CZUR SDK Daemon probing on 127.0.0.1:17090...")
+
+        # Machine Identity Permanent Widget
+        self.lbl_machine_id = QLabel(f"🖥️ Machine: {machine_service.machine_name} [{machine_service.machine_id[:8]}...]")
+        self.lbl_machine_id.setStyleSheet("color: #64748b; font-size: 11px; padding-right: 8px;")
+        self.lbl_machine_id.setToolTip(
+            f"Machine ID: {machine_service.machine_id}\n"
+            f"Host: {machine_service.machine_name}\n"
+            f"IP: {machine_service.ip_address}\n"
+            f"Persisted uniquely for this installation"
+        )
+        self.status_bar.addPermanentWidget(self.lbl_machine_id)
 
     def _bind_signals(self):
         self.sdk_client.connected.connect(self._on_sdk_connected)
@@ -676,13 +712,6 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage(f"Connected to CZUR Scanner: {self.device_combo.currentText()}")
 
     def _on_frame_received(self, frame_bytes: bytes, meta: Dict[str, Any]):
-        self.camera_view.update_frame(frame_bytes, meta)
-        
-        # Ensure status is marked online when receiving active video frames
-        if self.conn_label.text() != "Online":
-            self.status_dot.setStyleSheet("color: #22c55e; font-size: 14px;")
-            self.conn_label.setText("Online")
-
         # Save last frame for instant capture & page turn detection
         raw_f = meta.get("raw_frame") if meta else None
         if raw_f is not None:
@@ -694,6 +723,24 @@ class MainWindow(QMainWindow):
             if img is not None:
                 self.last_frame_raw = img
                 self.last_frame_time = time.time()
+
+        # Real-time frame illumination level calculation
+        if self.last_frame_raw is not None:
+            self.current_brightness = CZURImageProcessor.calculate_brightness(self.last_frame_raw)
+            if meta is None:
+                meta = {}
+            meta["brightness"] = self.current_brightness
+
+        # Synchronize threshold rules to preview
+        self.camera_view._min_brightness_threshold = self.min_brightness_threshold
+        self.camera_view._block_low_light = self.block_low_light
+
+        self.camera_view.update_frame(frame_bytes, meta)
+        
+        # Ensure status is marked online when receiving active video frames
+        if self.conn_label.text() != "Online":
+            self.status_dot.setStyleSheet("color: #22c55e; font-size: 14px;")
+            self.conn_label.setText("Online")
 
     def _toggle_adv_enh_drawer(self):
         is_vis = not self.adv_drawer.isVisible()
@@ -782,13 +829,23 @@ class MainWindow(QMainWindow):
         self._prev_preview_frame = self.last_frame_raw.copy()
 
     def trigger_capture(self):
-        """Execute capture of current document frame."""
+        """Execute capture of current document frame with illumination checking and template auto-rotation."""
         if self.is_capturing:
             return
 
         if self.last_frame_raw is None:
             self.status_bar.showMessage("No active camera frame to scan. Please click 'Open Device'.")
             return
+
+        # Check illumination level before capturing (block click if too dark)
+        if self.block_low_light:
+            curr_brightness = CZURImageProcessor.calculate_brightness(self.last_frame_raw)
+            if curr_brightness < self.min_brightness_threshold:
+                self.status_bar.showMessage(
+                    f"⚠️ Capture Blocked: Insufficient light ({curr_brightness:.1f}% < {self.min_brightness_threshold:.0f}%). Please turn on scanner lights."
+                )
+                self.camera_view.update()
+                return
 
         self.is_capturing = True
         try:
@@ -802,6 +859,10 @@ class MainWindow(QMainWindow):
             auto_crop = self.chk_auto_crop.isChecked()
             flatten_curve = self.chk_flatten.isChecked()
             is_book_mode = (self.combo_scan_mode.currentData() == "book") if hasattr(self, "combo_scan_mode") else False
+            auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
+
+            # Active Template Configuration
+            active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
 
             # Save & Process
             new_pages = self.doc_manager.add_scanned_image(
@@ -811,7 +872,9 @@ class MainWindow(QMainWindow):
                 auto_deskew=auto_deskew,
                 auto_crop=auto_crop,
                 flatten_curve=flatten_curve,
-                split_double_pages=is_book_mode
+                split_double_pages=is_book_mode,
+                template_config=active_tpl,
+                auto_rotate_template=auto_rotate
             )
 
             for p in new_pages:
@@ -828,7 +891,7 @@ class MainWindow(QMainWindow):
             self.is_capturing = False
 
     def _on_hardware_button_pressed(self, payload: Dict[str, Any]):
-        """Handler for physical manual button / foot pedal events."""
+        """Handler for physical manual button / foot pedal events with lighting validation."""
         self.status_bar.showMessage("Manual Button / Foot Pedal event received! Scanning...")
         
         # Check if SDK daemon wrote a file
@@ -840,6 +903,17 @@ class MainWindow(QMainWindow):
         )
         if file_path and os.path.exists(file_path):
             try:
+                # Validate lighting on file if block_low_light is enabled
+                if self.block_low_light:
+                    chk_img = cv2.imdecode(np.fromfile(file_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+                    if chk_img is not None:
+                        hw_brightness = CZURImageProcessor.calculate_brightness(chk_img)
+                        if hw_brightness < self.min_brightness_threshold:
+                            self.status_bar.showMessage(
+                                f"⚠️ Foot Pedal / Button Ignored: Insufficient light ({hw_brightness:.1f}% < {self.min_brightness_threshold:.0f}%)."
+                            )
+                            return
+
                 self.camera_view.trigger_flash()
                 color_mode = self.sidebar_color_combo.currentData()
                 remove_fingers = self.chk_finger_removal.isChecked()
@@ -847,6 +921,8 @@ class MainWindow(QMainWindow):
                 auto_crop = self.chk_auto_crop.isChecked()
                 flatten_curve = self.chk_flatten.isChecked()
                 is_book_mode = (self.combo_scan_mode.currentData() == "book") if hasattr(self, "combo_scan_mode") else False
+                auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
+                active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
                 
                 new_hw_pages = self.doc_manager.add_scanned_image(
                     file_path,
@@ -855,7 +931,9 @@ class MainWindow(QMainWindow):
                     auto_deskew=auto_deskew,
                     auto_crop=auto_crop,
                     flatten_curve=flatten_curve,
-                    split_double_pages=is_book_mode
+                    split_double_pages=is_book_mode,
+                    template_config=active_tpl,
+                    auto_rotate_template=auto_rotate
                 )
                 for p in new_hw_pages:
                     self.osm_view.on_live_scan_page_added(p.processed_path or p.raw_path)
@@ -879,7 +957,9 @@ class MainWindow(QMainWindow):
             result.get("capture", {}).get("output_path")
         )
         if out_path and os.path.exists(out_path):
-            self.doc_manager.add_scanned_image(out_path)
+            active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
+            auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
+            self.doc_manager.add_scanned_image(out_path, template_config=active_tpl, auto_rotate_template=auto_rotate)
             self.gallery_view.refresh_gallery(select_last=True)
             self.status_bar.showMessage(f"Page {len(self.doc_manager.pages)} captured from SDK!")
         elif self.last_frame_raw is not None and not self.is_capturing:
@@ -891,8 +971,40 @@ class MainWindow(QMainWindow):
 
     def _open_settings(self):
         dlg = SettingsDialog(self.sdk_client, self.doc_manager, self)
-        dlg.settings_saved.connect(self._sync_storage_ui)
+        dlg.settings_saved.connect(self._sync_settings_from_dialog)
         dlg.exec()
+
+    def _sync_settings_from_dialog(self):
+        self._sync_storage_ui()
+        self.min_brightness_threshold = float(self._settings.value("min_brightness_threshold", 22.0))
+        self.block_low_light = bool(int(self._settings.value("block_low_light", 1)))
+        self.auto_rotate_template = bool(int(self._settings.value("auto_rotate_template", 1)))
+
+        if hasattr(self, "chk_block_low_light"):
+            self.chk_block_low_light.blockSignals(True)
+            self.chk_block_low_light.setChecked(self.block_low_light)
+            self.chk_block_low_light.blockSignals(False)
+
+        if hasattr(self, "chk_auto_rotate_template"):
+            self.chk_auto_rotate_template.blockSignals(True)
+            self.chk_auto_rotate_template.setChecked(self.auto_rotate_template)
+            self.chk_auto_rotate_template.blockSignals(False)
+
+        if hasattr(self, "camera_view"):
+            self.camera_view._min_brightness_threshold = self.min_brightness_threshold
+            self.camera_view._block_low_light = self.block_low_light
+            self.camera_view.update()
+
+    def _on_auto_rotate_toggled(self, checked: bool):
+        self.auto_rotate_template = checked
+        self._settings.setValue("auto_rotate_template", 1 if checked else 0)
+
+    def _on_block_low_light_toggled(self, checked: bool):
+        self.block_low_light = checked
+        self._settings.setValue("block_low_light", 1 if checked else 0)
+        if hasattr(self, "camera_view"):
+            self.camera_view._block_low_light = checked
+            self.camera_view.update()
 
     def _choose_scan_save_folder(self):
         new_dir = QFileDialog.getExistingDirectory(self, "Select Folder to Save Scanned Images", self.doc_manager.workspace_dir)

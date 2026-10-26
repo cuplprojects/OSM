@@ -40,6 +40,11 @@ class CameraPreviewWidget(QWidget):
         self._current_fps = 0.0
         self._latency_ms = 0.0
 
+        # Illumination & Brightness Quality
+        self._current_brightness: float = 0.0
+        self._min_brightness_threshold: float = 22.0
+        self._block_low_light: bool = True
+
         # Flash animation on capture
         self._flash_opacity = 0.0
         self._flash_timer = QTimer(self)
@@ -59,6 +64,8 @@ class CameraPreviewWidget(QWidget):
             self._pixmap = pix
             if meta:
                 self._frame_meta = meta
+                if "brightness" in meta:
+                    self._current_brightness = float(meta["brightness"])
 
             # Calculate FPS
             self._frame_count += 1
@@ -90,6 +97,7 @@ class CameraPreviewWidget(QWidget):
         self._pixmap = None
         self._frame_meta = {}
         self._current_fps = 0.0
+        self._current_brightness = 0.0
         self.update()
 
     def reset_view(self):
@@ -158,11 +166,15 @@ class CameraPreviewWidget(QWidget):
             if self.show_detected_bounds:
                 self._draw_detected_bounds(painter, target_rect, pw, ph)
 
+            # Prominent Low-Light Warning Alert Banner
+            if self._block_low_light and self._current_brightness < self._min_brightness_threshold:
+                self._draw_low_light_warning(painter, rect)
+
         else:
             # Standby / No Signal placeholder
             self._draw_standby_placeholder(painter, rect)
 
-        # Info HUD Badge (FPS, Resolution, Latency)
+        # Info HUD Badge (FPS, Resolution, Latency, Illumination)
         if self.show_info_overlay:
             self._draw_hud_overlay(painter, rect)
 
@@ -224,13 +236,14 @@ class CameraPreviewWidget(QWidget):
 
     def _draw_hud_overlay(self, painter: QPainter, rect):
         """Draws sleek floating status badge at top-left corner."""
-        badge_rect = QRectF(16, 16, 220, 70)
+        badge_rect = QRectF(16, 16, 230, 90)
         painter.setBrush(QBrush(QColor(15, 23, 42, 210)))  # Semi-transparent dark
         painter.setPen(QPen(QColor("#334155"), 1))
         painter.drawRoundedRect(badge_rect, 8, 8)
 
         # Dot indicator
-        dot_color = QColor("#22c55e") if self._pixmap else QColor("#eab308")
+        is_low_light = (self._current_brightness < self._min_brightness_threshold) if self._pixmap else False
+        dot_color = QColor("#ef4444") if is_low_light else (QColor("#22c55e") if self._pixmap else QColor("#eab308"))
         painter.setBrush(QBrush(dot_color))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(QPointF(30, 32), 5, 5)
@@ -246,5 +259,30 @@ class CameraPreviewWidget(QWidget):
         res_text = f"{self._pixmap.width()}x{self._pixmap.height()}" if self._pixmap else "N/A"
         fps_text = f"{self._current_fps:.1f} FPS"
         lat_text = f"{self._latency_ms:.0f}ms" if self._latency_ms > 0 else "--"
-        painter.drawText(30, 56, f"Res: {res_text} | {fps_text}")
-        painter.drawText(30, 74, f"Ping: {lat_text} | Zoom: {int(self._zoom * 100)}%")
+        painter.drawText(30, 54, f"Res: {res_text} | {fps_text}")
+        painter.drawText(30, 70, f"Ping: {lat_text} | Zoom: {int(self._zoom * 100)}%")
+
+        # Illumination Level
+        if self._pixmap:
+            light_color = QColor("#f87171") if is_low_light else QColor("#4ade80")
+            painter.setPen(QPen(light_color))
+            status_desc = "⚠️ Too Dark" if is_low_light else "✔ Good Light"
+            painter.drawText(30, 86, f"Illumination: {self._current_brightness:.1f}% ({status_desc})")
+
+    def _draw_low_light_warning(self, painter: QPainter, rect):
+        """Draws prominent warning indicator banner when lighting is too dark to capture."""
+        banner_w = min(470.0, rect.width() - 32.0)
+        banner_h = 38.0
+        banner_x = (rect.width() - banner_w) / 2.0
+        banner_y = 16.0
+        banner_rect = QRectF(banner_x, banner_y, banner_w, banner_h)
+
+        # High-contrast crimson alert banner
+        painter.setBrush(QBrush(QColor(185, 28, 28, 230)))
+        painter.setPen(QPen(QColor("#fca5a5"), 1.5))
+        painter.drawRoundedRect(banner_rect, 6, 6)
+
+        painter.setPen(QPen(QColor("#ffffff")))
+        painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        msg = f"⚠️ INSUFFICIENT LIGHT ({self._current_brightness:.1f}% < {self._min_brightness_threshold:.0f}%) — SCAN CAPTURE BLOCKED"
+        painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, msg)

@@ -4,10 +4,11 @@ Supports MySQL 8.0+ with automatic SQLite local fallback for seamless operation.
 Includes full schema for Subjects, Templates, Barcodes, Paper Codes, Projects, Configurations, and PDF Records.
 """
 
+import datetime
 import logging
 import os
 import sqlite3
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from .db_config import DB_CONFIG
 
@@ -172,8 +173,92 @@ class DatabaseManager:
                 """)
 
                 cursor.execute("""
+                CREATE TABLE IF NOT EXISTS ScanningMachines (
+                    MachineId CHAR(36) PRIMARY KEY,
+                    MachineName VARCHAR(100),
+                    IPAddress VARCHAR(45),
+                    IsActive BOOLEAN DEFAULT TRUE,
+                    RegisteredAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    LastSeenAt DATETIME NULL
+                );
+                """)
+
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS operators (
+                    id CHAR(36) PRIMARY KEY,
+                    name VARCHAR(255) NOT NULL,
+                    email VARCHAR(255) NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+                """)
+
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS booklet_configs (
+                    id CHAR(36) PRIMARY KEY,
+                    config_name VARCHAR(255) NOT NULL,
+                    total_pages INT NOT NULL DEFAULT 32,
+                    roi_x_start FLOAT DEFAULT 0.0,
+                    roi_x_end FLOAT DEFAULT 1.0,
+                    roi_y_start FLOAT DEFAULT 0.0,
+                    roi_y_end FLOAT DEFAULT 1.0,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+                """)
+
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS scan_sessions (
+                    id CHAR(36) PRIMARY KEY,
+                    machine_id CHAR(36) NOT NULL,
+                    operator_id CHAR(36) NULL,
+                    booklet_config_id CHAR(36) NULL,
+                    project_id INT NULL,
+                    paper_id INT NULL,
+                    status VARCHAR(50) DEFAULT 'COMPLETED',
+                    started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    INDEX idx_ss_machine_id (machine_id),
+                    INDEX idx_ss_project_id (project_id),
+                    INDEX idx_ss_paper_id (paper_id)
+                );
+                """)
+
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS booklets (
+                    id CHAR(36) PRIMARY KEY,
+                    session_id CHAR(36),
+                    total_pages_expected INT DEFAULT 32,
+                    candidate_ref VARCHAR(255),
+                    total_pages_received INT,
+                    status VARCHAR(50) DEFAULT 'COMPLETED',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    completed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    INDEX idx_booklets_session (session_id),
+                    INDEX idx_booklets_cand_ref (candidate_ref)
+                );
+                """)
+
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS generated_pdfs (
+                    id CHAR(36) PRIMARY KEY,
+                    booklet_id CHAR(36),
+                    project_id INT NULL,
+                    paper_id INT NULL,
+                    pdf_path TEXT NOT NULL,
+                    page_count INT NOT NULL,
+                    sha256_checksum CHAR(64) NOT NULL,
+                    file_size_bytes BIGINT NOT NULL,
+                    xmp_metadata TEXT,
+                    generated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    INDEX idx_gen_pdf_booklet (booklet_id),
+                    INDEX idx_gen_pdf_proj (project_id),
+                    INDEX idx_gen_pdf_paper (paper_id)
+                );
+                """)
+
+                cursor.execute("""
                 CREATE TABLE IF NOT EXISTS pdf_records (
                     id INT AUTO_INCREMENT PRIMARY KEY,
+                    project_id INT DEFAULT NULL,
+                    paper_id INT DEFAULT NULL,
                     pdf_name VARCHAR(255) NOT NULL,
                     pdf_location TEXT NOT NULL,
                     generated_barcode VARCHAR(255) NOT NULL,
@@ -182,7 +267,9 @@ class DatabaseManager:
                     status VARCHAR(50) DEFAULT 'VALID',
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     INDEX idx_pdf_generated_barcode (generated_barcode),
-                    INDEX idx_pdf_inbuilt_barcode (inbuilt_barcode)
+                    INDEX idx_pdf_inbuilt_barcode (inbuilt_barcode),
+                    INDEX idx_pdf_project_id (project_id),
+                    INDEX idx_pdf_paper_id (paper_id)
                 );
                 """)
 
@@ -291,8 +378,84 @@ class DatabaseManager:
                 """)
 
                 cursor.execute("""
+                CREATE TABLE IF NOT EXISTS ScanningMachines (
+                    MachineId TEXT PRIMARY KEY,
+                    MachineName TEXT,
+                    IPAddress TEXT,
+                    IsActive INTEGER DEFAULT 1,
+                    RegisteredAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    LastSeenAt DATETIME NULL
+                );
+                """)
+
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS operators (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    email TEXT,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+                """)
+
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS booklet_configs (
+                    id TEXT PRIMARY KEY,
+                    config_name TEXT NOT NULL,
+                    total_pages INTEGER NOT NULL DEFAULT 32,
+                    roi_x_start REAL DEFAULT 0.0,
+                    roi_x_end REAL DEFAULT 1.0,
+                    roi_y_start REAL DEFAULT 0.0,
+                    roi_y_end REAL DEFAULT 1.0,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+                """)
+
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS scan_sessions (
+                    id TEXT PRIMARY KEY,
+                    machine_id TEXT NOT NULL,
+                    operator_id TEXT,
+                    booklet_config_id TEXT,
+                    project_id INTEGER,
+                    paper_id INTEGER,
+                    status TEXT DEFAULT 'COMPLETED',
+                    started_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+                """)
+
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS booklets (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT,
+                    total_pages_expected INTEGER DEFAULT 32,
+                    candidate_ref TEXT,
+                    total_pages_received INTEGER,
+                    status TEXT DEFAULT 'COMPLETED',
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    completed_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+                """)
+
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS generated_pdfs (
+                    id TEXT PRIMARY KEY,
+                    booklet_id TEXT,
+                    project_id INTEGER,
+                    paper_id INTEGER,
+                    pdf_path TEXT NOT NULL,
+                    page_count INTEGER NOT NULL,
+                    sha256_checksum TEXT NOT NULL,
+                    file_size_bytes INTEGER NOT NULL,
+                    xmp_metadata TEXT,
+                    generated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+                """)
+
+                cursor.execute("""
                 CREATE TABLE IF NOT EXISTS pdf_records (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id INTEGER DEFAULT NULL,
+                    paper_id INTEGER DEFAULT NULL,
                     pdf_name TEXT NOT NULL,
                     pdf_location TEXT NOT NULL,
                     generated_barcode TEXT NOT NULL,
@@ -385,6 +548,53 @@ class DatabaseManager:
                     cursor.execute("SHOW COLUMNS FROM barcode_configurations LIKE 'CustomFormat'")
                     if not cursor.fetchone():
                         cursor.execute("ALTER TABLE barcode_configurations ADD COLUMN CustomFormat VARCHAR(255) DEFAULT '{PREFIX}-{BOOKLET_ID}-P{PAGE:02d}'")
+
+                    # Check pdf_records for project_id, paper_id, total_pages, status
+                    cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'project_id'")
+                    if not cursor.fetchone():
+                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN project_id INT DEFAULT NULL")
+                    cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'paper_id'")
+                    if not cursor.fetchone():
+                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN paper_id INT DEFAULT NULL")
+                    cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'total_pages'")
+                    if not cursor.fetchone():
+                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN total_pages INT DEFAULT 0")
+                    cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'status'")
+                    if not cursor.fetchone():
+                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN status VARCHAR(50) DEFAULT 'VALID'")
+
+                    # Check scan_sessions for machine_id, project_id, paper_id and loosen exam_batch_id
+                    try:
+                        cursor.execute("SHOW COLUMNS FROM scan_sessions LIKE 'machine_id'")
+                        if not cursor.fetchone():
+                            cursor.execute("ALTER TABLE scan_sessions ADD COLUMN machine_id VARCHAR(36) DEFAULT NULL")
+                        cursor.execute("SHOW COLUMNS FROM scan_sessions LIKE 'project_id'")
+                        if not cursor.fetchone():
+                            cursor.execute("ALTER TABLE scan_sessions ADD COLUMN project_id INT DEFAULT NULL")
+                        cursor.execute("SHOW COLUMNS FROM scan_sessions LIKE 'paper_id'")
+                        if not cursor.fetchone():
+                            cursor.execute("ALTER TABLE scan_sessions ADD COLUMN paper_id INT DEFAULT NULL")
+                        try:
+                            cursor.execute("ALTER TABLE scan_sessions MODIFY COLUMN exam_batch_id VARCHAR(36) NULL DEFAULT NULL")
+                        except Exception:
+                            pass
+                        try:
+                            cursor.execute("ALTER TABLE scan_sessions MODIFY COLUMN integration_path VARCHAR(50) NULL DEFAULT ''")
+                        except Exception:
+                            pass
+                    except Exception as e_ss:
+                        logger.debug(f"scan_sessions migration adjust: {e_ss}")
+
+                    # Check generated_pdfs for project_id and paper_id
+                    try:
+                        cursor.execute("SHOW COLUMNS FROM generated_pdfs LIKE 'project_id'")
+                        if not cursor.fetchone():
+                            cursor.execute("ALTER TABLE generated_pdfs ADD COLUMN project_id INT DEFAULT NULL")
+                        cursor.execute("SHOW COLUMNS FROM generated_pdfs LIKE 'paper_id'")
+                        if not cursor.fetchone():
+                            cursor.execute("ALTER TABLE generated_pdfs ADD COLUMN paper_id INT DEFAULT NULL")
+                    except Exception as e_gp:
+                        logger.debug(f"generated_pdfs migration adjust: {e_gp}")
                 else:
                     cursor.execute("PRAGMA table_info(project_configuration)")
                     cols = [row[1] for row in cursor.fetchall()]
@@ -410,6 +620,29 @@ class DatabaseManager:
                         cursor.execute("ALTER TABLE barcode_configurations ADD COLUMN Position TEXT DEFAULT 'TOP_RIGHT'")
                     if "CustomFormat" not in bc_cols:
                         cursor.execute("ALTER TABLE barcode_configurations ADD COLUMN CustomFormat TEXT DEFAULT '{PREFIX}-{BOOKLET_ID}-P{PAGE:02d}'")
+
+                    cursor.execute("PRAGMA table_info(pdf_records)")
+                    pdf_cols = [row[1] for row in cursor.fetchall()]
+                    if "project_id" not in pdf_cols:
+                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN project_id INTEGER DEFAULT NULL")
+                    if "paper_id" not in pdf_cols:
+                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN paper_id INTEGER DEFAULT NULL")
+
+                    cursor.execute("PRAGMA table_info(scan_sessions)")
+                    ss_cols = [row[1] for row in cursor.fetchall()]
+                    if "machine_id" not in ss_cols:
+                        cursor.execute("ALTER TABLE scan_sessions ADD COLUMN machine_id TEXT DEFAULT NULL")
+                    if "project_id" not in ss_cols:
+                        cursor.execute("ALTER TABLE scan_sessions ADD COLUMN project_id INTEGER DEFAULT NULL")
+                    if "paper_id" not in ss_cols:
+                        cursor.execute("ALTER TABLE scan_sessions ADD COLUMN paper_id INTEGER DEFAULT NULL")
+
+                    cursor.execute("PRAGMA table_info(generated_pdfs)")
+                    gp_cols = [row[1] for row in cursor.fetchall()]
+                    if "project_id" not in gp_cols:
+                        cursor.execute("ALTER TABLE generated_pdfs ADD COLUMN project_id INTEGER DEFAULT NULL")
+                    if "paper_id" not in gp_cols:
+                        cursor.execute("ALTER TABLE generated_pdfs ADD COLUMN paper_id INTEGER DEFAULT NULL")
             except Exception as e:
                 logger.warning(f"Migration column check: {e}")
 
@@ -1019,53 +1252,102 @@ class DatabaseManager:
     # -------------------------------------------------------------
     # PDF Records & Audit Trail
     # -------------------------------------------------------------
-    def _ensure_session_and_booklet(self, cursor, candidate_ref: str, total_pages: int = 32) -> str:
-        """Ensures active operator, exam_batch, booklet_config, scan_session, and creates a booklet entry."""
+    def _ensure_session_and_booklet(
+        self,
+        cursor,
+        candidate_ref: str,
+        total_pages: int = 32,
+        project_id: Optional[Union[str, int]] = None,
+        paper_id: Optional[Union[str, int]] = None
+    ) -> str:
+        """Ensures active operator, booklet_config, scan_session (with machine_id, project_id, paper_id), and creates a booklet entry."""
         import uuid
-        # 1. Operator
+
+        # 1. Operator (Independent human operator, not bound to machine_id)
         cursor.execute("SELECT id FROM operators LIMIT 1")
         op_row = cursor.fetchone()
         if not op_row:
             op_id = str(uuid.uuid4())
-            cursor.execute("INSERT INTO operators (id, name, email, workstation_id, created_at) VALUES (%s, %s, %s, %s, NOW())",
-                           (op_id, "Scanner Operator", "scanner@osm.local", "WORKSTATION-01"))
+            try:
+                cursor.execute(
+                    "INSERT INTO operators (id, name, email, created_at) VALUES (%s, %s, %s, NOW())",
+                    (op_id, "Scanner Operator", "scanner@osm.local")
+                )
+            except Exception:
+                cursor.execute(
+                    "INSERT INTO operators (id, name, email, workstation_id, created_at) VALUES (%s, %s, %s, %s, NOW())",
+                    (op_id, "Scanner Operator", "scanner@osm.local", "OPERATOR")
+                )
         else:
             op_id = op_row[0] if isinstance(op_row, (tuple, list)) else op_row['id']
 
-        # 2. Exam Batch
-        cursor.execute("SELECT id FROM exam_batches LIMIT 1")
-        eb_row = cursor.fetchone()
-        if not eb_row:
-            eb_id = str(uuid.uuid4())
-            cursor.execute("INSERT INTO exam_batches (id, exam_code, exam_title, status, created_at) VALUES (%s, %s, %s, %s, NOW())",
-                           (eb_id, "EXAM-2026-MAIN", "Annual Examination 2026", "ACTIVE"))
-        else:
-            eb_id = eb_row[0] if isinstance(eb_row, (tuple, list)) else eb_row['id']
-
-        # 3. Booklet Config
+        # 2. Booklet Config (Booklet format specifications - no legacy integration_path)
         cursor.execute("SELECT id FROM booklet_configs LIMIT 1")
         bc_row = cursor.fetchone()
         if not bc_row:
             bc_id = str(uuid.uuid4())
-            cursor.execute("INSERT INTO booklet_configs (id, config_name, total_pages, roi_x_start, roi_x_end, roi_y_start, roi_y_end, integration_path, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())",
-                           (bc_id, "Standard Booklet", total_pages, 0.0, 1.0, 0.0, 1.0, "PATH_A"))
+            try:
+                cursor.execute(
+                    "INSERT INTO booklet_configs (id, config_name, total_pages, roi_x_start, roi_x_end, roi_y_start, roi_y_end, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())",
+                    (bc_id, "Standard Booklet", total_pages, 0.0, 1.0, 0.0, 1.0)
+                )
+            except Exception:
+                cursor.execute(
+                    "INSERT INTO booklet_configs (id, config_name, total_pages, roi_x_start, roi_x_end, roi_y_start, roi_y_end, integration_path, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())",
+                    (bc_id, "Standard Booklet", total_pages, 0.0, 1.0, 0.0, 1.0, "")
+                )
         else:
             bc_id = bc_row[0] if isinstance(bc_row, (tuple, list)) else bc_row['id']
 
-        # 4. Scan Session
-        cursor.execute("SELECT id FROM scan_sessions LIMIT 1")
+        # 3. Machine ID from persistent machine identity service
+        machine_id = "UNKNOWN-MACHINE"
+        try:
+            from services.machine_service import machine_service
+            machine_id = machine_service.machine_id or "UNKNOWN-MACHINE"
+        except Exception:
+            pass
+
+        # 4. Scan Session (Includes machine_id, operator_id, project_id, paper_id - NO exam_batch_id, NO integration_path)
+        cursor.execute("SELECT id FROM scan_sessions WHERE machine_id = %s LIMIT 1", (machine_id,))
         ss_row = cursor.fetchone()
         if not ss_row:
+            cursor.execute("SELECT id FROM scan_sessions LIMIT 1")
+            ss_row = cursor.fetchone()
+
+        if not ss_row:
             ss_id = str(uuid.uuid4())
-            cursor.execute("INSERT INTO scan_sessions (id, exam_batch_id, operator_id, booklet_config_id, integration_path, status, started_at) VALUES (%s, %s, %s, %s, %s, %s, NOW())",
-                           (ss_id, eb_id, op_id, bc_id, "PATH_A", "COMPLETED"))
+            try:
+                cursor.execute(
+                    "INSERT INTO scan_sessions (id, machine_id, operator_id, booklet_config_id, project_id, paper_id, status, started_at) VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())",
+                    (ss_id, machine_id, op_id, bc_id, project_id, paper_id, "COMPLETED")
+                )
+            except Exception:
+                try:
+                    cursor.execute(
+                        "INSERT INTO scan_sessions (id, machine_id, operator_id, booklet_config_id, status, started_at) VALUES (%s, %s, %s, %s, %s, NOW())",
+                        (ss_id, machine_id, op_id, bc_id, "COMPLETED")
+                    )
+                except Exception:
+                    cursor.execute(
+                        "INSERT INTO scan_sessions (id, exam_batch_id, operator_id, booklet_config_id, integration_path, status, started_at) VALUES (%s, %s, %s, %s, %s, %s, NOW())",
+                        (ss_id, machine_id, op_id, bc_id, "", "COMPLETED")
+                    )
         else:
             ss_id = ss_row[0] if isinstance(ss_row, (tuple, list)) else ss_row['id']
+            try:
+                cursor.execute(
+                    "UPDATE scan_sessions SET machine_id = %s, project_id = COALESCE(project_id, %s), paper_id = COALESCE(paper_id, %s) WHERE id = %s",
+                    (machine_id, project_id, paper_id, ss_id)
+                )
+            except Exception:
+                pass
 
         # 5. Booklet
         booklet_id = str(uuid.uuid4())
-        cursor.execute("INSERT INTO booklets (id, session_id, total_pages_expected, candidate_ref, total_pages_received, status, created_at, completed_at) VALUES (%s, %s, %s, %s, %s, %s, NOW(), NOW())",
-                       (booklet_id, ss_id, total_pages, candidate_ref, total_pages, "COMPLETED"))
+        cursor.execute(
+            "INSERT INTO booklets (id, session_id, total_pages_expected, candidate_ref, total_pages_received, status, created_at, completed_at) VALUES (%s, %s, %s, %s, %s, %s, NOW(), NOW())",
+            (booklet_id, ss_id, total_pages, candidate_ref, total_pages, "COMPLETED")
+        )
         return booklet_id
 
     @staticmethod
@@ -1094,6 +1376,8 @@ class DatabaseManager:
         inbuilt_barcode: Optional[str] = None,
         total_pages: int = 0,
         status: str = "VALID",
+        project_id: Optional[Union[int, str]] = None,
+        paper_id: Optional[Union[int, str]] = None,
         project_paper_id: Optional[int] = None,
         roll_number: Optional[str] = None,
         remarks: Optional[str] = None
@@ -1103,6 +1387,34 @@ class DatabaseManager:
         rec_id = 0
         db_pdf_location = self.format_relative_db_path(pdf_location)
         try:
+            # Resolve ProjectId and PaperId
+            p_id = None
+            if project_id is not None and str(project_id).strip():
+                try:
+                    p_id = int(project_id)
+                except Exception:
+                    p_id = None
+
+            pap_id = None
+            if paper_id is not None and str(paper_id).strip():
+                try:
+                    pap_id = int(paper_id)
+                except Exception:
+                    pap_id = None
+            elif project_paper_id is not None:
+                pap_id = int(project_paper_id)
+
+            if p_id is None or pap_id is None:
+                try:
+                    active_cfg = self.get_project_configuration()
+                    if active_cfg:
+                        if p_id is None and active_cfg.get("ProjectId"):
+                            p_id = int(active_cfg.get("ProjectId"))
+                        if pap_id is None and active_cfg.get("PaperId"):
+                            pap_id = int(active_cfg.get("PaperId"))
+                except Exception:
+                    pass
+
             # 1. If on MySQL, also populate generated_pdfs table
             if self.is_mysql:
                 try:
@@ -1114,34 +1426,36 @@ class DatabaseManager:
                         with open(pdf_location, "rb") as f:
                             sha256 = hashlib.sha256(f.read()).hexdigest()
 
-                    booklet_id = self._ensure_session_and_booklet(cursor, candidate_ref=generated_barcode, total_pages=total_pages or 32)
+                    booklet_id = self._ensure_session_and_booklet(
+                        cursor, candidate_ref=generated_barcode, total_pages=total_pages or 32,
+                        project_id=p_id, paper_id=pap_id
+                    )
                     meta = json.dumps({
                         "generated_barcode": generated_barcode,
                         "inbuilt_barcode": inbuilt_barcode,
                         "filename": pdf_name,
-                        "status": status
+                        "status": status,
+                        "project_id": p_id,
+                        "paper_id": pap_id
                     })
                     gen_pdf_id = str(uuid.uuid4())
-                    cursor.execute(
-                        "INSERT INTO generated_pdfs (id, booklet_id, pdf_path, page_count, sha256_checksum, file_size_bytes, xmp_metadata, generated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())",
-                        (gen_pdf_id, booklet_id, norm_path, total_pages, sha256, file_size, meta)
-                    )
+                    try:
+                        cursor.execute(
+                            "INSERT INTO generated_pdfs (id, booklet_id, project_id, paper_id, pdf_path, page_count, sha256_checksum, file_size_bytes, xmp_metadata, generated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())",
+                            (gen_pdf_id, booklet_id, p_id, pap_id, norm_path, total_pages, sha256, file_size, meta)
+                        )
+                    except Exception:
+                        cursor.execute(
+                            "INSERT INTO generated_pdfs (id, booklet_id, pdf_path, page_count, sha256_checksum, file_size_bytes, xmp_metadata, generated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())",
+                            (gen_pdf_id, booklet_id, norm_path, total_pages, sha256, file_size, meta)
+                        )
                 except Exception as ex:
                     logger.warning(f"Could not insert into generated_pdfs: {ex}")
 
             # 2. Insert into Scripts table (C# EF Core API.Models.Script mapping)
             try:
                 clean_url = db_pdf_location
-                p_paper_id = project_paper_id
-                if p_paper_id is None:
-                    try:
-                        active_cfg = self.get_project_configuration()
-                        if active_cfg:
-                            p_paper_id = active_cfg.get("PaperId") or active_cfg.get("ProjectConfigId") or 1
-                        else:
-                            p_paper_id = 1
-                    except Exception:
-                        p_paper_id = 1
+                p_paper_id = pap_id if pap_id is not None else 1
 
                 script_status = "pending" if status.upper() in ["VALID", "SUCCESS", "PENDING"] else status.lower()
                 r_num = roll_number if roll_number else (inbuilt_barcode if inbuilt_barcode else None)
@@ -1208,15 +1522,24 @@ class DatabaseManager:
                 except Exception as ex2:
                     logger.debug(f"Fallback insert into scripts failed: {ex2}")
 
-            # 3. Insert into pdf_records
+            # 3. Insert into pdf_records with project_id and paper_id
             placeholder = "%s" if self.is_mysql else "?"
             ts_now = "NOW()" if self.is_mysql else "CURRENT_TIMESTAMP"
-            sql = f"""
-            INSERT INTO pdf_records 
-            (pdf_name, pdf_location, generated_barcode, inbuilt_barcode, total_pages, status, created_at)
-            VALUES ({', '.join([placeholder]*6)}, {ts_now})
-            """
-            cursor.execute(sql, (pdf_name, db_pdf_location, generated_barcode, inbuilt_barcode, total_pages, status))
+            try:
+                sql = f"""
+                INSERT INTO pdf_records 
+                (project_id, paper_id, pdf_name, pdf_location, generated_barcode, inbuilt_barcode, total_pages, status, created_at)
+                VALUES ({', '.join([placeholder]*8)}, {ts_now})
+                """
+                cursor.execute(sql, (p_id, pap_id, pdf_name, db_pdf_location, generated_barcode, inbuilt_barcode, total_pages, status))
+            except Exception:
+                sql = f"""
+                INSERT INTO pdf_records 
+                (pdf_name, pdf_location, generated_barcode, inbuilt_barcode, total_pages, status, created_at)
+                VALUES ({', '.join([placeholder]*6)}, {ts_now})
+                """
+                cursor.execute(sql, (pdf_name, db_pdf_location, generated_barcode, inbuilt_barcode, total_pages, status))
+
             conn.commit()
             rec_id = cursor.lastrowid
             return rec_id
@@ -1753,6 +2076,141 @@ class DatabaseManager:
             ]
         }
         return DESKTOP_MODULES
+
+    # -------------------------------------------------------------
+    # Scanning Machines Registration & Identity
+    # -------------------------------------------------------------
+    def register_or_update_machine(self, machine_id: str, machine_name: str, ip_address: str) -> Dict[str, Any]:
+        """
+        Registers a scanning machine on first run/install or updates its IP, name, and LastSeenAt.
+        Returns the registered machine record.
+        """
+        conn = self.get_raw_connection()
+        cursor = conn.cursor()
+        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            check_sql = (
+                "SELECT MachineId, MachineName, IPAddress, IsActive, RegisteredAt, LastSeenAt FROM ScanningMachines WHERE MachineId = %s"
+                if self.is_mysql
+                else "SELECT MachineId, MachineName, IPAddress, IsActive, RegisteredAt, LastSeenAt FROM ScanningMachines WHERE MachineId = ?"
+            )
+            cursor.execute(check_sql, (machine_id,))
+            row = cursor.fetchone()
+
+            if row:
+                # Update existing machine record
+                upd_sql = (
+                    """
+                    UPDATE ScanningMachines 
+                    SET MachineName = %s, IPAddress = %s, LastSeenAt = %s 
+                    WHERE MachineId = %s
+                    """
+                    if self.is_mysql
+                    else """
+                    UPDATE ScanningMachines 
+                    SET MachineName = ?, IPAddress = ?, LastSeenAt = ? 
+                    WHERE MachineId = ?
+                    """
+                )
+                cursor.execute(upd_sql, (machine_name, ip_address, now, machine_id))
+            else:
+                # Register new machine record
+                ins_sql = (
+                    """
+                    INSERT INTO ScanningMachines (MachineId, MachineName, IPAddress, IsActive, RegisteredAt, LastSeenAt)
+                    VALUES (%s, %s, %s, 1, %s, %s)
+                    """
+                    if self.is_mysql
+                    else """
+                    INSERT INTO ScanningMachines (MachineId, MachineName, IPAddress, IsActive, RegisteredAt, LastSeenAt)
+                    VALUES (?, ?, ?, 1, ?, ?)
+                    """
+                )
+                cursor.execute(ins_sql, (machine_id, machine_name, ip_address, now, now))
+
+            conn.commit()
+            return self.get_machine_by_id(machine_id) or {}
+        except Exception as e:
+            logger.error(f"Error registering scanning machine: {e}")
+            return {}
+        finally:
+            cursor.close()
+            conn.close()
+
+    def get_machine_by_id(self, machine_id: str) -> Optional[Dict[str, Any]]:
+        """Fetches scanning machine details by MachineId."""
+        conn = self.get_raw_connection()
+        cursor = conn.cursor()
+        try:
+            sql = (
+                "SELECT MachineId, MachineName, IPAddress, IsActive, RegisteredAt, LastSeenAt FROM ScanningMachines WHERE MachineId = %s"
+                if self.is_mysql
+                else "SELECT MachineId, MachineName, IPAddress, IsActive, RegisteredAt, LastSeenAt FROM ScanningMachines WHERE MachineId = ?"
+            )
+            cursor.execute(sql, (machine_id,))
+            row = cursor.fetchone()
+            if not row:
+                return None
+            return {
+                "MachineId": row[0],
+                "MachineName": row[1],
+                "IPAddress": row[2],
+                "IsActive": bool(row[3]),
+                "RegisteredAt": str(row[4]),
+                "LastSeenAt": str(row[5]) if row[5] else None
+            }
+        except Exception as e:
+            logger.error(f"Error fetching machine by id: {e}")
+            return None
+        finally:
+            cursor.close()
+            conn.close()
+
+    def update_machine_last_seen(self, machine_id: str) -> bool:
+        """Updates the LastSeenAt timestamp for a registered scanning machine."""
+        conn = self.get_raw_connection()
+        cursor = conn.cursor()
+        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            sql = (
+                "UPDATE ScanningMachines SET LastSeenAt = %s WHERE MachineId = %s"
+                if self.is_mysql
+                else "UPDATE ScanningMachines SET LastSeenAt = ? WHERE MachineId = ?"
+            )
+            cursor.execute(sql, (now, machine_id))
+            conn.commit()
+            return True
+        except Exception as e:
+            logger.debug(f"Error updating machine last seen: {e}")
+            return False
+        finally:
+            cursor.close()
+            conn.close()
+
+    def get_all_scanning_machines(self) -> List[Dict[str, Any]]:
+        """Retrieves all registered scanning machines."""
+        conn = self.get_raw_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute("SELECT MachineId, MachineName, IPAddress, IsActive, RegisteredAt, LastSeenAt FROM ScanningMachines ORDER BY RegisteredAt DESC")
+            rows = cursor.fetchall()
+            machines = []
+            for r in rows:
+                machines.append({
+                    "MachineId": r[0],
+                    "MachineName": r[1],
+                    "IPAddress": r[2],
+                    "IsActive": bool(r[3]),
+                    "RegisteredAt": str(r[4]),
+                    "LastSeenAt": str(r[5]) if r[5] else None
+                })
+            return machines
+        except Exception as e:
+            logger.error(f"Error fetching scanning machines: {e}")
+            return []
+        finally:
+            cursor.close()
+            conn.close()
 
 
 

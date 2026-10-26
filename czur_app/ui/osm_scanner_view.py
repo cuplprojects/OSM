@@ -1933,6 +1933,7 @@ class OSMScannerView(QWidget):
         )
 
         if success:
+            proj_id = self.combo_project.currentData() if hasattr(self, 'combo_project') else None
             paper_id = self.combo_paper_code.currentData() if hasattr(self, 'combo_paper_code') else None
             self.db.insert_pdf_record(
                 pdf_name=f"{final_bc}.pdf",
@@ -1941,6 +1942,8 @@ class OSMScannerView(QWidget):
                 inbuilt_barcode=self.live_candidate_barcode,
                 total_pages=len(self.live_booklet_images),
                 status="VALID",
+                project_id=proj_id,
+                paper_id=paper_id,
                 project_paper_id=paper_id
             )
             self._refresh_records()

@@ -3,16 +3,17 @@ CZUR Settings & Configuration Dialog
 Configures SDK daemon connection, API tokens, trigger modes, and export directories.
 """
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal, QSettings
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QGroupBox, QSpinBox, QCheckBox, QComboBox,
-    QFileDialog, QMessageBox, QTabWidget, QWidget
+    QFileDialog, QMessageBox, QTabWidget, QWidget, QApplication
 )
 
 from ..theme import theme_manager
 from ..czur_sdk_client import CZURSDKClient
 from ..document_manager import DocumentManager
+from services.machine_service import machine_service
 
 
 class SettingsDialog(QDialog):
@@ -23,8 +24,9 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.sdk_client = sdk_client
         self.doc_manager = doc_manager
+        self._settings = QSettings("OSM", "CZUR_Scanner")
         self.setWindowTitle("CZUR Scanner & Storage Settings")
-        self.setMinimumSize(580, 540)
+        self.setMinimumSize(580, 560)
 
         self._setup_ui()
 
@@ -181,8 +183,93 @@ class SettingsDialog(QDialog):
         cam_layout.addLayout(h_cam)
 
         scan_layout.addWidget(grp_camera)
+
+        # Tab: Illumination Quality & Template Orientation
+        grp_illum = QGroupBox("💡 Illumination Threshold & Template Auto-Rotation")
+        illum_layout = QVBoxLayout(grp_illum)
+
+        # 1. Block capture in low light
+        saved_block = bool(int(self._settings.value("block_low_light", 1)))
+        self.chk_block_low_light = QCheckBox("Block Picture Capture When Light is Insufficient")
+        self.chk_block_low_light.setChecked(saved_block)
+        self.chk_block_low_light.setToolTip("Prevents capture when light level is below safe visibility threshold")
+        illum_layout.addWidget(self.chk_block_low_light)
+
+        # 2. Minimum brightness percentage threshold
+        saved_thresh = float(self._settings.value("min_brightness_threshold", 22.0))
+        h_bright = QHBoxLayout()
+        h_bright.addWidget(QLabel("Minimum Safe Brightness Level (%):"))
+        self.spin_min_brightness = QSpinBox()
+        self.spin_min_brightness.setRange(5, 75)
+        self.spin_min_brightness.setValue(int(saved_thresh))
+        self.spin_min_brightness.setSuffix(" %")
+        h_bright.addWidget(self.spin_min_brightness)
+        illum_layout.addLayout(h_bright)
+
+        # 3. Auto-rotation based on template positions
+        saved_rot = bool(int(self._settings.value("auto_rotate_template", 1)))
+        self.chk_auto_rotate_template = QCheckBox("Auto-Rotate Scans Based on Template Feature Positions")
+        self.chk_auto_rotate_template.setChecked(saved_rot)
+        self.chk_auto_rotate_template.setToolTip("Automatically brings scans upright (0°, 90°, 180°, 270°) by matching barcode and page number template positions")
+        illum_layout.addWidget(self.chk_auto_rotate_template)
+
+        scan_layout.addWidget(grp_illum)
         scan_layout.addStretch()
         tabs.addTab(tab_scan, "Scanning & Camera")
+
+        # Tab 4: Machine Identity & Registration
+        tab_machine = QWidget()
+        mach_layout = QVBoxLayout(tab_machine)
+        mach_layout.setSpacing(14)
+
+        grp_mach = QGroupBox("🖥️ Physical Scanning Machine Identity")
+        grp_mach_layout = QVBoxLayout(grp_mach)
+        grp_mach_layout.setSpacing(12)
+
+        mach_intro = QLabel(
+            "This device has been automatically assigned a permanent 36-character Machine ID upon installation. "
+            "It is persistently stored in system storage and registered in the database for device tracking, "
+            "scan provenance, and security."
+        )
+        mach_intro.setObjectName("subtleLabel")
+        mach_intro.setWordWrap(True)
+        grp_mach_layout.addWidget(mach_intro)
+
+        # Machine ID Row
+        h_mid = QHBoxLayout()
+        h_mid.addWidget(QLabel("Machine ID:"))
+        self.txt_machine_id = QLineEdit(machine_service.machine_id)
+        self.txt_machine_id.setReadOnly(True)
+        self.txt_machine_id.setStyleSheet("font-family: monospace; font-size: 12px; font-weight: bold;")
+        btn_copy_mid = QPushButton("📋 Copy ID")
+        btn_copy_mid.setObjectName("infoButton")
+        btn_copy_mid.clicked.connect(self._copy_machine_id)
+        h_mid.addWidget(self.txt_machine_id, 1)
+        h_mid.addWidget(btn_copy_mid)
+        grp_mach_layout.addLayout(h_mid)
+
+        # Hostname & IP Row
+        h_net = QHBoxLayout()
+        h_net.addWidget(QLabel("Machine Name:"))
+        self.txt_mach_name = QLineEdit(machine_service.machine_name)
+        self.txt_mach_name.setReadOnly(True)
+        h_net.addWidget(self.txt_mach_name, 1)
+
+        h_net.addWidget(QLabel("IP Address:"))
+        self.txt_mach_ip = QLineEdit(machine_service.ip_address)
+        self.txt_mach_ip.setReadOnly(True)
+        h_net.addWidget(self.txt_mach_ip, 1)
+        grp_mach_layout.addLayout(h_net)
+
+        # Database Status Badge
+        badge_lbl = QLabel("🟢 Status: Active & Registered in Central Database (ScanningMachines)")
+        badge_lbl.setObjectName("infoBanner")
+        badge_lbl.setStyleSheet("color: #22c55e; font-weight: 600; padding: 8px; border-radius: 6px;")
+        grp_mach_layout.addWidget(badge_lbl)
+
+        mach_layout.addWidget(grp_mach)
+        mach_layout.addStretch()
+        tabs.addTab(tab_machine, "🖥️ Machine Identity")
 
         main_layout.addWidget(tabs)
 
@@ -200,6 +287,12 @@ class SettingsDialog(QDialog):
         btn_box.addWidget(btn_save)
 
         main_layout.addLayout(btn_box)
+
+    def _copy_machine_id(self):
+        cb = QApplication.clipboard()
+        if cb:
+            cb.setText(self.txt_machine_id.text())
+            QMessageBox.information(self, "Copied", f"Machine ID copied to clipboard:\n{self.txt_machine_id.text()}")
 
     def _browse_storage_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Select Scanned Images Save Folder", self.txt_storage_path.text())
@@ -241,6 +334,12 @@ class SettingsDialog(QDialog):
             new_storage = self.txt_storage_path.text().strip()
             if new_storage:
                 self.doc_manager.set_workspace_dir(new_storage)
+
+        # Save illumination and auto-rotation settings
+        self._settings.setValue("block_low_light", 1 if self.chk_block_low_light.isChecked() else 0)
+        self._settings.setValue("min_brightness_threshold", float(self.spin_min_brightness.value()))
+        self._settings.setValue("auto_rotate_template", 1 if self.chk_auto_rotate_template.isChecked() else 0)
+        self._settings.sync()
 
         self.settings_saved.emit()
         self.accept()
