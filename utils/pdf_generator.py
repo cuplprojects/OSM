@@ -2,7 +2,7 @@
 OSM Scanner PDF Generator & Barcode Stamper
 Assembles verified booklet scans into standardized, encrypted/signed, multi-page PDFs
 with template margin cropping, starting confidential blur masking, every-page barcode stamping,
-and MySQL/SQLite database audit trail logging.
+and MySQL database audit trail logging.
 """
 
 import io
@@ -644,8 +644,9 @@ class PDFGenerator:
             inbuilt_barcode=detected_inbuilt_bc,
             total_pages=len(images),
             status="VALID",
-            project_paper_id=p_paper_id,
-            project_id=resolved_proj_id
+            project_id=resolved_proj_id,
+            paper_id=resolved_paper_id,
+            project_paper_id=p_paper_id
         )
 
         db_location = db.format_relative_db_path(output_pdf_path)

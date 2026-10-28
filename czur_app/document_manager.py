@@ -104,11 +104,13 @@ class DocumentManager:
         auto_deskew: bool = True,
         auto_crop: bool = True,
         flatten_curve: bool = False,
-        split_double_pages: bool = False
+        split_double_pages: bool = False,
+        template_config: Optional[Dict[str, Any]] = None,
+        auto_rotate_template: bool = True
     ) -> List[ScannedPage]:
         """
         Processes and saves a new scan into the project session.
-        Supports automatic book page splitting.
+        Supports automatic book page splitting and template-based orientation rotation.
         """
         if isinstance(image_input, str):
             raw_img = cv2.imdecode(np.fromfile(image_input, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -129,18 +131,21 @@ class DocumentManager:
             
             # Left Page
             left_page = self._save_single_page(
-                left_raw, f"{timestamp}_left", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve
+                left_raw, f"{timestamp}_left", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
+                template_config=template_config, auto_rotate_template=auto_rotate_template
             )
             created_pages.append(left_page)
             
             # Right Page
             right_page = self._save_single_page(
-                right_raw, f"{timestamp}_right", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve
+                right_raw, f"{timestamp}_right", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
+                template_config=template_config, auto_rotate_template=auto_rotate_template
             )
             created_pages.append(right_page)
         else:
             page = self._save_single_page(
-                raw_img, timestamp, color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve
+                raw_img, timestamp, color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
+                template_config=template_config, auto_rotate_template=auto_rotate_template
             )
             created_pages.append(page)
 
@@ -154,7 +159,9 @@ class DocumentManager:
         remove_fingers: bool,
         auto_deskew: bool,
         auto_crop: bool,
-        flatten_curve: bool
+        flatten_curve: bool,
+        template_config: Optional[Dict[str, Any]] = None,
+        auto_rotate_template: bool = True
     ) -> ScannedPage:
         raw_filename = f"raw_{name_prefix}.jpg"
         proc_filename = f"proc_{name_prefix}.jpg"
@@ -168,14 +175,16 @@ class DocumentManager:
         _, raw_buf = cv2.imencode('.jpg', raw_img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
         raw_buf.tofile(raw_path)
 
-        # Process Image
+        # Process Image with optional template auto-rotation
         proc_img = CZURImageProcessor.process_scanned_image(
             raw_img,
             color_mode=color_mode,
             remove_fingers=remove_fingers,
             auto_deskew=auto_deskew,
             auto_crop=auto_crop,
-            flatten_curve=flatten_curve
+            flatten_curve=flatten_curve,
+            template_config=template_config,
+            auto_rotate_template=auto_rotate_template
         )
         _, proc_buf = cv2.imencode('.jpg', proc_img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
         proc_buf.tofile(proc_path)
