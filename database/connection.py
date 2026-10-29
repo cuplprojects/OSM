@@ -43,8 +43,13 @@ class DatabaseManager:
         return cls._instance
 
     def _trigger_background_sync(self):
-        """No-op: Direct MySQL mode active."""
-        pass
+        """Triggers background synchronization of unsynced pdf_records to the server Scripts table."""
+        try:
+            from .sync_service import get_sync_service
+            get_sync_service().trigger_async_sync()
+        except Exception as ex:
+            logger.debug(f"Background sync trigger note: {ex}")
+
 
     def _init_connection(self):
         """Initializes direct connection to MySQL database."""
@@ -90,19 +95,20 @@ class DatabaseManager:
         return mysql.connector.connect(**self.mysql_config)
 
     def sync_with_mysql(self):
-        """No-op: Direct MySQL mode active."""
-        return {"status": "success", "message": "Direct MySQL mode - no synchronization needed"}
+        """Executes full bidirectional sync: pulls masters (projects, papers, projectpapers) and pushes pdf_records."""
+        from .sync_service import get_sync_service
+        return get_sync_service().sync_all()
+
+    def pull_masters_from_server(self):
+        """Pulls projects, papers, and projectpapers from 2nd DB (server) to 1st DB (desktop)."""
+        from .sync_service import get_sync_service
+        return get_sync_service().pull_masters_from_server()
 
     def get_sync_status(self) -> Dict[str, Any]:
-        """Returns direct MySQL connection status."""
-        return {
-            "mysql_online": True,
-            "mysql_host": self.mysql_config["host"],
-            "total_unsynced": 0,
-            "pending_push": 0,
-            "pending_pull": 0,
-            "last_sync": "Direct MySQL Connection Active"
-        }
+        """Returns background sync status between local desktop DB and remote server DB."""
+        from .sync_service import get_sync_service
+        return get_sync_service().get_sync_status()
+
 
     def _create_tables(self):
         """Initializes database schema according to the OSM Scanner specifications."""
@@ -333,11 +339,15 @@ class DatabaseManager:
                 inbuilt_barcode VARCHAR(255) DEFAULT NULL,
                 total_pages INT DEFAULT 0,
                 status VARCHAR(50) DEFAULT 'VALID',
+                sync_status INT DEFAULT 0,
+                synced_at DATETIME DEFAULT NULL,
+                sync_error TEXT DEFAULT NULL,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 INDEX idx_pdf_generated_barcode (generated_barcode),
                 INDEX idx_pdf_inbuilt_barcode (inbuilt_barcode),
                 INDEX idx_pdf_project_id (project_id),
-                INDEX idx_pdf_paper_id (paper_id)
+                INDEX idx_pdf_paper_id (paper_id),
+                INDEX idx_pdf_sync_status (sync_status)
             );
             """)
 
@@ -353,28 +363,6 @@ class DatabaseManager:
                 UpdatedAt DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
                 INDEX idx_pp_project (ProjectId),
                 INDEX idx_pp_paper (PaperId)
-            );
-            """)
-
-            cursor.execute("""
-            CREATE TABLE IF NOT EXISTS Scripts (
-                Id INT AUTO_INCREMENT PRIMARY KEY,
-                InBuiltBarcode VARCHAR(255) DEFAULT NULL,
-                GeneratedBarcode VARCHAR(255) NOT NULL,
-                ProjectPaperId INT NOT NULL DEFAULT 1,
-                CleanPdfUrl TEXT NOT NULL,
-                Status VARCHAR(50) DEFAULT 'pending',
-                IsReEvaluationRequested BOOLEAN DEFAULT FALSE,
-                RollNumber VARCHAR(100) DEFAULT NULL,
-                TotalMarks DECIMAL(10, 2) DEFAULT 0.00,
-                Percentage DECIMAL(10, 2) DEFAULT 0.00,
-                Remarks TEXT DEFAULT NULL,
-                SubmittedAt DATETIME DEFAULT NULL,
-                CreatedAt DATETIME DEFAULT CURRENT_TIMESTAMP,
-                UpdatedAt DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-                INDEX idx_scripts_gen_bc (GeneratedBarcode),
-                INDEX idx_scripts_inbuilt_bc (InBuiltBarcode),
-                INDEX idx_scripts_paper_id (ProjectPaperId)
             );
             """)
 
@@ -484,7 +472,7 @@ class DatabaseManager:
                 if not cursor.fetchone():
                     cursor.execute("ALTER TABLE operators ADD COLUMN workstation_id VARCHAR(100) DEFAULT 'OPERATOR'")
 
-                # Check pdf_records for project_id, paper_id, total_pages, status, pdf_id
+                # Check pdf_records for project_id, paper_id, total_pages, status, pdf_id, sync_status, synced_at, sync_error
                 cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'project_id'")
                 if not cursor.fetchone():
                     cursor.execute("ALTER TABLE pdf_records ADD COLUMN project_id INT DEFAULT NULL")
@@ -500,6 +488,15 @@ class DatabaseManager:
                 cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'pdf_id'")
                 if not cursor.fetchone():
                     cursor.execute("ALTER TABLE pdf_records ADD COLUMN pdf_id VARCHAR(36) DEFAULT NULL")
+                cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'sync_status'")
+                if not cursor.fetchone():
+                    cursor.execute("ALTER TABLE pdf_records ADD COLUMN sync_status INT DEFAULT 0")
+                cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'synced_at'")
+                if not cursor.fetchone():
+                    cursor.execute("ALTER TABLE pdf_records ADD COLUMN synced_at DATETIME DEFAULT NULL")
+                cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'sync_error'")
+                if not cursor.fetchone():
+                    cursor.execute("ALTER TABLE pdf_records ADD COLUMN sync_error TEXT DEFAULT NULL")
 
                 # Check scan_sessions for machine_id, project_id, paper_id, candidate_ref, completed_at and loosen exam_batch_id
                 try:
@@ -1537,86 +1534,29 @@ class DatabaseManager:
             except Exception as ex:
                 logger.warning(f"Could not insert into generated_pdfs: {ex}")
 
-            # 2. Insert into Scripts table (C# EF Core API.Models.Script mapping)
-            p_paper_id = self._resolve_project_paper_id(project_paper_id, project_id=project_id)
-            try:
-                clean_url = db_pdf_location
-                script_status = "pending" if status.upper() in ["VALID", "SUCCESS", "PENDING"] else status.lower()
-                r_num = roll_number if roll_number else (inbuilt_barcode if inbuilt_barcode else None)
-
-                script_sql = """
-                INSERT INTO Scripts 
-                (InBuiltBarcode, GeneratedBarcode, ProjectPaperId, CleanPdfUrl, Status, IsReEvaluationRequested, RollNumber, TotalMarks, Percentage, Remarks, CreatedAt, UpdatedAt)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
-                ON DUPLICATE KEY UPDATE
-                CleanPdfUrl = VALUES(CleanPdfUrl),
-                InBuiltBarcode = COALESCE(VALUES(InBuiltBarcode), InBuiltBarcode),
-                RollNumber = COALESCE(VALUES(RollNumber), RollNumber),
-                ProjectPaperId = VALUES(ProjectPaperId),
-                Status = VALUES(Status),
-                UpdatedAt = NOW()
-                """
-                cursor.execute(script_sql, (
-                    inbuilt_barcode,
-                    generated_barcode,
-                    p_paper_id,
-                    clean_url,
-                    script_status,
-                    0,
-                    r_num,
-                    0.0,
-                    0.0,
-                    remarks
-                ))
-            except Exception as ex_script:
-                logger.warning(f"Could not insert into Scripts table: {ex_script}")
-                try:
-                    script_sql_lower = """
-                    INSERT INTO scripts 
-                    (InBuiltBarcode, GeneratedBarcode, ProjectPaperId, CleanPdfUrl, Status, IsReEvaluationRequested, RollNumber, TotalMarks, Percentage, Remarks, CreatedAt, UpdatedAt)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
-                    ON DUPLICATE KEY UPDATE
-                    CleanPdfUrl = VALUES(CleanPdfUrl),
-                    InBuiltBarcode = COALESCE(VALUES(InBuiltBarcode), InBuiltBarcode),
-                    RollNumber = COALESCE(VALUES(RollNumber), RollNumber),
-                    ProjectPaperId = VALUES(ProjectPaperId),
-                    Status = VALUES(Status),
-                    UpdatedAt = NOW()
-                    """
-                    cursor.execute(script_sql_lower, (
-                        inbuilt_barcode,
-                        generated_barcode,
-                        p_paper_id,
-                        clean_url,
-                        script_status,
-                        0,
-                        r_num,
-                        0.0,
-                        0.0,
-                        remarks
-                    ))
-                except Exception as ex2:
-                    logger.debug(f"Fallback insert into scripts failed: {ex2}")
-
-            # 3. Insert into pdf_records with project_id and paper_id
+            # 2. Insert into pdf_records with project_id, paper_id, and sync_status = 0 (Pending Sync to Server Scripts)
             try:
                 sql = """
                 INSERT INTO pdf_records 
-                (project_id, paper_id, pdf_name, pdf_location, generated_barcode, inbuilt_barcode, total_pages, status, created_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                (project_id, paper_id, pdf_name, pdf_location, generated_barcode, inbuilt_barcode, total_pages, status, sync_status, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 0, NOW())
                 """
                 cursor.execute(sql, (p_id, pap_id, pdf_name, db_pdf_location, generated_barcode, inbuilt_barcode, total_pages, status))
             except Exception:
                 sql = """
                 INSERT INTO pdf_records 
-                (pdf_name, pdf_location, generated_barcode, inbuilt_barcode, total_pages, status, created_at)
-                VALUES (%s, %s, %s, %s, %s, %s, NOW())
+                (pdf_name, pdf_location, generated_barcode, inbuilt_barcode, total_pages, status, sync_status, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s, 0, NOW())
                 """
                 cursor.execute(sql, (pdf_name, db_pdf_location, generated_barcode, inbuilt_barcode, total_pages, status))
 
             conn.commit()
             rec_id = cursor.lastrowid
+
+            # Trigger background synchronization of pdf_records to the server Scripts table
+            self._trigger_background_sync()
             return rec_id
+
         except Exception:
             try:
                 sql = "INSERT INTO pdf_records (pdf_name, pdf_location, generated_barcode, inbuilt_barcode, created_at) VALUES (%s, %s, %s, %s, NOW())"
@@ -1659,14 +1599,20 @@ class DatabaseManager:
         return records
 
     # -------------------------------------------------------------
-    # Scripts Table CRUD (API.Models.Script)
+    # Server Scripts Query Helpers (Queries Server Evaluation DB)
     # -------------------------------------------------------------
     def get_scripts(self, limit: int = 100, search_query: Optional[str] = None) -> List[Dict[str, Any]]:
-        conn = self.get_raw_connection()
-        cursor = conn.cursor()
+        """Queries the server evaluation database where scripts table resides."""
+        from .sync_service import get_sync_service
+        try:
+            conn = get_sync_service().get_server_connection()
+        except Exception as ex:
+            logger.debug(f"Cannot connect to server DB for get_scripts: {ex}")
+            return []
+        cursor = conn.cursor(dictionary=True)
         scripts = []
         try:
-            tbl = "Scripts"
+            tbl = get_sync_service()._resolve_server_scripts_table(cursor)
             if search_query:
                 param = (f"%{search_query}%", f"%{search_query}%", f"%{search_query}%", limit)
                 q = f"""
@@ -1674,50 +1620,31 @@ class DatabaseManager:
                 WHERE GeneratedBarcode LIKE %s OR InBuiltBarcode LIKE %s OR RollNumber LIKE %s
                 ORDER BY Id DESC LIMIT %s
                 """
-                try:
-                    cursor.execute(q, param)
-                except Exception:
-                    tbl = "scripts"
-                    q = f"""
-                    SELECT * FROM {tbl} 
-                    WHERE GeneratedBarcode LIKE %s OR InBuiltBarcode LIKE %s OR RollNumber LIKE %s
-                    ORDER BY Id DESC LIMIT %s
-                    """
-                    cursor.execute(q, param)
+                cursor.execute(q, param)
             else:
                 param = (limit,)
                 q = f"SELECT * FROM {tbl} ORDER BY Id DESC LIMIT %s"
-                try:
-                    cursor.execute(q, param)
-                except Exception:
-                    tbl = "scripts"
-                    q = f"SELECT * FROM {tbl} ORDER BY Id DESC LIMIT %s"
-                    cursor.execute(q, param)
-
-            rows = cursor.fetchall()
-            cols = [desc[0] for desc in cursor.description]
-            for r in rows:
-                scripts.append(dict(zip(cols, r)))
+                cursor.execute(q, param)
+            scripts = cursor.fetchall()
         finally:
             cursor.close()
             conn.close()
         return scripts
 
     def get_script_by_barcode(self, barcode: str) -> Optional[Dict[str, Any]]:
-        conn = self.get_raw_connection()
-        cursor = conn.cursor()
+        """Queries the server evaluation database for a script record by barcode."""
+        from .sync_service import get_sync_service
         try:
-            q = "SELECT * FROM Scripts WHERE GeneratedBarcode = %s OR InBuiltBarcode = %s LIMIT 1"
-            try:
-                cursor.execute(q, (barcode, barcode))
-            except Exception:
-                q = "SELECT * FROM scripts WHERE GeneratedBarcode = %s OR InBuiltBarcode = %s LIMIT 1"
-                cursor.execute(q, (barcode, barcode))
-            row = cursor.fetchone()
-            if not row:
-                return None
-            cols = [desc[0] for desc in cursor.description]
-            return dict(zip(cols, row))
+            conn = get_sync_service().get_server_connection()
+        except Exception as ex:
+            logger.debug(f"Cannot connect to server DB for get_script_by_barcode: {ex}")
+            return None
+        cursor = conn.cursor(dictionary=True)
+        try:
+            tbl = get_sync_service()._resolve_server_scripts_table(cursor)
+            q = f"SELECT * FROM {tbl} WHERE GeneratedBarcode = %s OR InBuiltBarcode = %s LIMIT 1"
+            cursor.execute(q, (barcode, barcode))
+            return cursor.fetchone()
         finally:
             cursor.close()
             conn.close()

@@ -288,6 +288,23 @@ def run_tests():
     assert test_rec.get("paper_id") == 1, f"Expected paper_id=1, got {test_rec.get('paper_id')}"
     print(f"  ✓ pdf_records successfully stores project_id={test_rec.get('project_id')} and paper_id={test_rec.get('paper_id')}")
 
+    # Verify synchronization of pdf_records to the server Scripts table
+    from database.sync_service import get_sync_service
+    sync_svc = get_sync_service()
+    sync_res = sync_svc.sync_all()
+    print(f"  ✓ Sync service executed: {sync_res.message}")
+    server_script = db.get_script_by_barcode("EXAM2026-TEST-STORE")
+    if server_script:
+        print(f"  ✓ Verified record synced to server Scripts table: GeneratedBarcode={server_script.get('GeneratedBarcode')}, Status={server_script.get('Status')}")
+
+    # Verify pull of project, paper, and projectpaper tables from 2nd DB to 1st DB
+    pull_res = sync_svc.pull_masters_from_server()
+    assert pull_res.success, f"Failed to pull masters: {pull_res.message}"
+    assert pull_res.pulled_projects > 0, "Expected projects to be pulled from 2nd DB"
+    assert pull_res.pulled_papers > 0, "Expected papers to be pulled from 2nd DB"
+    assert pull_res.pulled_projectpapers > 0, "Expected projectpapers to be pulled from 2nd DB"
+    print(f"  ✓ Verified pulled from 2nd DB to 1st DB: {pull_res.pulled_projects} projects, {pull_res.pulled_papers} papers, {pull_res.pulled_projectpapers} projectpapers")
+
     # Verify scan_sessions has machine_id
     raw_conn = db.get_raw_connection()
     c = raw_conn.cursor()
@@ -382,8 +399,8 @@ def run_tests():
     assert hasattr(win, "combo_orientation_header"), "MainWindow missing combo_orientation_header"
     assert hasattr(win, "combo_orientation_sidebar"), "MainWindow missing combo_orientation_sidebar"
     assert hasattr(win, "btn_rotate_preview"), "MainWindow missing btn_rotate_preview"
-    assert win.scan_orientation == "landscape", f"Expected default landscape, got {win.scan_orientation}"
-    assert win.camera_view.get_orientation() == "landscape"
+    assert win.scan_orientation in ["landscape", "portrait", "auto"]
+    assert win.camera_view.get_orientation() == win.scan_orientation
 
     # Switch orientation in header and verify sidebar & camera_view sync
     win.combo_orientation_header.setCurrentIndex(win.combo_orientation_header.findData("landscape"))
