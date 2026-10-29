@@ -213,6 +213,28 @@ class SettingsDialog(QDialog):
         self.chk_auto_rotate_template.setToolTip("Automatically brings scans upright (0°, 90°, 180°, 270°) by matching barcode and page number template positions")
         illum_layout.addWidget(self.chk_auto_rotate_template)
 
+        # 4. Default document scan orientation (Landscape / Portrait)
+        saved_orient = str(self._settings.value("scan_orientation", "landscape")).lower()
+        if saved_orient not in ("portrait", "landscape", "auto"):
+            saved_orient = "landscape"
+        h_orient = QHBoxLayout()
+        h_orient.addWidget(QLabel("Default Document Scan Orientation:"))
+        self.combo_orientation = QComboBox()
+        self.combo_orientation.addItem("📱 Portrait (Vertical)", "portrait")
+        self.combo_orientation.addItem("💻 Landscape (Horizontal)", "landscape")
+        self.combo_orientation.addItem("🔄 Auto / Sensor Default", "auto")
+        idx_or = self.combo_orientation.findData(saved_orient)
+        if idx_or != -1:
+            self.combo_orientation.setCurrentIndex(idx_or)
+        self.combo_orientation.setToolTip("Target document orientation applied before each scan")
+        h_orient.addWidget(self.combo_orientation)
+        # 5. Audio Confirmation Beep
+        saved_beep = bool(int(self._settings.value("play_scan_beep", 1)))
+        self.chk_play_beep = QCheckBox("🔊 Play Audio Confirmation Beep on Every Scan")
+        self.chk_play_beep.setChecked(saved_beep)
+        self.chk_play_beep.setToolTip("Plays a crisp scanner confirmation beep sound whenever a scan is captured")
+        illum_layout.addWidget(self.chk_play_beep)
+
         scan_layout.addWidget(grp_illum)
         scan_layout.addStretch()
         tabs.addTab(tab_scan, "Scanning & Camera")
@@ -339,6 +361,8 @@ class SettingsDialog(QDialog):
         self._settings.setValue("block_low_light", 1 if self.chk_block_low_light.isChecked() else 0)
         self._settings.setValue("min_brightness_threshold", float(self.spin_min_brightness.value()))
         self._settings.setValue("auto_rotate_template", 1 if self.chk_auto_rotate_template.isChecked() else 0)
+        self._settings.setValue("scan_orientation", self.combo_orientation.currentData())
+        self._settings.setValue("play_scan_beep", 1 if self.chk_play_beep.isChecked() else 0)
         self._settings.sync()
 
         self.settings_saved.emit()

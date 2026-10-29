@@ -57,6 +57,27 @@ class CameraPreviewWidget(QWidget):
         self._is_panning = False
         self._last_mouse_pos = QPointF(0, 0)
 
+        # Orientation & Rotation settings
+        self._orientation: str = "landscape"  # "landscape", "portrait", or "auto"
+        self._manual_rotation: int = 0       # 0, 90, 180, 270
+
+    def set_orientation(self, orientation: str):
+        """Set preview target orientation ('portrait', 'landscape', or 'auto')."""
+        norm = str(orientation).lower().strip() if orientation else "auto"
+        if norm not in ("portrait", "landscape", "auto"):
+            norm = "auto"
+        if self._orientation != norm:
+            self._orientation = norm
+            self.update()
+
+    def get_orientation(self) -> str:
+        return self._orientation
+
+    def rotate_view(self, delta: int = 90):
+        """Rotate live camera preview by delta angle (default 90°)."""
+        self._manual_rotation = (self._manual_rotation + delta) % 360
+        self.update()
+
     def update_frame(self, frame_bytes: bytes, meta: Optional[Dict[str, Any]] = None):
         """Update viewport with new JPEG bytes frame."""
         pix = QPixmap()
@@ -145,16 +166,40 @@ class CameraPreviewWidget(QWidget):
             pw = self._pixmap.width()
             ph = self._pixmap.height()
 
+            # Determine rotation needed to match target orientation
+            rot_angle = self._manual_rotation % 360
+            if self._orientation == "portrait" and pw > ph:
+                rot_angle = (rot_angle + 90) % 360
+            elif self._orientation == "landscape" and ph > pw:
+                rot_angle = (rot_angle + 90) % 360
+
+            is_transposed = (rot_angle in (90, 270))
+            eff_w = ph if is_transposed else pw
+            eff_h = pw if is_transposed else ph
+
             # Calculate scaled image rectangle (Fit to widget)
-            scale = min(rect.width() / pw, rect.height() / ph) * self._zoom
-            draw_w = pw * scale
-            draw_h = ph * scale
+            scale = min(rect.width() / eff_w, rect.height() / eff_h) * self._zoom
+            draw_w = eff_w * scale
+            draw_h = eff_h * scale
             draw_x = (rect.width() - draw_w) / 2.0 + self._pan_offset.x()
             draw_y = (rect.height() - draw_h) / 2.0 + self._pan_offset.y()
             target_rect = QRectF(draw_x, draw_y, draw_w, draw_h)
 
             # Draw frame
-            painter.drawPixmap(target_rect.toRect(), self._pixmap)
+            if rot_angle != 0:
+                painter.save()
+                center = target_rect.center()
+                painter.translate(center)
+                painter.rotate(rot_angle)
+                orig_draw_w = pw * scale
+                orig_draw_h = ph * scale
+                painter.drawPixmap(
+                    QRectF(-orig_draw_w / 2.0, -orig_draw_h / 2.0, orig_draw_w, orig_draw_h).toRect(),
+                    self._pixmap
+                )
+                painter.restore()
+            else:
+                painter.drawPixmap(target_rect.toRect(), self._pixmap)
 
             # Draw Overlays on top of the image
             if self.show_grid:
@@ -236,7 +281,7 @@ class CameraPreviewWidget(QWidget):
 
     def _draw_hud_overlay(self, painter: QPainter, rect):
         """Draws sleek floating status badge at top-left corner."""
-        badge_rect = QRectF(16, 16, 230, 90)
+        badge_rect = QRectF(16, 16, 235, 108)
         painter.setBrush(QBrush(QColor(15, 23, 42, 210)))  # Semi-transparent dark
         painter.setPen(QPen(QColor("#334155"), 1))
         painter.drawRoundedRect(badge_rect, 8, 8)
@@ -268,6 +313,11 @@ class CameraPreviewWidget(QWidget):
             painter.setPen(QPen(light_color))
             status_desc = "⚠️ Too Dark" if is_low_light else "✔ Good Light"
             painter.drawText(30, 86, f"Illumination: {self._current_brightness:.1f}% ({status_desc})")
+
+        # Scan Orientation indicator
+        orient_icon = "📱" if self._orientation == "portrait" else ("💻" if self._orientation == "landscape" else "🔄")
+        painter.setPen(QPen(QColor("#38bdf8")))
+        painter.drawText(30, 102, f"Target: {orient_icon} {self._orientation.upper()}")
 
     def _draw_low_light_warning(self, painter: QPainter, rect):
         """Draws prominent warning indicator banner when lighting is too dark to capture."""

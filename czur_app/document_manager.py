@@ -51,6 +51,7 @@ class ScannedPage:
         self.processed_path = processed_path
         self.thumbnail_path = ""
         self.rotation_angle = 0  # 0, 90, 180, 270
+        self.orientation = "auto"  # "portrait", "landscape", or "auto"
         self.color_mode = ColorMode.COLOR_ENHANCED
         self.ocr_data: Optional[Dict[str, Any]] = None
         self.created_at = datetime.datetime.now().isoformat()
@@ -106,11 +107,13 @@ class DocumentManager:
         flatten_curve: bool = False,
         split_double_pages: bool = False,
         template_config: Optional[Dict[str, Any]] = None,
-        auto_rotate_template: bool = True
+        auto_rotate_template: bool = True,
+        orientation: str = "auto"
     ) -> List[ScannedPage]:
         """
         Processes and saves a new scan into the project session.
-        Supports automatic book page splitting and template-based orientation rotation.
+        Supports automatic book page splitting, template-based orientation rotation,
+        and target orientation enforcement (portrait / landscape).
         """
         if isinstance(image_input, str):
             raw_img = cv2.imdecode(np.fromfile(image_input, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -132,20 +135,23 @@ class DocumentManager:
             # Left Page
             left_page = self._save_single_page(
                 left_raw, f"{timestamp}_left", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
-                template_config=template_config, auto_rotate_template=auto_rotate_template
+                template_config=template_config, auto_rotate_template=auto_rotate_template,
+                orientation=orientation
             )
             created_pages.append(left_page)
             
             # Right Page
             right_page = self._save_single_page(
                 right_raw, f"{timestamp}_right", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
-                template_config=template_config, auto_rotate_template=auto_rotate_template
+                template_config=template_config, auto_rotate_template=auto_rotate_template,
+                orientation=orientation
             )
             created_pages.append(right_page)
         else:
             page = self._save_single_page(
                 raw_img, timestamp, color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
-                template_config=template_config, auto_rotate_template=auto_rotate_template
+                template_config=template_config, auto_rotate_template=auto_rotate_template,
+                orientation=orientation
             )
             created_pages.append(page)
 
@@ -161,8 +167,13 @@ class DocumentManager:
         auto_crop: bool,
         flatten_curve: bool,
         template_config: Optional[Dict[str, Any]] = None,
-        auto_rotate_template: bool = True
+        auto_rotate_template: bool = True,
+        orientation: str = "auto"
     ) -> ScannedPage:
+        # Pre-align raw image to chosen scan orientation (Portrait / Landscape)
+        if orientation and orientation != "auto":
+            raw_img = CZURImageProcessor.enforce_orientation(raw_img, orientation)
+
         raw_filename = f"raw_{name_prefix}.jpg"
         proc_filename = f"proc_{name_prefix}.jpg"
         thumb_filename = f"thumb_{name_prefix}.jpg"
@@ -175,7 +186,7 @@ class DocumentManager:
         _, raw_buf = cv2.imencode('.jpg', raw_img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
         raw_buf.tofile(raw_path)
 
-        # Process Image with optional template auto-rotation
+        # Process Image with optional template auto-rotation and target orientation
         proc_img = CZURImageProcessor.process_scanned_image(
             raw_img,
             color_mode=color_mode,
@@ -184,7 +195,8 @@ class DocumentManager:
             auto_crop=auto_crop,
             flatten_curve=flatten_curve,
             template_config=template_config,
-            auto_rotate_template=auto_rotate_template
+            auto_rotate_template=auto_rotate_template,
+            orientation=orientation
         )
         _, proc_buf = cv2.imencode('.jpg', proc_img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
         proc_buf.tofile(proc_path)
@@ -201,20 +213,30 @@ class DocumentManager:
         page = ScannedPage(raw_path, proc_path, page_num)
         page.thumbnail_path = thumb_path
         page.color_mode = color_mode
+        page.orientation = orientation
         self.pages.append(page)
         return page
 
-    def reprocess_page(self, page_index: int, color_mode: str, remove_fingers: bool = True, flatten_curve: bool = False):
+    def reprocess_page(
+        self,
+        page_index: int,
+        color_mode: str,
+        remove_fingers: bool = True,
+        flatten_curve: bool = False,
+        orientation: Optional[str] = None
+    ):
         """Reprocess an existing page from its raw capture."""
         if 0 <= page_index < len(self.pages):
             page = self.pages[page_index]
+            target_orient = orientation if orientation is not None else getattr(page, "orientation", "auto")
             raw_img = cv2.imdecode(np.fromfile(page.raw_path, dtype=np.uint8), cv2.IMREAD_COLOR)
             if raw_img is not None:
                 proc_img = CZURImageProcessor.process_scanned_image(
                     raw_img,
                     color_mode=color_mode,
                     remove_fingers=remove_fingers,
-                    flatten_curve=flatten_curve
+                    flatten_curve=flatten_curve,
+                    orientation=target_orient
                 )
                 _, proc_buf = cv2.imencode('.jpg', proc_img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
                 proc_buf.tofile(page.processed_path)
@@ -227,6 +249,7 @@ class DocumentManager:
                 _, thumb_buf = cv2.imencode('.jpg', thumb_img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
                 thumb_buf.tofile(page.thumbnail_path)
                 page.color_mode = color_mode
+                page.orientation = target_orient
 
     def rotate_page(self, page_index: int, delta_angle: int = 90):
         if 0 <= page_index < len(self.pages):

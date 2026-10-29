@@ -300,6 +300,230 @@ def run_tests():
     c.close()
     raw_conn.close()
 
+    print("\n13. Testing Portrait and Landscape Option Before Scan...")
+    from czur_app.czur_image_processor import CZURImageProcessor
+    from czur_app.document_manager import DocumentManager
+    from czur_app.ui.camera_view import CameraPreviewWidget
+    from czur_app.ui.settings_dialog import SettingsDialog
+    from czur_app.ui.main_window import MainWindow
+
+    # 13a. Test enforce_orientation
+    # Landscape test image (width=800, height=600)
+    img_land = np.zeros((600, 800, 3), dtype=np.uint8)
+    # Portrait test image (width=600, height=800)
+    img_port = np.zeros((800, 600, 3), dtype=np.uint8)
+
+    # Convert landscape to portrait
+    res_port = CZURImageProcessor.enforce_orientation(img_land, orientation="portrait")
+    assert res_port.shape[0] > res_port.shape[1], f"Expected height > width, got {res_port.shape}"
+    assert res_port.shape == (800, 600, 3)
+    print("  ✓ enforce_orientation('portrait') correctly rotated landscape (600x800) to portrait (800x600)")
+
+    # Portrait image with orientation='portrait' remains portrait
+    res_port_same = CZURImageProcessor.enforce_orientation(img_port, orientation="portrait")
+    assert res_port_same.shape == (800, 600, 3)
+    print("  ✓ enforce_orientation('portrait') preserves existing portrait aspect ratio")
+
+    # Convert portrait to landscape
+    res_land = CZURImageProcessor.enforce_orientation(img_port, orientation="landscape")
+    assert res_land.shape[1] > res_land.shape[0], f"Expected width > height, got {res_land.shape}"
+    assert res_land.shape == (600, 800, 3)
+    print("  ✓ enforce_orientation('landscape') correctly rotated portrait (800x600) to landscape (600x800)")
+
+    # Landscape image with orientation='landscape' remains landscape
+    res_land_same = CZURImageProcessor.enforce_orientation(img_land, orientation="landscape")
+    assert res_land_same.shape == (600, 800, 3)
+    print("  ✓ enforce_orientation('landscape') preserves existing landscape aspect ratio")
+
+    # Auto orientation leaves both untouched
+    assert CZURImageProcessor.enforce_orientation(img_land, "auto").shape == (600, 800, 3)
+    assert CZURImageProcessor.enforce_orientation(img_port, "auto").shape == (800, 600, 3)
+    print("  ✓ enforce_orientation('auto') preserves original dimensions")
+
+    # 13b. Test process_scanned_image with orientation
+    proc_port = CZURImageProcessor.process_scanned_image(img_land, orientation="portrait", auto_deskew=False, auto_crop=False)
+    assert proc_port.shape[0] >= proc_port.shape[1], f"Expected height >= width, got {proc_port.shape}"
+    proc_land = CZURImageProcessor.process_scanned_image(img_port, orientation="landscape", auto_deskew=False, auto_crop=False)
+    assert proc_land.shape[1] >= proc_land.shape[0], f"Expected width >= height, got {proc_land.shape}"
+    print("  ✓ process_scanned_image respects orientation='portrait' and orientation='landscape'")
+
+    # 13c. Test DocumentManager.add_scanned_image with orientation
+    doc_mgr = DocumentManager()
+    pages_p = doc_mgr.add_scanned_image(img_land, orientation="portrait", auto_deskew=False, auto_crop=False)
+    assert len(pages_p) == 1
+    assert pages_p[0].orientation == "portrait"
+    disp_p = pages_p[0].get_display_image()
+    assert disp_p is not None and disp_p.shape[0] >= disp_p.shape[1]
+
+    pages_l = doc_mgr.add_scanned_image(img_port, orientation="landscape", auto_deskew=False, auto_crop=False)
+    assert len(pages_l) == 1
+    assert pages_l[0].orientation == "landscape"
+    disp_l = pages_l[0].get_display_image()
+    assert disp_l is not None and disp_l.shape[1] >= disp_l.shape[0]
+    print("  ✓ DocumentManager.add_scanned_image properly stores and applies portrait/landscape orientations")
+
+    # 13d. Test CameraPreviewWidget
+    cam_preview = CameraPreviewWidget()
+    cam_preview.set_orientation("portrait")
+    assert cam_preview.get_orientation() == "portrait"
+    cam_preview.set_orientation("landscape")
+    assert cam_preview.get_orientation() == "landscape"
+    cam_preview.rotate_view(90)
+    assert cam_preview._manual_rotation == 90
+    print("  ✓ CameraPreviewWidget orientation switching and manual preview rotation verified")
+
+    # 13e. Test SettingsDialog orientation setting
+    assert hasattr(dlg_settings, "combo_orientation")
+    assert dlg_settings.combo_orientation.count() >= 3
+    print("  ✓ SettingsDialog includes default scan orientation selector (Portrait, Landscape, Auto)")
+
+    # 13f. Test MainWindow orientation UI elements & synchronization
+    win = MainWindow()
+    assert hasattr(win, "combo_orientation_header"), "MainWindow missing combo_orientation_header"
+    assert hasattr(win, "combo_orientation_sidebar"), "MainWindow missing combo_orientation_sidebar"
+    assert hasattr(win, "btn_rotate_preview"), "MainWindow missing btn_rotate_preview"
+    assert win.scan_orientation == "landscape", f"Expected default landscape, got {win.scan_orientation}"
+    assert win.camera_view.get_orientation() == "landscape"
+
+    # Switch orientation in header and verify sidebar & camera_view sync
+    win.combo_orientation_header.setCurrentIndex(win.combo_orientation_header.findData("landscape"))
+    assert win.scan_orientation == "landscape"
+    assert win.combo_orientation_sidebar.currentData() == "landscape"
+    assert win.camera_view.get_orientation() == "landscape"
+
+    # Switch orientation in sidebar and verify header & camera_view sync
+    win.combo_orientation_sidebar.setCurrentIndex(win.combo_orientation_sidebar.findData("portrait"))
+    assert win.scan_orientation == "portrait"
+    assert win.combo_orientation_header.currentData() == "portrait"
+    assert win.camera_view.get_orientation() == "portrait"
+    print("  ✓ MainWindow header, sidebar, and camera preview orientation bidirectional sync verified")
+
+    print("\n14. Testing Auto Page-Turn Stillness & Clarity Detection and Audio Beep...")
+    from czur_app.czur_image_processor import PageTurnDetector
+
+    # 14a. Test Image Clarity Calculation
+    sharp_doc = np.full((720, 1280, 3), 255, dtype=np.uint8)
+    for y in range(100, 600, 40):
+        cv2.putText(sharp_doc, f"Examination Booklet Page Question Line {y}", (100, y), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 0), 2)
+    sharp_score = CZURImageProcessor.calculate_clarity(sharp_doc)
+
+    blurred_doc = cv2.GaussianBlur(sharp_doc, (29, 29), 0)
+    blur_score = CZURImageProcessor.calculate_clarity(blurred_doc)
+    assert sharp_score > blur_score * 5.0, f"Expected sharp ({sharp_score}) >> blur ({blur_score})"
+    print(f"  ✓ calculate_clarity verified: sharp={sharp_score:.1f} vs motion-blur={blur_score:.1f}")
+
+    # 14b. Test Audio Confirmation Beep
+    CZURImageProcessor.play_scan_beep(1200, 50)
+    print("  ✓ play_scan_beep() successfully executed non-blocking confirmation beep")
+
+    # 14c. Test PageTurnDetector State Machine
+    detector = PageTurnDetector(
+        motion_threshold=0.07,
+        still_threshold=0.035,
+        min_still_cycles=2,
+        change_threshold=0.025,
+        min_clarity=20.0,
+        cooldown_seconds=0.05
+    )
+
+    # Baseline initialization
+    trig, msg = detector.process_frame(sharp_doc)
+    detector.set_last_captured_frame(sharp_doc)
+    time.sleep(0.06)
+
+    # 1. Stationary page without page turn -> Must NOT trigger
+    trig_still, _ = detector.process_frame(sharp_doc)
+    assert not trig_still, "Stationary same page must not trigger scan"
+
+    # 2. Hand enters / page starts flipping -> Must NOT trigger in the middle of page turning!
+    hand_frame_1 = sharp_doc.copy()
+    cv2.rectangle(hand_frame_1, (200, 150), (700, 550), (100, 90, 80), -1)
+    trig_hand1, msg_hand1 = detector.process_frame(hand_frame_1)
+    assert not trig_hand1, "Hand entering scene must not trigger scan"
+    assert detector.state == PageTurnDetector.STATE_TURNING
+
+    hand_frame_2 = sharp_doc.copy()
+    cv2.rectangle(hand_frame_2, (400, 150), (1000, 600), (90, 80, 70), -1)
+    trig_hand2, _ = detector.process_frame(hand_frame_2)
+    assert not trig_hand2, "Mid-air flipping page must not trigger scan"
+
+    # 3. New page 2 arrives and is still turning/settling
+    page2_doc = np.full((720, 1280, 3), 255, dtype=np.uint8)
+    for y in range(110, 610, 45):
+        cv2.putText(page2_doc, f"Section C Descriptive Problem Analysis {y*3}", (120, y), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 0), 2)
+
+    # First cycle of page 2 landing (diff from hand_frame_2 is high)
+    trig_p2_land, _ = detector.process_frame(page2_doc)
+    assert not trig_p2_land, "Page landing cycle must not trigger yet"
+
+    # First still cycle of page 2 (cycle 1 of 2)
+    time.sleep(0.06)
+    trig_p2_cycle1, _ = detector.process_frame(page2_doc)
+    assert not trig_p2_cycle1, "First still cycle must not trigger yet (requires min_still_cycles=2)"
+
+    # Second still cycle of page 2 (cycle 2 of 2) -> NOW steady & clear -> MUST TRIGGER!
+    time.sleep(0.06)
+    trig_p2_cycle2, msg_cap = detector.process_frame(page2_doc)
+    assert trig_p2_cycle2, f"Second still cycle must trigger scan! Got {msg_cap}"
+    print("  ✓ PageTurnDetector successfully blocked mid-turn capture and triggered only when steady & clear!")
+
+    # 14d. Strict Zero-Movement Stillness Verification (don't click photo until no movement occurs)
+    strict_detector = PageTurnDetector(
+        motion_threshold=0.025,
+        still_threshold=0.008,
+        min_still_cycles=3,
+        change_threshold=0.02,
+        min_clarity=20.0,
+        cooldown_seconds=0.02
+    )
+    strict_detector.process_frame(sharp_doc)
+    strict_detector.set_last_captured_frame(sharp_doc)
+    time.sleep(0.03)
+
+    # Active page flip
+    strict_detector.process_frame(hand_frame_1)
+    strict_detector.process_frame(page2_doc)
+    time.sleep(0.03)
+
+    # Still cycle 1
+    strict_detector.process_frame(page2_doc)
+    assert strict_detector.still_cycles == 1
+    time.sleep(0.03)
+
+    # Still cycle 2
+    strict_detector.process_frame(page2_doc)
+    assert strict_detector.still_cycles == 2
+
+    # Movement occurs during stabilization (e.g., hand withdrawing or flinching)
+    flinch_frame = page2_doc.copy()
+    cv2.rectangle(flinch_frame, (50, 50), (350, 250), (120, 120, 120), -1)
+    trig_flinch, msg_flinch = strict_detector.process_frame(flinch_frame)
+    assert not trig_flinch, "Movement must strictly block photo capture!"
+    assert strict_detector.still_cycles == 0, f"Movement must reset still_cycles to 0! Got {strict_detector.still_cycles}"
+    print("  ✓ Strict Zero-Movement verified: any movement blocks capture and resets stillness cycle!")
+
+    # Now verify complete stillness across 3 cycles achieves capture
+    time.sleep(0.03)
+    strict_detector.process_frame(flinch_frame) # cycle 1
+    assert strict_detector.still_cycles == 1
+    time.sleep(0.03)
+    strict_detector.process_frame(flinch_frame) # cycle 2
+    assert strict_detector.still_cycles == 2
+    time.sleep(0.03)
+    trig_steady, msg_steady = strict_detector.process_frame(flinch_frame) # cycle 3
+    assert trig_steady, f"Capture must trigger once zero-movement is maintained! Got {msg_steady}"
+    print("  ✓ Capture triggered strictly after zero-movement stillness sustained!")
+
+    # 14e. Verify SettingsDialog has play_beep checkbox
+    assert hasattr(dlg_settings, "chk_play_beep"), "SettingsDialog missing chk_play_beep"
+    assert dlg_settings.chk_play_beep.text() == "🔊 Play Audio Confirmation Beep on Every Scan"
+
+    # 14f. Verify MainWindow page_turn_detector and play_scan_beep
+    assert hasattr(win, "page_turn_detector"), "MainWindow missing page_turn_detector"
+    assert hasattr(win, "play_beep_enabled")
+    win.play_scan_beep()
+    print("  ✓ MainWindow beep and stateful page-turn detector verified")
+
     print("\n=======================================================")
     print("🎉 ALL CZUR & OSM APPLICATION TESTS PASSED WITH 100% SUCCESS!")
     print("=======================================================")

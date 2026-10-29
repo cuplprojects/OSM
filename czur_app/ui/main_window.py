@@ -28,7 +28,7 @@ except ImportError:
 from ..theme import theme_manager
 from ..czur_sdk_client import CZURSDKClient
 from ..czur_dll_bridge import CZURDLLBridge
-from ..czur_image_processor import CZURImageProcessor, ColorMode
+from ..czur_image_processor import CZURImageProcessor, ColorMode, PageTurnDetector
 from ..document_manager import DocumentManager
 from .camera_view import CameraPreviewWidget
 from .gallery_view import GalleryReviewWidget
@@ -136,6 +136,10 @@ class MainWindow(QMainWindow):
         self.min_brightness_threshold = float(self._settings.value("min_brightness_threshold", 22.0))
         self.block_low_light = bool(int(self._settings.value("block_low_light", 1)))
         self.auto_rotate_template = bool(int(self._settings.value("auto_rotate_template", 1)))
+        self.scan_orientation = str(self._settings.value("scan_orientation", "landscape")).lower()
+        if self.scan_orientation not in ("portrait", "landscape", "auto"):
+            self.scan_orientation = "landscape"
+        self.play_beep_enabled = bool(int(self._settings.value("play_scan_beep", 1)))
         self.current_brightness = 0.0
 
         # State
@@ -143,11 +147,20 @@ class MainWindow(QMainWindow):
         self.last_frame_time = 0
         self.is_capturing = False
 
-        # Page-turn auto detector
+        # Page-turn auto detector (Strict Zero-Movement Stillness & Clarity Detector)
         self.auto_page_turn_enabled = False
+        self.page_turn_detector = PageTurnDetector(
+            motion_threshold=0.025,
+            still_threshold=0.008,
+            min_still_cycles=3,      # ~750ms-1s continuous verified zero-movement
+            change_threshold=0.02,
+            min_clarity=20.0,
+            cooldown_seconds=1.0,
+            diff_threshold=12
+        )
         self._prev_preview_frame = None
         self._turn_detect_timer = QTimer(self)
-        self._turn_detect_timer.setInterval(600)  # Check every 600ms
+        self._turn_detect_timer.setInterval(250)  # Check every 250ms for responsive, reliable detection
         self._turn_detect_timer.timeout.connect(self._check_page_turn)
 
         # Interval Scan Timer
@@ -258,6 +271,33 @@ class MainWindow(QMainWindow):
 
         header_bar.addStretch()
 
+        # Orientation Selector (Prominent option before Scan)
+        self.lbl_orient_hdr = QLabel("Orientation:")
+        self.lbl_orient_hdr.setStyleSheet("color: #94a3b8; font-weight: 600; font-size: 11px;")
+        header_bar.addWidget(self.lbl_orient_hdr)
+
+        self.combo_orientation_header = QComboBox()
+        self.combo_orientation_header.addItem("📱 Portrait", "portrait")
+        self.combo_orientation_header.addItem("💻 Landscape", "landscape")
+        self.combo_orientation_header.addItem("🔄 Auto", "auto")
+        self.combo_orientation_header.setFixedHeight(36)
+        self.combo_orientation_header.setMinimumWidth(125)
+        self.combo_orientation_header.setToolTip("Target document scan orientation: Portrait (Vertical) or Landscape (Horizontal)")
+        idx_hdr = self.combo_orientation_header.findData(self.scan_orientation)
+        if idx_hdr != -1:
+            self.combo_orientation_header.setCurrentIndex(idx_hdr)
+        self.combo_orientation_header.currentIndexChanged.connect(self._on_orientation_changed)
+        header_bar.addWidget(self.combo_orientation_header)
+
+        # Quick Preview Rotation Tool
+        self.btn_rotate_preview = QPushButton("⟳ Rotate")
+        self.btn_rotate_preview.setFixedHeight(36)
+        self.btn_rotate_preview.setToolTip("Rotate live camera preview by 90° clockwise")
+        self.btn_rotate_preview.clicked.connect(lambda: self.camera_view.rotate_view(90))
+        header_bar.addWidget(self.btn_rotate_preview)
+
+        header_bar.addSpacing(6)
+
         # Capture Button (Prominent CTA, automatically shown on camera tab)
         self.btn_scan = QPushButton("📸 SCAN (Space)")
         self.btn_scan.setObjectName("primaryButton")
@@ -322,6 +362,19 @@ class MainWindow(QMainWindow):
         self.combo_scan_mode.currentIndexChanged.connect(self._on_scan_mode_changed)
         sec_mode.addWidget(lbl_mode)
         sec_mode.addWidget(self.combo_scan_mode)
+
+        lbl_orient_side = QLabel("Page Orientation:")
+        lbl_orient_side.setStyleSheet("font-weight: 600; font-size: 11px; color: #94a3b8;")
+        self.combo_orientation_sidebar = QComboBox()
+        self.combo_orientation_sidebar.addItem("📱 Portrait (Vertical)", "portrait")
+        self.combo_orientation_sidebar.addItem("💻 Landscape (Horizontal)", "landscape")
+        self.combo_orientation_sidebar.addItem("🔄 Auto / Sensor Default", "auto")
+        idx_side = self.combo_orientation_sidebar.findData(self.scan_orientation)
+        if idx_side != -1:
+            self.combo_orientation_sidebar.setCurrentIndex(idx_side)
+        self.combo_orientation_sidebar.currentIndexChanged.connect(self._on_orientation_changed)
+        sec_mode.addWidget(lbl_orient_side)
+        sec_mode.addWidget(self.combo_orientation_sidebar)
 
         lbl_color = QLabel("Output Color Filter:")
         lbl_color.setStyleSheet("font-weight: 600; font-size: 11px; color: #94a3b8;")
@@ -480,6 +533,7 @@ class MainWindow(QMainWindow):
 
         # Tab Page Components (Dynamically populated based on granted permissions)
         self.camera_view = CameraPreviewWidget()
+        self.camera_view.set_orientation(self.scan_orientation)
         self.gallery_view = GalleryReviewWidget(self.doc_manager)
         self.gallery_view.ocr_requested.connect(self._open_ocr_for_page)
         self.gallery_view.export_requested.connect(self._export_pdf)
@@ -809,25 +863,30 @@ class MainWindow(QMainWindow):
                 self.combo_trigger_mode.setCurrentIndex(idx)
                 self.combo_trigger_mode.blockSignals(False)
         if checked:
+            if hasattr(self, "page_turn_detector"):
+                self.page_turn_detector.reset()
+                if self.last_frame_raw is not None:
+                    self.page_turn_detector.set_last_captured_frame(self.last_frame_raw)
             self._turn_detect_timer.start()
-            self.status_bar.showMessage("Auto Page-Turn detection activated.")
+            self.status_bar.showMessage("⚡ Auto Page-Turn active: Zero-movement required before capture.")
         else:
             self._turn_detect_timer.stop()
+            if hasattr(self, "page_turn_detector"):
+                self.page_turn_detector.reset()
             self.status_bar.showMessage("Auto Page-Turn detection disabled.")
 
     def _check_page_turn(self):
+        """Monitors camera feed and triggers scan ONLY after page has finished turning and settled steady & clear."""
         if not self.auto_page_turn_enabled or self.last_frame_raw is None or self.is_capturing:
             return
 
-        if self._prev_preview_frame is not None:
-            is_turned = CZURImageProcessor.detect_page_turn_event(self._prev_preview_frame, self.last_frame_raw)
-            if is_turned:
-                self.status_bar.showMessage("Page-turn detected! Triggering scan...")
-                self.trigger_capture()
-                self._prev_preview_frame = None
-                return
+        should_capture, status_desc = self.page_turn_detector.process_frame(self.last_frame_raw)
+        if status_desc and not self.is_capturing:
+            self.status_bar.showMessage(f"[Auto-Trigger] {status_desc}")
 
-        self._prev_preview_frame = self.last_frame_raw.copy()
+        if should_capture:
+            self.status_bar.showMessage("📸 Document 100% steady & clear! Capturing...")
+            self.trigger_capture()
 
     def trigger_capture(self):
         """Execute capture of current document frame with illumination checking and template auto-rotation."""
@@ -861,6 +920,7 @@ class MainWindow(QMainWindow):
             flatten_curve = self.chk_flatten.isChecked()
             is_book_mode = (self.combo_scan_mode.currentData() == "book") if hasattr(self, "combo_scan_mode") else False
             auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
+            orientation = self.scan_orientation
 
             # Active Template Configuration
             active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
@@ -875,8 +935,13 @@ class MainWindow(QMainWindow):
                 flatten_curve=flatten_curve,
                 split_double_pages=is_book_mode,
                 template_config=active_tpl,
-                auto_rotate_template=auto_rotate
+                auto_rotate_template=auto_rotate,
+                orientation=orientation
             )
+
+            # Update detector with last captured frame
+            if hasattr(self, "page_turn_detector") and self.last_frame_raw is not None:
+                self.page_turn_detector.set_last_captured_frame(self.last_frame_raw)
 
             for p in new_pages:
                 self.osm_view.on_live_scan_page_added(p.processed_path or p.raw_path)
@@ -884,8 +949,11 @@ class MainWindow(QMainWindow):
             self.gallery_view.refresh_gallery(select_last=True)
             total_pages = len(self.doc_manager.pages)
             self.status_bar.showMessage(
-                f"✓ Page {total_pages} scanned! Ready for Page {total_pages + 1} (Press Space / Hand Button / Foot Pedal)"
+                f"✓ Page {total_pages} scanned! Ready for Page {total_pages + 1} (Turn page / Space / Pedal)"
             )
+
+            # Audio confirmation beep AFTER scan processing & saving is complete
+            self.play_scan_beep()
         except Exception as e:
             self.status_bar.showMessage(f"Capture error: {e}")
         finally:
@@ -934,8 +1002,11 @@ class MainWindow(QMainWindow):
                     flatten_curve=flatten_curve,
                     split_double_pages=is_book_mode,
                     template_config=active_tpl,
-                    auto_rotate_template=auto_rotate
+                    auto_rotate_template=auto_rotate,
+                    orientation=self.scan_orientation
                 )
+                if hasattr(self, "page_turn_detector") and self.last_frame_raw is not None:
+                    self.page_turn_detector.set_last_captured_frame(self.last_frame_raw)
                 for p in new_hw_pages:
                     self.osm_view.on_live_scan_page_added(p.processed_path or p.raw_path)
                 self.gallery_view.refresh_gallery(select_last=True)
@@ -943,6 +1014,8 @@ class MainWindow(QMainWindow):
                 self.status_bar.showMessage(
                     f"✓ Hardware Button: Page {total_pages} saved! Ready for Page {total_pages + 1}."
                 )
+                # Audio confirmation beep AFTER scan processing & saving is complete
+                self.play_scan_beep()
                 return
             except Exception as e:
                 pass
@@ -960,9 +1033,19 @@ class MainWindow(QMainWindow):
         if out_path and os.path.exists(out_path):
             active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
             auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
-            self.doc_manager.add_scanned_image(out_path, template_config=active_tpl, auto_rotate_template=auto_rotate)
+            self.doc_manager.add_scanned_image(
+                out_path,
+                template_config=active_tpl,
+                auto_rotate_template=auto_rotate,
+                orientation=self.scan_orientation
+            )
+            if hasattr(self, "page_turn_detector") and self.last_frame_raw is not None:
+                self.page_turn_detector.set_last_captured_frame(self.last_frame_raw)
             self.gallery_view.refresh_gallery(select_last=True)
-            self.status_bar.showMessage(f"Page {len(self.doc_manager.pages)} captured from SDK!")
+            total_pages = len(self.doc_manager.pages)
+            self.status_bar.showMessage(f"Page {total_pages} captured from SDK!")
+            # Audio confirmation beep AFTER scan processing & saving is complete
+            self.play_scan_beep()
         elif self.last_frame_raw is not None and not self.is_capturing:
             self.trigger_capture()
 
@@ -975,11 +1058,34 @@ class MainWindow(QMainWindow):
         dlg.settings_saved.connect(self._sync_settings_from_dialog)
         dlg.exec()
 
+    def play_scan_beep(self):
+        """Plays scanner audio confirmation beep if enabled in settings."""
+        if getattr(self, "play_beep_enabled", True):
+            CZURImageProcessor.play_scan_beep()
+
     def _sync_settings_from_dialog(self):
         self._sync_storage_ui()
         self.min_brightness_threshold = float(self._settings.value("min_brightness_threshold", 22.0))
         self.block_low_light = bool(int(self._settings.value("block_low_light", 1)))
         self.auto_rotate_template = bool(int(self._settings.value("auto_rotate_template", 1)))
+        self.play_beep_enabled = bool(int(self._settings.value("play_scan_beep", 1)))
+        self.scan_orientation = str(self._settings.value("scan_orientation", "landscape")).lower()
+        if self.scan_orientation not in ("portrait", "landscape", "auto"):
+            self.scan_orientation = "landscape"
+
+        if hasattr(self, "combo_orientation_header"):
+            idx = self.combo_orientation_header.findData(self.scan_orientation)
+            if idx != -1:
+                self.combo_orientation_header.blockSignals(True)
+                self.combo_orientation_header.setCurrentIndex(idx)
+                self.combo_orientation_header.blockSignals(False)
+
+        if hasattr(self, "combo_orientation_sidebar"):
+            idx = self.combo_orientation_sidebar.findData(self.scan_orientation)
+            if idx != -1:
+                self.combo_orientation_sidebar.blockSignals(True)
+                self.combo_orientation_sidebar.setCurrentIndex(idx)
+                self.combo_orientation_sidebar.blockSignals(False)
 
         if hasattr(self, "chk_block_low_light"):
             self.chk_block_low_light.blockSignals(True)
@@ -994,7 +1100,35 @@ class MainWindow(QMainWindow):
         if hasattr(self, "camera_view"):
             self.camera_view._min_brightness_threshold = self.min_brightness_threshold
             self.camera_view._block_low_light = self.block_low_light
+            self.camera_view.set_orientation(self.scan_orientation)
             self.camera_view.update()
+
+    def _on_orientation_changed(self, index: int):
+        """Handler when user selects Portrait / Landscape / Auto orientation before scanning."""
+        sender = self.sender()
+        new_orient = sender.currentData() if sender else "portrait"
+        self.scan_orientation = new_orient
+        self._settings.setValue("scan_orientation", new_orient)
+
+        # Synchronize header and sidebar combos
+        if hasattr(self, "combo_orientation_header") and sender != self.combo_orientation_header:
+            idx = self.combo_orientation_header.findData(new_orient)
+            if idx != -1:
+                self.combo_orientation_header.blockSignals(True)
+                self.combo_orientation_header.setCurrentIndex(idx)
+                self.combo_orientation_header.blockSignals(False)
+
+        if hasattr(self, "combo_orientation_sidebar") and sender != self.combo_orientation_sidebar:
+            idx = self.combo_orientation_sidebar.findData(new_orient)
+            if idx != -1:
+                self.combo_orientation_sidebar.blockSignals(True)
+                self.combo_orientation_sidebar.setCurrentIndex(idx)
+                self.combo_orientation_sidebar.blockSignals(False)
+
+        if hasattr(self, "camera_view"):
+            self.camera_view.set_orientation(new_orient)
+
+        self.status_bar.showMessage(f"Document scan orientation set to: {new_orient.upper()}", 3000)
 
     def _on_auto_rotate_toggled(self, checked: bool):
         self.auto_rotate_template = checked
@@ -1143,6 +1277,12 @@ class MainWindow(QMainWindow):
 
         self.btn_settings.setVisible(can_settings)
         self.btn_scan.setVisible(can_scan)
+        if hasattr(self, "combo_orientation_header"):
+            self.combo_orientation_header.setVisible(can_scan)
+        if hasattr(self, "lbl_orient_hdr"):
+            self.lbl_orient_hdr.setVisible(can_scan)
+        if hasattr(self, "btn_rotate_preview"):
+            self.btn_rotate_preview.setVisible(can_scan)
 
         # Tab permissions (Strict Dynamic Tabs: Only show tabs user has permission for)
         if hasattr(self, "tabs"):
@@ -1224,7 +1364,14 @@ class MainWindow(QMainWindow):
         if hasattr(self, "btn_scan"):
             cur_w = self.tabs.currentWidget() if hasattr(self, "tabs") else None
             can_scan = auth_manager.has_permission("SCANNER_CONTROL")
-            self.btn_scan.setVisible(cur_w == self.camera_view and can_scan)
+            show_scan_ctrls = (cur_w == self.camera_view and can_scan)
+            self.btn_scan.setVisible(show_scan_ctrls)
+            if hasattr(self, "combo_orientation_header"):
+                self.combo_orientation_header.setVisible(show_scan_ctrls)
+            if hasattr(self, "lbl_orient_hdr"):
+                self.lbl_orient_hdr.setVisible(show_scan_ctrls)
+            if hasattr(self, "btn_rotate_preview"):
+                self.btn_rotate_preview.setVisible(show_scan_ctrls)
 
 
     def _open_user_menu(self):

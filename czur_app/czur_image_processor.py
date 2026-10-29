@@ -7,6 +7,8 @@ import logging
 import math
 import os
 import re
+import threading
+import time
 from typing import Tuple, Optional, List, Dict, Any
 
 try:
@@ -214,6 +216,27 @@ class CZURImageProcessor:
         return img, 0
 
     @staticmethod
+    def enforce_orientation(img: "np.ndarray", orientation: str = "auto") -> "np.ndarray":
+        """
+        Adjusts image orientation to match target orientation ('portrait', 'landscape', or 'auto').
+        - 'portrait': ensures height >= width. If image is landscape (width > height), rotates 90° clockwise.
+        - 'landscape': ensures width >= height. If image is portrait (height > width), rotates 90° clockwise.
+        - 'auto': leaves image orientation unchanged.
+        """
+        if img is None or orientation in (None, "", "auto"):
+            return img
+        if cv2 is None:
+            return img
+
+        h, w = img.shape[:2]
+        norm_orient = str(orientation).strip().lower()
+        if norm_orient == "portrait" and w > h:
+            return cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
+        elif norm_orient == "landscape" and h > w:
+            return cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
+        return img
+
+    @staticmethod
     def process_scanned_image(
         image_input,
         color_mode: str = ColorMode.COLOR_ENHANCED,
@@ -222,7 +245,8 @@ class CZURImageProcessor:
         auto_crop: bool = True,
         flatten_curve: bool = False,
         template_config: Optional[Dict[str, Any]] = None,
-        auto_rotate_template: bool = True
+        auto_rotate_template: bool = True,
+        orientation: str = "auto"
     ):
         """
         Main processing pipeline for a single captured page.
@@ -245,7 +269,11 @@ class CZURImageProcessor:
         if img is None:
             raise ValueError("Failed to load image for processing")
 
-        # Step 0: Template-Driven Auto-Orientation (0°, 90°, 180°, 270°)
+        # Step 0a: Target Orientation Pre-alignment (Portrait / Landscape)
+        if orientation and orientation != "auto":
+            img = CZURImageProcessor.enforce_orientation(img, orientation)
+
+        # Step 0b: Template-Driven Auto-Orientation (0°, 90°, 180°, 270°)
         if auto_rotate_template and template_config:
             img, _ = CZURImageProcessor.auto_rotate_by_template(img, template_config)
 
@@ -265,7 +293,11 @@ class CZURImageProcessor:
         if auto_crop:
             img = CZURImageProcessor.auto_crop_page(img)
 
-        # Step 5: Color Filter Pipeline
+        # Step 5: Enforce final target orientation (ensures deskew/crop didn't alter aspect ratio)
+        if orientation and orientation != "auto":
+            img = CZURImageProcessor.enforce_orientation(img, orientation)
+
+        # Step 6: Color Filter Pipeline
         img = CZURImageProcessor.apply_color_filter(img, color_mode)
 
         return img
@@ -509,14 +541,54 @@ class CZURImageProcessor:
         return left_clean, right_clean
 
     # -------------------------------------------------------------
+    # Image Clarity & Audio Beep Utilities
+    # -------------------------------------------------------------
+    @staticmethod
+    def calculate_clarity(img: "np.ndarray") -> float:
+        """
+        Calculates image sharpness and clarity using variance of Laplacian.
+        Higher values indicate sharp, in-focus frames without motion blur.
+        """
+        if img is None or cv2 is None:
+            return 0.0
+        h, w = img.shape[:2]
+        if h < 20 or w < 20:
+            return 0.0
+        # Use center 70% to measure document focus without scanner border noise
+        crop = img[int(h * 0.15):int(h * 0.85), int(w * 0.15):int(w * 0.85)]
+        if crop.size == 0:
+            crop = img
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if len(crop.shape) == 3 else crop
+        return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+    @staticmethod
+    def play_scan_beep(frequency: int = 1200, duration_ms: int = 120):
+        """
+        Plays an audible confirmation beep on document scan in a non-blocking background thread.
+        Uses Windows native winsound.Beep with fallback to QApplication.beep().
+        """
+        def _beep():
+            try:
+                import winsound
+                winsound.Beep(frequency, duration_ms)
+            except Exception:
+                try:
+                    from PyQt6.QtWidgets import QApplication
+                    QApplication.beep()
+                except Exception:
+                    pass
+
+        threading.Thread(target=_beep, daemon=True).start()
+
+    # -------------------------------------------------------------
     # Auto Page-Turn Detection
     # -------------------------------------------------------------
     @staticmethod
     def detect_page_turn_event(prev_frame: "np.ndarray", curr_frame: "np.ndarray", threshold: float = 0.12) -> bool:
         """
-        Detects if a page turn motion has completed by checking frame difference transitions.
+        Detects if a frame difference exceeds motion threshold.
         """
-        if prev_frame is None or curr_frame is None:
+        if prev_frame is None or curr_frame is None or cv2 is None:
             return False
 
         gray1 = cv2.cvtColor(cv2.resize(prev_frame, (320, 240)), cv2.COLOR_BGR2GRAY)
@@ -524,6 +596,178 @@ class CZURImageProcessor:
 
         diff = cv2.absdiff(gray1, gray2)
         non_zero_ratio = np.count_nonzero(diff > 30) / float(gray1.size)
-
-        # Trigger if significant content change detected
         return non_zero_ratio > threshold
+
+
+class PageTurnDetector:
+    """
+    Intelligent Page-Turn and Strict Stillness/Clarity Detector.
+    Ensures scan capture occurs ONLY AFTER:
+    1. Active page-turning motion is observed (hand/page moving).
+    2. Motion completely ceases and the document is 100% stationary (zero movement).
+    3. The frame is clear, sharp (in-focus, no motion blur), and well-illuminated.
+    4. The settled content is genuinely different from the previously captured scan.
+    """
+    STATE_IDLE = "IDLE"
+    STATE_TURNING = "TURNING"
+    STATE_STABILIZING = "STABILIZING"
+
+    def __init__(
+        self,
+        motion_threshold: float = 0.025,   # >= 2.5% pixels changed = active page turn motion
+        still_threshold: float = 0.008,    # <= 0.8% pixels changed = strict zero-movement stillness
+        min_still_cycles: int = 3,         # Consecutive still checks (~750ms-1s at 250ms interval)
+        change_threshold: float = 0.02,    # >= 2.0% content change from last captured page
+        min_clarity: float = 20.0,         # Minimum sharpness / focus score
+        cooldown_seconds: float = 1.0,
+        diff_threshold: int = 12           # Intensity delta threshold for motion sensitivity
+    ):
+        self.motion_threshold = motion_threshold
+        self.still_threshold = still_threshold
+        self.min_still_cycles = min_still_cycles
+        self.change_threshold = change_threshold
+        self.min_clarity = min_clarity
+        self.cooldown_seconds = cooldown_seconds
+        self.diff_threshold = diff_threshold
+
+        self.state = self.STATE_IDLE
+        self.prev_gray: Optional[np.ndarray] = None
+        self.prev_blurred: Optional[np.ndarray] = None
+        self.last_captured_gray: Optional[np.ndarray] = None
+        self.stable_baseline: Optional[np.ndarray] = None
+        self.still_cycles = 0
+        self.last_trigger_time = 0.0
+        self.turn_detected = False
+        self.first_page_ready = False
+
+    def set_last_captured_frame(self, frame: "np.ndarray"):
+        """Update baseline with the newly scanned frame."""
+        if frame is not None and cv2 is not None and np is not None:
+            small = cv2.resize(frame, (320, 240))
+            self.last_captured_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            self.prev_gray = self.last_captured_gray.copy()
+            self.prev_blurred = cv2.GaussianBlur(self.prev_gray, (5, 5), 0)
+            self.stable_baseline = None
+        self.turn_detected = False
+        self.still_cycles = 0
+        self.state = self.STATE_IDLE
+        self.last_trigger_time = time.time()
+        self.first_page_ready = True
+
+    def reset(self):
+        """Reset state machine for fresh booklet scanning."""
+        self.state = self.STATE_IDLE
+        self.turn_detected = False
+        self.still_cycles = 0
+        self.prev_gray = None
+        self.prev_blurred = None
+        self.stable_baseline = None
+        self.last_captured_gray = None
+        self.first_page_ready = False
+
+    def process_frame(self, frame: "np.ndarray") -> Tuple[bool, str]:
+        """
+        Evaluates incoming live camera frame.
+        Guarantees:
+        - NEVER triggers while ANY motion (hand moving, page fluttering, shadows) is occurring.
+        - Triggers ONLY after complete stillness is maintained across multiple consecutive cycles.
+        - Frame must be in sharp focus (no motion blur).
+        Returns (should_trigger_capture: bool, status_description: str).
+        """
+        now = time.time()
+        if now - self.last_trigger_time < self.cooldown_seconds:
+            remaining = self.cooldown_seconds - (now - self.last_trigger_time)
+            return False, f"Cooldown ({remaining:.1f}s)..."
+
+        if frame is None or cv2 is None or np is None:
+            return False, "No active frame"
+
+        # Resize to 320x240 for ultra-fast difference check (<0.5ms)
+        small = cv2.resize(frame, (320, 240))
+        curr_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        # Apply Gaussian blur to filter out sensor noise so only true physical motion is measured
+        curr_blurred = cv2.GaussianBlur(curr_gray, (5, 5), 0)
+
+        if self.prev_blurred is None:
+            self.prev_blurred = curr_blurred
+            self.prev_gray = curr_gray
+            if self.last_captured_gray is None:
+                self.last_captured_gray = curr_gray.copy()
+            return False, "Initializing page-turn detector..."
+
+        # Calculate sensitive frame-to-frame motion
+        diff = cv2.absdiff(curr_blurred, self.prev_blurred)
+        motion_ratio = np.count_nonzero(diff > self.diff_threshold) / float(curr_gray.size)
+        self.prev_blurred = curr_blurred
+        self.prev_gray = curr_gray
+
+        # 1. Any movement above still_threshold strictly prevents capture
+        if motion_ratio > self.still_threshold:
+            self.still_cycles = 0
+            self.stable_baseline = None
+            if motion_ratio >= self.motion_threshold:
+                self.turn_detected = True
+                self.state = self.STATE_TURNING
+                return False, f"📖 Movement detected ({int(motion_ratio * 100)}%)... Keep hands away"
+            else:
+                # Residual motion (hand withdrawing, paper settling, vibrations)
+                self.state = self.STATE_TURNING
+                return False, f"⏳ Movement detected ({motion_ratio * 100:.1f}%)... Waiting for zero motion"
+
+        # 2. Frame-to-frame difference is below still_threshold (no rapid motion)
+        # Verify cumulative drift across consecutive still frames to catch slow creeping motion
+        if self.stable_baseline is None:
+            self.stable_baseline = curr_blurred.copy()
+        else:
+            drift_diff = cv2.absdiff(curr_blurred, self.stable_baseline)
+            drift_ratio = np.count_nonzero(drift_diff > (self.diff_threshold + 2)) / float(curr_gray.size)
+            if drift_ratio > 0.015:
+                self.still_cycles = 0
+                self.stable_baseline = curr_blurred.copy()
+                return False, f"⏳ Movement detected (slow drift)... Waiting for complete stillness"
+
+        # Verify sharpness / focus / no motion blur
+        clarity = CZURImageProcessor.calculate_clarity(frame)
+        if clarity < self.min_clarity:
+            return False, f"Waiting for document focus/clarity ({clarity:.1f})..."
+
+        # If this is the initial document placed and not yet captured:
+        if not self.first_page_ready:
+            self.still_cycles += 1
+            if self.still_cycles >= self.min_still_cycles:
+                self.set_last_captured_frame(frame)
+                return True, "✔ Initial document motionless & sharp! Capturing..."
+            return False, f"Stabilizing document ({self.still_cycles}/{self.min_still_cycles})..."
+
+        # For subsequent pages, verify a page turn occurred
+        if not self.turn_detected:
+            self.state = self.STATE_IDLE
+            self.still_cycles = 0
+            return False, "Waiting for next page turn..."
+
+        # Page turn occurred, now verifying that page content is different from previously captured scan
+        content_changed = True
+        if self.last_captured_gray is not None:
+            page_diff = cv2.absdiff(curr_gray, self.last_captured_gray)
+            change_ratio = np.count_nonzero(page_diff > 25) / float(curr_gray.size)
+            content_changed = (change_ratio >= self.change_threshold)
+
+        if not content_changed:
+            self.still_cycles += 1
+            if self.still_cycles >= self.min_still_cycles * 3:
+                # User probably adjusted hand without actually turning page
+                self.turn_detected = False
+                self.still_cycles = 0
+                self.state = self.STATE_IDLE
+            return False, "Page unchanged. Turn to next page..."
+
+        # Advance stillness cycle
+        self.still_cycles += 1
+        self.state = self.STATE_STABILIZING
+
+        # Check if required stillness duration met
+        if self.still_cycles >= self.min_still_cycles:
+            self.set_last_captured_frame(frame)
+            return True, "✔ Document 100% motionless & clear! Capturing..."
+
+        return False, f"Checking stillness ({self.still_cycles}/{self.min_still_cycles})..."
