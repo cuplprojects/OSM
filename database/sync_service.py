@@ -673,6 +673,82 @@ class DatabaseSyncService:
                 except Exception:
                     pass
 
+    def push_single_record_to_scripts(self, record_id: int) -> bool:
+        """
+        Immediately pushes a single local pdf_record to server scripts table in osm DB.
+        Updates local sync_status = 1 and synced_at ONLY AFTER peer commit succeeds.
+        Leaves sync_status = 0 on failure so background sync can retry.
+        """
+        local_conn = None
+        peer_conn = None
+        try:
+            local_conn = self.get_local_connection()
+            loc_cur = local_conn.cursor(dictionary=True)
+            self._ensure_local_sync_columns(loc_cur, local_conn)
+            loc_cur.execute("SELECT * FROM pdf_records WHERE id = %s LIMIT 1", (record_id,))
+            r = loc_cur.fetchone()
+            if not r:
+                return False
+
+            peer_conn = self.get_peer_connection()
+            peer_cur = peer_conn.cursor(dictionary=True)
+            scripts_tbl = self._resolve_server_scripts_table(peer_cur)
+
+            paper_id = r.get("projectpaperid") or r.get("paper_id") or 1
+            gen_bc = (r.get("generated_barcode") or "").strip()
+            if not gen_bc:
+                return False
+
+            peer_cur.execute(f"""
+            INSERT INTO `{scripts_tbl}` (
+                InBuiltBarcode, GeneratedBarcode, ProjectPaperId, ProjectId, CleanPdfUrl,
+                Status, CreatedAt, UpdatedAt
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
+            ON DUPLICATE KEY UPDATE
+            CleanPdfUrl = VALUES(CleanPdfUrl),
+            InBuiltBarcode = COALESCE(VALUES(InBuiltBarcode), InBuiltBarcode),
+            ProjectPaperId = VALUES(ProjectPaperId),
+            ProjectId = COALESCE(VALUES(ProjectId), ProjectId),
+            Status = VALUES(Status),
+            UpdatedAt = NOW()
+            """, (
+                r.get("inbuilt_barcode"),
+                gen_bc,
+                paper_id,
+                r.get("project_id", 1),
+                r.get("pdf_location", ""),
+                r.get("status", "VALID"),
+                r.get("created_at") or datetime.datetime.now()
+            ))
+            peer_conn.commit()
+
+            # Mark local record as synced ONLY after peer commit succeeded
+            loc_cur.execute("UPDATE pdf_records SET sync_status = 1, synced_at = NOW(), sync_error = NULL WHERE id = %s", (record_id,))
+            local_conn.commit()
+            return True
+        except Exception as e:
+            logger.warning(f"Immediate push to scripts failed for record {record_id} ({e}); queued for background sync.")
+            try:
+                if local_conn:
+                    loc_cur = local_conn.cursor()
+                    loc_cur.execute("UPDATE pdf_records SET sync_status = 0, sync_error = %s WHERE id = %s", (str(e), record_id))
+                    local_conn.commit()
+            except Exception:
+                pass
+            return False
+        finally:
+            if local_conn:
+                try:
+                    local_conn.close()
+                except Exception:
+                    pass
+            if peer_conn:
+                try:
+                    peer_conn.close()
+                except Exception:
+                    pass
+
     # =========================================================================
     # TABLE SYNC IMPLEMENTATIONS (BIDIRECTIONAL)
     # =========================================================================

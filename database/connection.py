@@ -1443,8 +1443,15 @@ class DatabaseManager:
             conn.commit()
             rec_id = cursor.lastrowid
 
-            # Trigger background synchronization of pdf_records to the server Scripts table
-            self._trigger_background_sync()
+            # Immediately push new scan to server scripts table (only mark sync_status=1 after server commit)
+            try:
+                from .sync_service import get_sync_service
+                synced = get_sync_service().push_single_record_to_scripts(rec_id)
+                if not synced:
+                    self._trigger_background_sync()
+            except Exception:
+                self._trigger_background_sync()
+
             return rec_id
 
         except Exception:
