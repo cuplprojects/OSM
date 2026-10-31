@@ -1012,7 +1012,7 @@ class DatabaseSyncWidget(QWidget):
             ("Project Configurations", "project_configuration"),
             ("Roles & Security Permissions", "roles"),
             ("System Users Directory", "users"),
-            ("Scanned Booklet PDF Records", "pdf_records"),
+            ("Scanned Booklet Records (Scripts)", "pdf_records"),
             ("Physical Scanning Machines", "ScanningMachines"),
         ]
 
@@ -1040,7 +1040,8 @@ class DatabaseSyncWidget(QWidget):
             item_desc.setForeground(text_color)
             item_desc.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
 
-            item_tbl = QTableWidgetItem(tbl)
+            tbl_display = f"{tbl} ➔ scripts" if tbl == "pdf_records" else tbl
+            item_tbl = QTableWidgetItem(tbl_display)
             item_tbl.setForeground(tbl_color)
             item_tbl.setFont(QFont("Consolas", 9))
 

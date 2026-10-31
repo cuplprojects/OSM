@@ -434,7 +434,7 @@ class DatabaseSyncService:
             # -------------------------------------------------------------
             # 12. PDF_RECORDS
             # -------------------------------------------------------------
-            _step("Syncing Scanned PDF Records...")
+            _step("Syncing Scanned PDF Records (Local pdf_records ⇄ Server scripts)...")
             try:
                 p_cnt = self._sync_pdf_records(loc_cur, peer_cur)
                 pulled["pdf_records"] = p_cnt[0]
@@ -606,7 +606,7 @@ class DatabaseSyncService:
 
     def sync_pdf_records_to_scripts(self, limit: int = 100) -> SyncResult:
         """
-        Pushes unsynced pdf_records into server/peer database scripts & pdf_records tables.
+        Pushes unsynced pdf_records into server/peer database scripts tables.
         """
         t0 = time.time()
         active_db = str(self.mysql_config.get("database", "osm_desktop"))
@@ -640,7 +640,7 @@ class DatabaseSyncService:
 
             res = SyncResult(
                 success=True,
-                message=f"Pushed {p_cnt[1]} records to server.",
+                message=f"Pushed {p_cnt[1]} records to server scripts table.",
                 database=active_db,
                 peer_database=target_peer,
                 host=host,
@@ -1197,42 +1197,58 @@ class DatabaseSyncService:
             logger.warning(f"Error pulling from Scripts table: {ex_sc_pull}")
 
         # -------------------------------------------------------------
-        # 2. Also pull missing records from peer pdf_records table if peer has it
+        # 2. Historical safety migration: If peer DB (e.g. osm) has any records
+        #    in legacy pdf_records table, ensure they are migrated into peer Scripts table
         # -------------------------------------------------------------
         try:
-            peer_cur.execute("SELECT * FROM pdf_records ORDER BY created_at DESC LIMIT 500")
-            for pr in peer_cur.fetchall():
-                bc = (pr.get("generated_barcode") or "").strip()
-                ib = (pr.get("inbuilt_barcode") or "").strip()
-                pdf_name = (pr.get("pdf_name") or "").strip()
-                loc_cur.execute(
-                    "SELECT id FROM pdf_records WHERE (generated_barcode = %s AND %s != '') OR (pdf_name = %s AND %s != '') LIMIT 1",
-                    (bc, bc, pdf_name, pdf_name)
-                )
-                if not loc_cur.fetchone():
-                    loc_cur.execute("""
-                    INSERT INTO pdf_records (
-                        project_id, projectpaperid, pdf_name, pdf_location, generated_barcode,
-                        inbuilt_barcode, total_pages, status, created_at, pdf_id, sync_status, synced_at
-                    )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, NOW())
-                    """, (
-                        pr.get("project_id", 1), pr.get("paper_id") or pr.get("projectpaperid", 1), pr["pdf_name"],
-                        pr.get("pdf_location", ""), bc, ib, pr.get("total_pages", 0),
-                        pr.get("status", "VALID"), pr.get("created_at") or datetime.datetime.now(),
-                        pr.get("Pdf_Id") or pr.get("id")
-                    ))
-                    if loc_cur.rowcount > 0:
-                        pulled += 1
-        except Exception as ex_pr_pull:
-            logger.debug(f"Pull peer pdf_records note: {ex_pr_pull}")
+            peer_cur.execute("SHOW TABLES LIKE 'pdf_records'")
+            if peer_cur.fetchone():
+                peer_cur.execute("SELECT * FROM `pdf_records`")
+                for pr in peer_cur.fetchall():
+                    bc = (pr.get("generated_barcode") or "").strip()
+                    if not bc:
+                        continue
+                    # Check if already present in scripts table
+                    peer_cur.execute(f"SELECT Id FROM `{scripts_tbl}` WHERE GeneratedBarcode = %s LIMIT 1", (bc,))
+                    if not peer_cur.fetchone():
+                        p_paper = pr.get("projectpaperid") or pr.get("paper_id") or 1
+                        p_proj = pr.get("project_id") or 1
+                        peer_cur.execute(f"""
+                        INSERT INTO `{scripts_tbl}` (
+                            InBuiltBarcode, GeneratedBarcode, ProjectPaperId, ProjectId, CleanPdfUrl,
+                            Status, CreatedAt, UpdatedAt
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
+                        ON DUPLICATE KEY UPDATE
+                        CleanPdfUrl = VALUES(CleanPdfUrl),
+                        InBuiltBarcode = COALESCE(VALUES(InBuiltBarcode), InBuiltBarcode),
+                        ProjectPaperId = VALUES(ProjectPaperId),
+                        ProjectId = COALESCE(VALUES(ProjectId), ProjectId),
+                        Status = VALUES(Status),
+                        UpdatedAt = NOW()
+                        """, (
+                            pr.get("inbuilt_barcode"),
+                            bc,
+                            p_paper,
+                            p_proj,
+                            pr.get("pdf_location", ""),
+                            pr.get("status", "VALID"),
+                            pr.get("created_at") or datetime.datetime.now()
+                        ))
+        except Exception as ex_pr_mig:
+            logger.debug(f"Peer legacy pdf_records migration note: {ex_pr_mig}")
 
         # -------------------------------------------------------------
-        # 3. Push local pdf_records to peer Scripts table and peer pdf_records
+        # 3. Push local pdf_records ONLY to peer Scripts table (never to peer pdf_records)
         # -------------------------------------------------------------
+        peer_gen_barcodes = set()
         try:
             peer_cur.execute(f"SELECT GeneratedBarcode FROM `{scripts_tbl}`")
-            peer_gen_barcodes = {s["GeneratedBarcode"].strip() for s in peer_cur.fetchall() if s.get("GeneratedBarcode")}
+            peer_gen_barcodes = {
+                (s.get("GeneratedBarcode") or "").strip()
+                for s in peer_cur.fetchall()
+                if s.get("GeneratedBarcode")
+            }
         except Exception:
             peer_gen_barcodes = set()
 
@@ -1244,10 +1260,14 @@ class DatabaseSyncService:
         ]
 
         for r in unsynced_local:
-            paper_id = r.get("projectpaperid") or r.get("paper_id")
+            paper_id = r.get("projectpaperid") or r.get("paper_id") or 1
+            gen_bc = (r.get("generated_barcode") or "").strip()
+            if not gen_bc:
+                continue
+
             rec_pushed = False
 
-            # Push to Scripts table (using actual valid columns)
+            # Push strictly to Scripts table in peer database (e.g. osm)
             try:
                 peer_cur.execute(f"""
                 INSERT INTO `{scripts_tbl}` (
@@ -1264,8 +1284,8 @@ class DatabaseSyncService:
                 UpdatedAt = NOW()
                 """, (
                     r.get("inbuilt_barcode"),
-                    r.get("generated_barcode"),
-                    paper_id or 1,
+                    gen_bc,
+                    paper_id,
                     r.get("project_id", 1),
                     r.get("pdf_location", ""),
                     r.get("status", "VALID"),
@@ -1273,21 +1293,10 @@ class DatabaseSyncService:
                 ))
                 rec_pushed = True
             except Exception as ex_sc:
-                logger.warning(f"Push to server scripts error: {ex_sc}")
+                logger.warning(f"Push to server scripts error for barcode '{gen_bc}': {ex_sc}")
 
-            # Also push to peer pdf_records table if present
-            try:
-                peer_cur.execute("""
-                INSERT INTO pdf_records (pdf_name, pdf_location, generated_barcode, inbuilt_barcode, created_at, project_id, paper_id, total_pages, status)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                """, (
-                    r["pdf_name"], r["pdf_location"], r.get("generated_barcode"),
-                    r.get("inbuilt_barcode"), r.get("created_at"), r.get("project_id", 1),
-                    paper_id or 1, r.get("total_pages", 0), r.get("status", "VALID")
-                ))
-                rec_pushed = True
-            except Exception:
-                pass
+            # NOTE: We intentionally do NOT insert into peer pdf_records table anymore.
+            # Local pdf_records syncs strictly with the server scripts table in osm DB.
 
             if rec_pushed:
                 loc_cur.execute("UPDATE pdf_records SET sync_status = 1, synced_at = NOW() WHERE id = %s", (r["id"],))
@@ -1305,22 +1314,16 @@ class DatabaseSyncService:
         for tbl in tables:
             try:
                 if tbl == "pdf_records":
-                    # Check if peer has Scripts or pdf_records table
+                    # Check peer scripts table (counterpart for local pdf_records on server osm DB)
                     scripts_tbl = self._resolve_server_scripts_table(peer_cur)
-                    cnt_sc, cnt_pr = 0, 0
+                    cnt_sc = 0
                     try:
                         peer_cur.execute(f"SELECT COUNT(*) FROM `{scripts_tbl}`")
                         r_sc = peer_cur.fetchone()
                         cnt_sc = int(list(r_sc.values())[0]) if r_sc else 0
                     except Exception:
                         pass
-                    try:
-                        peer_cur.execute("SELECT COUNT(*) FROM `pdf_records`")
-                        r_pr = peer_cur.fetchone()
-                        cnt_pr = int(list(r_pr.values())[0]) if r_pr else 0
-                    except Exception:
-                        pass
-                    counts[tbl] = max(cnt_sc, cnt_pr)
+                    counts[tbl] = cnt_sc
                 else:
                     peer_cur.execute(f"SELECT COUNT(*) FROM `{tbl}`")
                     row = peer_cur.fetchone()

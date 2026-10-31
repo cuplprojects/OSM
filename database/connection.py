@@ -420,28 +420,31 @@ class DatabaseManager:
             );
             """)
 
-            cursor.execute("""
-            CREATE TABLE IF NOT EXISTS pdf_records (
-                id INT AUTO_INCREMENT PRIMARY KEY,
-                pdf_id VARCHAR(36) DEFAULT NULL,
-                project_id INT DEFAULT NULL,
-                projectpaperid INT DEFAULT NULL,
-                pdf_name VARCHAR(255) NOT NULL,
-                pdf_location TEXT NOT NULL,
-                generated_barcode VARCHAR(255) NOT NULL,
-                inbuilt_barcode VARCHAR(255) DEFAULT NULL,
-                total_pages INT DEFAULT 0,
-                status VARCHAR(50) DEFAULT 'VALID',
-                sync_status INT DEFAULT 0,
-                synced_at DATETIME DEFAULT NULL,
-                sync_error TEXT DEFAULT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                INDEX idx_pdf_generated_barcode (generated_barcode),
-                INDEX idx_pdf_inbuilt_barcode (inbuilt_barcode),
-                INDEX idx_pdf_project_id (project_id),
-                INDEX idx_pdf_projectpaperid (projectpaperid)
-            );
-            """)
+            # Local scanned booklet records table (pdf_records).
+            # Note: In central server database (osm), records reside in 'scripts' table, so pdf_records is not created on osm.
+            if str(self.mysql_config.get("database", "")).lower() != "osm":
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS pdf_records (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    pdf_id VARCHAR(36) DEFAULT NULL,
+                    project_id INT DEFAULT NULL,
+                    projectpaperid INT DEFAULT NULL,
+                    pdf_name VARCHAR(255) NOT NULL,
+                    pdf_location TEXT NOT NULL,
+                    generated_barcode VARCHAR(255) NOT NULL,
+                    inbuilt_barcode VARCHAR(255) DEFAULT NULL,
+                    total_pages INT DEFAULT 0,
+                    status VARCHAR(50) DEFAULT 'VALID',
+                    sync_status INT DEFAULT 0,
+                    synced_at DATETIME DEFAULT NULL,
+                    sync_error TEXT DEFAULT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    INDEX idx_pdf_generated_barcode (generated_barcode),
+                    INDEX idx_pdf_inbuilt_barcode (inbuilt_barcode),
+                    INDEX idx_pdf_project_id (project_id),
+                    INDEX idx_pdf_projectpaperid (projectpaperid)
+                );
+                """)
 
             cursor.execute("""
             CREATE TABLE IF NOT EXISTS projectpapers (
@@ -559,44 +562,45 @@ class DatabaseManager:
                 if not cursor.fetchone():
                     cursor.execute("ALTER TABLE operators ADD COLUMN workstation_id VARCHAR(100) DEFAULT 'OPERATOR'")
 
-                # Check pdf_records for project_id, projectpaperid, total_pages, status, pdf_id
-                cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'project_id'")
-                if not cursor.fetchone():
-                    cursor.execute("ALTER TABLE pdf_records ADD COLUMN project_id INT DEFAULT NULL")
-                cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'projectpaperid'")
-                if not cursor.fetchone():
-                    cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'paper_id'")
-                    if cursor.fetchone():
-                        cursor.execute("ALTER TABLE pdf_records CHANGE COLUMN paper_id projectpaperid INT DEFAULT NULL")
-                    else:
-                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN projectpaperid INT DEFAULT NULL")
-                else:
-                    cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'paper_id'")
-                    if cursor.fetchone():
-                        try:
-                            cursor.execute("UPDATE pdf_records SET projectpaperid = paper_id WHERE projectpaperid IS NULL AND paper_id IS NOT NULL")
-                            cursor.execute("ALTER TABLE pdf_records DROP COLUMN paper_id")
-                        except Exception as e_drop:
-                            logger.warning(f"Could not drop legacy paper_id from pdf_records: {e_drop}")
-                try:
-                    cursor.execute("SHOW INDEX FROM pdf_records WHERE Key_name = 'idx_pdf_projectpaperid'")
+                # Check pdf_records for project_id, projectpaperid, total_pages, status, pdf_id (skip on osm server db)
+                if str(self.mysql_config.get("database", "")).lower() != "osm":
+                    cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'project_id'")
                     if not cursor.fetchone():
-                        cursor.execute("SHOW INDEX FROM pdf_records WHERE Key_name = 'idx_pdf_paper_id'")
+                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN project_id INT DEFAULT NULL")
+                    cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'projectpaperid'")
+                    if not cursor.fetchone():
+                        cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'paper_id'")
                         if cursor.fetchone():
-                            cursor.execute("ALTER TABLE pdf_records RENAME INDEX idx_pdf_paper_id TO idx_pdf_projectpaperid")
+                            cursor.execute("ALTER TABLE pdf_records CHANGE COLUMN paper_id projectpaperid INT DEFAULT NULL")
                         else:
-                            cursor.execute("ALTER TABLE pdf_records ADD INDEX idx_pdf_projectpaperid (projectpaperid)")
-                except Exception as e_idx:
-                    logger.debug(f"Index migration check for pdf_records: {e_idx}")
-                cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'total_pages'")
-                if not cursor.fetchone():
-                    cursor.execute("ALTER TABLE pdf_records ADD COLUMN total_pages INT DEFAULT 0")
-                cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'status'")
-                if not cursor.fetchone():
-                    cursor.execute("ALTER TABLE pdf_records ADD COLUMN status VARCHAR(50) DEFAULT 'VALID'")
-                cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'pdf_id'")
-                if not cursor.fetchone():
-                    cursor.execute("ALTER TABLE pdf_records ADD COLUMN pdf_id VARCHAR(36) DEFAULT NULL")
+                            cursor.execute("ALTER TABLE pdf_records ADD COLUMN projectpaperid INT DEFAULT NULL")
+                    else:
+                        cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'paper_id'")
+                        if cursor.fetchone():
+                            try:
+                                cursor.execute("UPDATE pdf_records SET projectpaperid = paper_id WHERE projectpaperid IS NULL AND paper_id IS NOT NULL")
+                                cursor.execute("ALTER TABLE pdf_records DROP COLUMN paper_id")
+                            except Exception as e_drop:
+                                logger.warning(f"Could not drop legacy paper_id from pdf_records: {e_drop}")
+                    try:
+                        cursor.execute("SHOW INDEX FROM pdf_records WHERE Key_name = 'idx_pdf_projectpaperid'")
+                        if not cursor.fetchone():
+                            cursor.execute("SHOW INDEX FROM pdf_records WHERE Key_name = 'idx_pdf_paper_id'")
+                            if cursor.fetchone():
+                                cursor.execute("ALTER TABLE pdf_records RENAME INDEX idx_pdf_paper_id TO idx_pdf_projectpaperid")
+                            else:
+                                cursor.execute("ALTER TABLE pdf_records ADD INDEX idx_pdf_projectpaperid (projectpaperid)")
+                    except Exception as e_idx:
+                        logger.debug(f"Index migration check for pdf_records: {e_idx}")
+                    cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'total_pages'")
+                    if not cursor.fetchone():
+                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN total_pages INT DEFAULT 0")
+                    cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'status'")
+                    if not cursor.fetchone():
+                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN status VARCHAR(50) DEFAULT 'VALID'")
+                    cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'pdf_id'")
+                    if not cursor.fetchone():
+                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN pdf_id VARCHAR(36) DEFAULT NULL")
             except Exception as e:
                 logger.warning(f"Migration column check: {e}")
 
