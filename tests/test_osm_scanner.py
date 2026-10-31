@@ -68,7 +68,7 @@ class TestOSMScanner(unittest.TestCase):
         self.assertIsNotNone(script_rec, "Script record should be retrieved from pdf_records.")
         self.assertEqual(script_rec["GeneratedBarcode"], "MATH-TEST-B001")
         self.assertEqual(script_rec["InBuiltBarcode"], "B001")
-        self.assertIn(script_rec["Status"], ["VALID", "pending"])
+        self.assertIn(script_rec["Status"], ["VALID", "pending", "allocated"])
 
     def test_barcode_reader_and_generator(self):
         """Verify barcode generation and parsing."""

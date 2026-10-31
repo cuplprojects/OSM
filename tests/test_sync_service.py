@@ -11,6 +11,15 @@ class TestDatabaseConnection(unittest.TestCase):
     def setUp(self):
         self.db = get_db_connection()
 
+    def tearDown(self):
+        try:
+            from database.sync_service import get_sync_service
+            svc = get_sync_service()
+            if svc.is_auto_sync_active:
+                svc.stop_auto_sync()
+        except Exception:
+            pass
+
     def test_primary_engine_is_mysql(self):
         """Verify the primary database is MySQL directly."""
         self.assertTrue(self.db.is_mysql, "Primary application database must be MySQL.")
@@ -77,7 +86,7 @@ class TestDatabaseConnection(unittest.TestCase):
         from database.sync_service import get_sync_service
         svc = get_sync_service()
         result = svc.sync_all(peer_database="osm")
-        self.assertTrue(result.success)
+        self.assertTrue(result.success, f"Duplex sync failed: {result.message} - {result.errors}")
         self.assertEqual(result.peer_database, "osm")
         self.assertIn("projects", result.table_counts)
         self.assertIn("papers", result.table_counts)

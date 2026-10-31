@@ -261,7 +261,7 @@ class DatabaseSyncService:
                 duration_seconds=round(time.time() - t0, 3)
             )
 
-        if not self._sync_lock.acquire(blocking=False):
+        if not self._sync_lock.acquire(timeout=10):
             return SyncResult(
                 success=False,
                 message="Synchronization is already running in background.",
