@@ -104,7 +104,8 @@ class CZURImageProcessor:
         except Exception:
             parsed_bc_roi = None
 
-        if has_barcode and (parsed_bc_roi or template_config.get("barcode_availability")):
+        bc_pos_val = template_config.get("barcode_position") or template_config.get("barcode_availability")
+        if has_barcode and (parsed_bc_roi or bc_pos_val):
             try:
                 from services.barcode_reader import BarcodeReader
                 barcode_matches = BarcodeReader._decode_frame(img)
@@ -119,7 +120,7 @@ class CZURImageProcessor:
                         target_norm_x = (tx + tw / 2.0) / float(tpl_w)
                         target_norm_y = (ty + th / 2.0) / float(tpl_h)
                     else:
-                        avail = str(template_config.get("barcode_availability") or "top-right").lower()
+                        avail = str(bc_pos_val or "top-right").lower()
                         target_norm_x = 0.8 if "right" in avail else (0.2 if "left" in avail else 0.5)
                         target_norm_y = 0.85 if "bottom" in avail else 0.15
 

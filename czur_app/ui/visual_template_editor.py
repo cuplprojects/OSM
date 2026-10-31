@@ -1086,6 +1086,7 @@ class VisualTemplateEditorDialog(QDialog):
             "page_no_position": self.txt_page_no_pos.text().strip(),
             "has_barcode": self.chk_has_barcode.isChecked(),
             "barcode_dimensions": self.txt_barcode_pos.text().strip() if self.chk_has_barcode.isChecked() else "",
+            "barcode_position": "Top-Right" if self.chk_has_barcode.isChecked() else "None",
             "barcode_availability": "Top-Right" if self.chk_has_barcode.isChecked() else "None",
             "blur_area": self.txt_blur_pos.text().strip(),
             "blur_pages_count": self.spin_blur_pages.value(),

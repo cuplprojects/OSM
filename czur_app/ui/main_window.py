@@ -37,8 +37,15 @@ from .rpc_console import RPCConsoleWidget
 from .settings_dialog import SettingsDialog
 from .osm_scanner_view import OSMScannerView
 from .roles_permissions_dialog import RolesPermissionsDialog
+from .database_sync_dialog import DatabaseSyncDialog
 from services.auth_manager import auth_manager
 from services.machine_service import machine_service
+
+SVG_DB_SYNC_ICON = """<svg viewBox="0 0 24 24" fill="none" stroke="#0ea5e9" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+  <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+  <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+  <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+</svg>"""
 
 SVG_REFRESH_ICON = """<svg viewBox="0 0 24 24" fill="none" stroke="#0284c7" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
   <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.3"/>
@@ -192,6 +199,15 @@ class MainWindow(QMainWindow):
         self._machine_heartbeat_timer.timeout.connect(machine_service.send_heartbeat)
         self._machine_heartbeat_timer.start()
 
+        # Automatic Duplex Database Sync Daemon (Auto-syncs changes in background)
+        try:
+            from database.sync_service import get_sync_service
+            self.sync_service = get_sync_service()
+            self.sync_service.add_sync_listener(self._on_auto_sync_completed)
+            self.sync_service.start_auto_sync()
+        except Exception as e_sync:
+            logger.warning(f"Could not start auto-sync daemon: {e_sync}")
+
     def _setup_ui(self):
         central_widget = QWidget(self)
         self.setCentralWidget(central_widget)
@@ -316,6 +332,15 @@ class MainWindow(QMainWindow):
         self.btn_settings.setToolTip("Scanner & System Settings")
         self.btn_settings.clicked.connect(self._open_settings)
         header_bar.addWidget(self.btn_settings)
+
+        # Database Sync & Connection Button (Admin Level)
+        self.btn_db_sync = QPushButton()
+        self.btn_db_sync.setIcon(_make_svg_icon(SVG_DB_SYNC_ICON, size=18))
+        self.btn_db_sync.setIconSize(QSize(18, 18))
+        self.btn_db_sync.setFixedSize(36, 36)
+        self.btn_db_sync.setToolTip("Database Synchronization & Connection (Admin)")
+        self.btn_db_sync.clicked.connect(self._open_database_sync)
+        header_bar.addWidget(self.btn_db_sync)
 
         header_bar.addSpacing(4)
 
@@ -1276,6 +1301,9 @@ class MainWindow(QMainWindow):
         can_console = auth_manager.has_any_permission("MANAGE_SETTINGS", "VIEW_LOGS")
 
         self.btn_settings.setVisible(can_settings)
+        is_admin_user = auth_manager.is_admin() or auth_manager.has_permission("MANAGE_SETTINGS")
+        if hasattr(self, "btn_db_sync"):
+            self.btn_db_sync.setVisible(is_admin_user)
         self.btn_scan.setVisible(can_scan)
         if hasattr(self, "combo_orientation_header"):
             self.combo_orientation_header.setVisible(can_scan)
@@ -1403,6 +1431,12 @@ class MainWindow(QMainWindow):
             action_settings = menu.addAction("⚙ Scanner & Storage Settings...")
             action_settings.triggered.connect(self._open_settings)
 
+        # Database Sync & Connection - ONLY show if Admin / Permitted
+        is_admin_user = auth_manager.is_admin() or auth_manager.has_permission("MANAGE_SETTINGS")
+        if is_admin_user:
+            action_db = menu.addAction("🔄 Database Sync & Connection...")
+            action_db.triggered.connect(self._open_database_sync)
+
         menu.addSeparator()
 
         # Logout Action
@@ -1418,6 +1452,38 @@ class MainWindow(QMainWindow):
         auth_manager.refresh_session()
         self._apply_permissions()
 
+    def _open_database_sync(self):
+        dlg = DatabaseSyncDialog(parent=self)
+        dlg.sync_completed.connect(self._on_database_synced)
+        dlg.connection_changed.connect(self._on_database_synced)
+        dlg.exec()
+
+    def _on_auto_sync_completed(self, result):
+        """Invoked asynchronously by background auto-sync daemon when sync completes."""
+        if result and getattr(result, "total_changes", 0) > 0:
+            logger.info(f"Auto-sync completed with new changes: {result.message}")
+            # Safely schedule UI refresh on main GUI thread
+            QTimer.singleShot(0, lambda: self._on_database_synced(result))
+
+    def _on_database_synced(self, data=None):
+        auth_manager.refresh_session()
+        self._apply_permissions()
+        if hasattr(self, "osm_view") and self.osm_view:
+            try:
+                # Reload all projects, subjects, papers, templates, barcode configs
+                if hasattr(self.osm_view, "_load_masters_data"):
+                    self.osm_view._load_masters_data()
+                elif hasattr(self.osm_view, "_load_projects"):
+                    self.osm_view._load_projects()
+                if hasattr(self.osm_view, "_refresh_records"):
+                    self.osm_view._refresh_records()
+            except Exception as e:
+                logger.debug(f"OSM view refresh after db sync: {e}")
+
+        msg = "Database synchronized successfully."
+        if data and hasattr(data, "message"):
+            msg = data.message
+        self.status_bar.showMessage(msg, 6000)
 
     def _logout(self):
         confirm = QMessageBox.question(
@@ -1450,10 +1516,14 @@ class MainWindow(QMainWindow):
             else:
                 self.close()
 
-
     def _on_error(self, category: str, msg: str):
         self.status_bar.showMessage(f"[{category}] {msg}")
 
     def closeEvent(self, event):
         self.sdk_client.stop()
+        try:
+            from database.sync_service import get_sync_service
+            get_sync_service().stop_auto_sync()
+        except Exception:
+            pass
         event.accept()

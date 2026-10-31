@@ -71,7 +71,7 @@ def run_tests():
         "page_dimension": "A4:100,100,2200,3000",
         "page_no_position": "1850,150,350,160",
         "barcode_dimensions": "1200,120,600,220",
-        "barcode_availability": "Top-Right",
+        "barcode_position": "Top-Right",
         "total_pages": 32,
         "page_range": "1-30",
         "has_barcode": True,
@@ -85,7 +85,8 @@ def run_tests():
     assert saved_tpl["total_pages"] == 32
     assert saved_tpl["skip_pages"] == 2
     assert saved_tpl["blur_area"] == "200,400,800,350"
-    print(f"  ✓ Saved & verified Template ID {tpl_id}: {saved_tpl['template_name']}")
+    assert saved_tpl["barcode_position"] == "Top-Right"
+    print(f"  ✓ Saved & verified Template ID {tpl_id}: {saved_tpl['template_name']} with barcode_position='{saved_tpl['barcode_position']}'")
 
     # Test saving barcode configuration
     bc_id = db.save_barcode(
@@ -155,6 +156,39 @@ def run_tests():
     assert dlg_bc is not None
     osm_view = OSMScannerView()
     assert osm_view is not None
+
+    # Verify Paper Code dropdown dynamically loads from projectpapers table
+    osm_view.open_project_configuration(1)
+    assert osm_view.combo_paper_code.count() >= 1
+    item_0_text = osm_view.combo_paper_code.itemText(0)
+    item_0_data = osm_view.combo_paper_code.itemData(0)
+    assert "Phy-101" in item_0_text or "-" in item_0_text, f"Expected paper code/name in dropdown text, got: {item_0_text}"
+    assert item_0_data == 1, f"Expected ProjectPaperId=1, got {item_0_data}"
+    print(f"  ✓ Paper Code dropdown correctly loaded from projectpapers + papers: '{item_0_text}' (ProjectPaperId={item_0_data})")
+
+    # Verify switching to Project 2 dynamically updates dropdown to Project 2's projectpapers
+    osm_view.open_project_configuration(2)
+    p2_paper_ids = [osm_view.combo_paper_code.itemData(i) for i in range(osm_view.combo_paper_code.count())]
+    assert 5 in p2_paper_ids or 7 in p2_paper_ids, f"Expected Project 2 projectpaper IDs (5 or 7), got: {p2_paper_ids}"
+    print(f"  ✓ Project 2 dropdown successfully updated to Project 2's projectpapers: {p2_paper_ids}")
+    # Verify Project Active/Inactive toggle and table integration
+    from czur_app.ui.osm_scanner_view import ProjectDialog
+    dlg_proj = ProjectDialog()
+    assert hasattr(dlg_proj, "chk_active")
+    assert dlg_proj.chk_active.isChecked() is True
+    assert osm_view.table_projects.columnCount() == 8
+    header_labels = [osm_view.table_projects.horizontalHeaderItem(c).text() for c in range(8)]
+    assert "Status" in header_labels
+    assert "Actions" in header_labels
+
+    # Test toggling status in DB and view
+    db.update_project_status(2, False)
+    p2 = db.get_project_by_id(2)
+    assert p2["IsActive"] in (0, False)
+    osm_view._load_projects_table()
+    db.update_project_status(2, True)
+    osm_view._load_projects_table()
+    print("  ✓ Project Active/Inactive toggling, table status column, and ProjectDialog verified!")
     print("  ✓ VisualTemplateEditorDialog, BarcodeConfigDialog, and OSMScannerView instantiated successfully!")
 
     print("\n10. Testing Brightness Level Calculation & Low Light Threshold...")
@@ -190,7 +224,7 @@ def run_tests():
         "barcode_dimensions": "1600,150,300,150",
         "page_dimension": "2400x3200",
         "has_barcode": True,
-        "barcode_availability": "Top-Right"
+        "barcode_position": "Top-Right"
     }
 
     # Test 0° (upright scan)
@@ -268,7 +302,7 @@ def run_tests():
     assert hasattr(dlg_settings, "txt_mach_ip")
     print("  ✓ SettingsDialog Machine Identity tab verified with matching MachineId")
 
-    # Verify pdf_records storing project_id and paper_id
+    # Verify pdf_records storing project_id and projectpaperid
     rec_id = db.insert_pdf_record(
         pdf_name="EXAM2026-TEST-STORE.pdf",
         pdf_location="//server/OSM/10/1/copies/EXAM2026-TEST-STORE.pdf",
@@ -277,26 +311,83 @@ def run_tests():
         total_pages=32,
         status="VALID",
         project_id=10,
-        paper_id=1,
-        project_paper_id=1
+        projectpaperid=1
     )
     assert rec_id > 0
     all_recs = db.get_pdf_records(limit=5)
     test_rec = next((r for r in all_recs if r.get("generated_barcode") == "EXAM2026-TEST-STORE"), None)
     assert test_rec is not None, "Inserted record not found in pdf_records"
     assert test_rec.get("project_id") == 10, f"Expected project_id=10, got {test_rec.get('project_id')}"
-    assert test_rec.get("paper_id") == 1, f"Expected paper_id=1, got {test_rec.get('paper_id')}"
-    print(f"  ✓ pdf_records successfully stores project_id={test_rec.get('project_id')} and paper_id={test_rec.get('paper_id')}")
+    assert test_rec.get("projectpaperid") == 1, f"Expected projectpaperid=1, got {test_rec.get('projectpaperid')}"
+    assert test_rec.get("paper_id") == 1, f"Expected backward-compatible paper_id=1, got {test_rec.get('paper_id')}"
+    print(f"  ✓ pdf_records successfully stores project_id={test_rec.get('project_id')} and projectpaperid={test_rec.get('projectpaperid')}")
 
-    # Verify scan_sessions has machine_id
+    # Verify projectpaperid resolution logic: passing candidate PaperId=2 for ProjectId=1 resolves to projectpapers.Id=1
+    rec_id_resolved = db.insert_pdf_record(
+        pdf_name="EXAM2026-RESOLVE-TEST.pdf",
+        pdf_location="//server/OSM/1/1/copies/EXAM2026-RESOLVE-TEST.pdf",
+        generated_barcode="EXAM2026-RESOLVE-TEST",
+        total_pages=16,
+        project_id=1,
+        paper_id=2  # Raw PaperId, should map to projectpaperid=1
+    )
+    assert rec_id_resolved > 0
+    resolved_rec = next((r for r in db.get_pdf_records(limit=5) if r.get("generated_barcode") == "EXAM2026-RESOLVE-TEST"), None)
+    assert resolved_rec is not None
+    assert resolved_rec.get("projectpaperid") == 1, f"Expected resolved projectpaperid=1, got {resolved_rec.get('projectpaperid')}"
+    print(f"  ✓ pdf_records correctly applied project configuration logic: PaperId=2 resolved to projectpaperid={resolved_rec.get('projectpaperid')}")
+
+    # Verify removed tables are no longer in database
     raw_conn = db.get_raw_connection()
     c = raw_conn.cursor()
-    c.execute("SELECT id, machine_id, project_id, paper_id FROM scan_sessions ORDER BY 1 DESC LIMIT 1")
-    sess_row = c.fetchone()
-    if sess_row:
-        sess_dict = dict(sess_row) if hasattr(sess_row, "keys") else {"id": sess_row[0], "machine_id": sess_row[1], "project_id": sess_row[2], "paper_id": sess_row[3]}
-        assert sess_dict.get("machine_id") == mid
-        print(f"  ✓ scan_sessions correctly stores machine_id={sess_dict.get('machine_id')} (no exam_batch_id, no integration_path)")
+    c.execute("SHOW TABLES")
+    active_tables = [r[0].lower() for r in c.fetchall()]
+    removed_tables = ['paper_codes', 'scripts', 'barcode_configurations', 'booklet_configs', 'generated_pdfs', 'scan_sessions', 'booklets']
+    for rem in removed_tables:
+        assert rem not in active_tables, f"Table {rem} should have been removed!"
+    print(f"  ✓ Verified all 7 legacy tables successfully removed from database")
+
+    # Verify template_configuration has barcode_position column
+    c.execute("SHOW COLUMNS FROM template_configuration")
+    tpl_cols = [r[0].lower() for r in c.fetchall()]
+    assert "barcode_position" in tpl_cols, "barcode_position column missing in template_configuration!"
+    assert "barcode_availability" not in tpl_cols, "barcode_availability column should have been renamed!"
+    print(f"  ✓ Verified template_configuration has 'barcode_position' column (renamed from 'barcode_availability')")
+
+    # Verify project_configuration columns: ProjectPaperId present, SubjectId, PaperId, PaperCode, enable_ocr_validation, enable_manual_correction removed
+    c.execute("SHOW COLUMNS FROM project_configuration")
+    pc_cols = [r[0].lower() for r in c.fetchall()]
+    assert "projectpaperid" in pc_cols, "ProjectPaperId column missing in project_configuration!"
+    assert "subjectid" not in pc_cols, "SubjectId column should have been removed from project_configuration!"
+    assert "paperid" not in pc_cols, "PaperId column should have been renamed to ProjectPaperId in project_configuration!"
+    assert "papercode" not in pc_cols, "PaperCode column should have been removed from project_configuration!"
+    assert "enable_ocr_validation" not in pc_cols, "enable_ocr_validation column should have been removed from project_configuration!"
+    assert "enable_manual_correction" not in pc_cols, "enable_manual_correction column should have been removed from project_configuration!"
+    print(f"  ✓ Verified project_configuration has 'ProjectPaperId' column and 'SubjectId', 'PaperId', 'PaperCode', 'enable_ocr_validation', 'enable_manual_correction' are removed")
+
+    # Verify pdf_records columns: projectpaperid present, paper_id renamed
+    c.execute("SHOW COLUMNS FROM pdf_records")
+    pdf_cols = [r[0].lower() for r in c.fetchall()]
+    assert "projectpaperid" in pdf_cols, "projectpaperid column missing in pdf_records!"
+    assert "paper_id" not in pdf_cols, "paper_id column should have been renamed to projectpaperid in pdf_records!"
+    print(f"  ✓ Verified pdf_records has 'projectpaperid' column (renamed from 'paper_id')")
+
+    # Test save and load project_configuration with ProjectPaperId & relative output_folder
+    cfg_id = db.save_project_configuration({
+        "project_id": 1,
+        "template_id": 1,
+        "barcode_id": 1,
+        "project_paper_id": 1,
+        "input_folder": "C:/CZUR_Test/in",
+        "output_folder": "//192.168.1.16/dev/OSM/1/1/copies"
+    })
+    assert cfg_id > 0
+    loaded_cfg = db.get_project_configuration(1)
+    assert loaded_cfg is not None
+    assert loaded_cfg.get("ProjectPaperId") == 1
+    assert loaded_cfg.get("input_folder") == "C:/CZUR_Test/in"
+    assert loaded_cfg.get("output_folder") == "OSM/1/1/copies"
+    print(f"  ✓ Successfully saved and loaded project_configuration with ProjectPaperId={loaded_cfg.get('ProjectPaperId')} and output_folder={loaded_cfg.get('output_folder')}")
     c.close()
     raw_conn.close()
 
@@ -378,6 +469,8 @@ def run_tests():
     print("  ✓ SettingsDialog includes default scan orientation selector (Portrait, Landscape, Auto)")
 
     # 13f. Test MainWindow orientation UI elements & synchronization
+    from PyQt6.QtCore import QSettings
+    QSettings("OSM", "CZUR_Scanner").setValue("scan_orientation", "landscape")
     win = MainWindow()
     assert hasattr(win, "combo_orientation_header"), "MainWindow missing combo_orientation_header"
     assert hasattr(win, "combo_orientation_sidebar"), "MainWindow missing combo_orientation_sidebar"

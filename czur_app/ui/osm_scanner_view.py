@@ -10,6 +10,7 @@ Provides:
 """
 
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -22,7 +23,8 @@ from PyQt6.QtWidgets import (
     QLineEdit, QComboBox, QSpinBox, QCheckBox, QTabWidget,
     QGroupBox, QTableWidget, QTableWidgetItem, QHeaderView,
     QFileDialog, QMessageBox, QProgressBar, QTextEdit, QSplitter,
-    QDialog, QFormLayout, QFrame, QScrollArea, QStackedWidget
+    QDialog, QFormLayout, QFrame, QScrollArea, QStackedWidget,
+    QGraphicsDropShadowEffect
 )
 
 from database.connection import get_db_connection
@@ -99,6 +101,241 @@ class BatchWorker(QThread):
                 "validation_report": val_rep,
                 "pdf_report": pdf_rep
             })
+
+
+class DirectPDFWorker(QThread):
+    """Worker thread to generate booklet PDFs with template crop, blur mask, and barcodes."""
+    progress = pyqtSignal(int, int, str)
+    finished = pyqtSignal(int, list, str, dict)  # success_count, error_messages, target_out, tpl
+    failed = pyqtSignal(str)
+
+    def __init__(
+        self,
+        booklets: list,
+        output_folder: str,
+        project_name: str,
+        barcode_prefix: str,
+        template_config: dict,
+        barcode_config: dict,
+        validate_pages: bool,
+        project_id: str,
+        paper_id: Optional[str] = None,
+        parent=None
+    ):
+        super().__init__(parent)
+        self.booklets = booklets
+        self.output_folder = output_folder
+        self.project_name = project_name
+        self.barcode_prefix = barcode_prefix
+        self.template_config = template_config
+        self.barcode_config = barcode_config
+        self.validate_pages = validate_pages
+        self.project_id = str(project_id)
+        self.paper_id = str(paper_id) if paper_id is not None else None
+        self._is_cancelled = False
+
+    def cancel(self):
+        self._is_cancelled = True
+
+    def run(self):
+        try:
+            total = len(self.booklets)
+            success_count = 0
+            error_messages = []
+
+            for idx, b in enumerate(self.booklets):
+                if self._is_cancelled:
+                    break
+
+                b_name = b.get("booklet_name", f"Booklet_{idx+1}")
+                self.progress.emit(
+                    idx,
+                    total,
+                    f"Processing '{b_name}' ({idx + 1}/{total})...\nApplying confidential blur mask, sequence check & barcode stamping."
+                )
+                success, msg, val_rep, pdf_rep = PDFGenerator.generate_pdf_per_folder_with_page_validation(
+                    input_folder=b["folder_path"],
+                    output_folder=self.output_folder,
+                    project_name=self.project_name,
+                    barcode_prefix=self.barcode_prefix,
+                    template_config=self.template_config,
+                    barcode_config=self.barcode_config,
+                    validate_page_numbers=self.validate_pages,
+                    project_id=self.project_id,
+                    paper_id=self.paper_id
+                )
+                if success:
+                    success_count += 1
+                else:
+                    error_messages.append(f"{b_name}: {msg}")
+
+            norm_out = self.output_folder.replace("\\", "/").rstrip("/")
+            expected_suffix = f"/{self.project_id}/{self.paper_id}/copies"
+            if norm_out.endswith(expected_suffix) or norm_out.endswith("/copies"):
+                target_out = norm_out
+            else:
+                target_out = os.path.join(
+                    self.output_folder, str(self.project_id), str(self.paper_id or 1), "copies"
+                ).replace("\\", "/")
+
+            self.finished.emit(success_count, error_messages, target_out, self.template_config)
+        except Exception as e:
+            self.failed.emit(str(e))
+
+
+class PDFProcessingLoaderDialog(QDialog):
+    """
+    Sleek, modern frameless loader dialog with glowing borders,
+    translucent background, custom progress indicator, and zero white artifacts.
+    """
+    def __init__(self, parent=None, title="Creating PDF Document"):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self.setFixedSize(560, 240)
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+        # Outer root layout (for drop shadow padding)
+        root_layout = QVBoxLayout(self)
+        root_layout.setContentsMargins(14, 14, 14, 14)
+
+        # Main Card Container
+        self.card = QFrame()
+        self.card.setObjectName("loaderCard")
+        self.card.setStyleSheet("""
+            QFrame#loaderCard {
+                background-color: #0f172a;
+                border: 1.5px solid #0284c7;
+                border-radius: 16px;
+            }
+            QLabel {
+                background: transparent;
+                background-color: transparent;
+                color: #f8fafc;
+            }
+        """)
+
+        # Soft drop shadow
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(28)
+        shadow.setColor(QColor(0, 0, 0, 220))
+        shadow.setOffset(0, 8)
+        self.card.setGraphicsEffect(shadow)
+
+        card_layout = QVBoxLayout(self.card)
+        card_layout.setContentsMargins(24, 20, 24, 20)
+        card_layout.setSpacing(14)
+
+        # Header: Icon Badge + Titles + Percentage
+        header_row = QHBoxLayout()
+        header_row.setSpacing(14)
+
+        # Circular Icon Badge
+        self.icon_badge = QLabel("🚀")
+        self.icon_badge.setFixedSize(46, 46)
+        self.icon_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.icon_badge.setStyleSheet("""
+            background-color: #1e293b;
+            border: 1px solid #334155;
+            border-radius: 23px;
+            font-size: 22px;
+        """)
+        header_row.addWidget(self.icon_badge)
+
+        title_vbox = QVBoxLayout()
+        title_vbox.setSpacing(2)
+        self.lbl_title = QLabel("Creating PDF Document...")
+        self.lbl_title.setStyleSheet("font-size: 16px; font-weight: 700; color: #f8fafc; background: transparent;")
+
+        self.lbl_subtitle = QLabel("Applying template crop margins, confidential blur mask & barcode.")
+        self.lbl_subtitle.setStyleSheet("font-size: 11px; color: #94a3b8; background: transparent;")
+        self.lbl_subtitle.setWordWrap(True)
+        title_vbox.addWidget(self.lbl_title)
+        title_vbox.addWidget(self.lbl_subtitle)
+        header_row.addLayout(title_vbox, 1)
+
+        # Percentage Pill
+        self.lbl_pct = QLabel("0%")
+        self.lbl_pct.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_pct.setStyleSheet("""
+            background-color: #1e293b;
+            color: #38bdf8;
+            font-weight: 700;
+            font-size: 12px;
+            padding: 5px 12px;
+            border-radius: 12px;
+            border: 1px solid #334155;
+            min-width: 42px;
+        """)
+        header_row.addWidget(self.lbl_pct)
+
+        card_layout.addLayout(header_row)
+
+        # Progress Bar
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setFixedHeight(6)
+        self.progress_bar.setTextVisible(False)  # Clean modern line without centered text
+        self.progress_bar.setRange(0, 0)  # Marquee by default
+        self.progress_bar.setStyleSheet("""
+            QProgressBar {
+                background-color: #1e293b;
+                border: none;
+                border-radius: 3px;
+            }
+            QProgressBar::chunk {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0284c7, stop:1 #38bdf8);
+                border-radius: 3px;
+            }
+        """)
+        card_layout.addWidget(self.progress_bar)
+
+        # Status Pill Box
+        status_box = QFrame()
+        status_box.setStyleSheet("""
+            QFrame {
+                background-color: #141e33;
+                border: 1px solid #1e293b;
+                border-radius: 8px;
+            }
+        """)
+        status_layout = QHBoxLayout(status_box)
+        status_layout.setContentsMargins(12, 8, 12, 8)
+        status_layout.setSpacing(8)
+
+        lbl_step_icon = QLabel("⚙️")
+        lbl_step_icon.setStyleSheet("font-size: 13px; background: transparent;")
+        status_layout.addWidget(lbl_step_icon)
+
+        self.lbl_status = QLabel("Initializing PDF generation pipeline, please wait...")
+        self.lbl_status.setStyleSheet("color: #cbd5e1; font-size: 11px; font-weight: 500; background: transparent;")
+        self.lbl_status.setWordWrap(True)
+        status_layout.addWidget(self.lbl_status, 1)
+
+        card_layout.addWidget(status_box)
+
+        root_layout.addWidget(self.card)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.parent() and self.parent().window():
+            p_geo = self.parent().window().geometry()
+            x = p_geo.x() + (p_geo.width() - self.width()) // 2
+            y = p_geo.y() + (p_geo.height() - self.height()) // 2
+            self.move(max(10, x), max(10, y))
+
+    def set_status(self, text: str, current: Optional[int] = None, total: Optional[int] = None):
+        clean_text = text.replace("\n", " — ")
+        self.lbl_status.setText(clean_text)
+        if current is not None and total is not None and total > 0:
+            self.progress_bar.setRange(0, total)
+            self.progress_bar.setValue(current)
+            pct = int((current / float(total)) * 100)
+            self.lbl_pct.setText(f"{pct}%")
+        else:
+            self.progress_bar.setRange(0, 0)
+            self.lbl_pct.setText("Active")
+
 
 class LiveScanPageWorker(QThread):
     page_analyzed = pyqtSignal(dict)
@@ -260,9 +497,12 @@ class ProjectDialog(QDialog):
         self.txt_name.setPlaceholderText("e.g. TestProject_2A098090")
         self.txt_desc = QLineEdit()
         self.txt_desc.setPlaceholderText("e.g. Semester End Examination 2026")
+        self.chk_active = QCheckBox("Active Project")
+        self.chk_active.setChecked(True)
 
         form.addRow("Project Name:*", self.txt_name)
         form.addRow("Description:", self.txt_desc)
+        form.addRow("Status:", self.chk_active)
         layout.addLayout(form)
 
         btn_box = QHBoxLayout()
@@ -284,7 +524,7 @@ class ProjectDialog(QDialog):
             QMessageBox.warning(self, "Validation", "Project Name is required.")
             return
         db = get_db_connection()
-        self.created_project_id = db.save_project(name, desc)
+        self.created_project_id = db.save_project(name, desc, is_active=self.chk_active.isChecked())
         self.accept()
 
 
@@ -412,12 +652,6 @@ class OSMScannerView(QWidget):
         # =========================================================
         self.sec_masters = OSMCollapsibleSection("🏷️ Master Registry", parent=self.nav_sidebar, is_expanded=True)
 
-        self.btn_nav_sub = QPushButton("📚  Subjects Master")
-        self.btn_nav_sub.setObjectName("osmNavBtn")
-        self.btn_nav_sub.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_nav_sub.clicked.connect(lambda: self.switch_to_page(self.tab_sub))
-        self.sec_masters.addWidget(self.btn_nav_sub)
-
         self.btn_nav_papers = QPushButton("📄  Paper Codes Master")
         self.btn_nav_papers.setObjectName("osmNavBtn")
         self.btn_nav_papers.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -467,12 +701,11 @@ class OSMScannerView(QWidget):
 
         # Master Data Pages
         self._setup_masters_pages()
-        self.stack_pages.addWidget(self.tab_sub)
         self.stack_pages.addWidget(self.tab_papers)
         self.stack_pages.addWidget(self.tab_bc)
         self.stack_pages.addWidget(self.tab_tpl)
 
-        self.tab_masters = self.tab_sub  # Alias for backward-compatibility
+        self.tab_masters = self.tab_papers  # Alias for backward-compatibility
 
         main_layout.addWidget(self.stack_pages, 1)
 
@@ -482,7 +715,6 @@ class OSMScannerView(QWidget):
             self.btn_nav_batch: self.tab_batch,
             self.btn_nav_live: self.tab_live,
             self.btn_nav_records: self.tab_records,
-            self.btn_nav_sub: self.tab_sub,
             self.btn_nav_papers: self.tab_papers,
             self.btn_nav_bc: self.tab_bc,
             self.btn_nav_tpl: self.tab_tpl,
@@ -507,7 +739,7 @@ class OSMScannerView(QWidget):
 
     def setCurrentWidget(self, widget: QWidget):
         if hasattr(self, "tab_masters") and widget == self.tab_masters:
-            self.switch_to_page(self.tab_sub)
+            self.switch_to_page(self.tab_papers)
         else:
             self.switch_to_page(widget)
 
@@ -659,12 +891,13 @@ class OSMScannerView(QWidget):
         self.table_projects = QTableWidget()
         self.table_projects.setColumnCount(8)
         self.table_projects.setHorizontalHeaderLabels([
-            "ID", "Project Name", "Subject / Code", "Paper Code", "Template", "Barcode Stamp Rule", "Output Directory", "Actions"
+            "ID", "Project Name", "Paper Code", "Template", "Barcode Stamp Rule", "Output Directory", "Status", "Actions"
         ])
         self.table_projects.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table_projects.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.table_projects.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self.table_projects.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_projects.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_projects.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
         self.table_projects.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
         self.table_projects.verticalHeader().setVisible(False)
         self.table_projects.setAlternatingRowColors(True)
@@ -757,27 +990,13 @@ class OSMScannerView(QWidget):
         bc_row.addStretch()
         card_settings_layout.addRow("Barcode Stamp Rule (2):*", bc_row)
 
-        # Subject Dropdown (Requirement 3)
-        sub_row = QHBoxLayout()
-        self.combo_subject = QComboBox()
-        self.combo_subject.setMinimumWidth(340)
-        self.btn_add_sub = QPushButton("➕ Add Subject")
-        self.btn_add_sub.setObjectName("accentButton")
-        self.btn_add_sub.clicked.connect(self._open_new_subject_dialog)
-        sub_row.addWidget(self.combo_subject)
-        sub_row.addWidget(self.btn_add_sub)
-        sub_row.addStretch()
-        card_settings_layout.addRow("Subject Code (3):*", sub_row)
 
         # Paper Code Dropdown (Requirement 3)
         paper_row = QHBoxLayout()
         self.combo_paper_code = QComboBox()
         self.combo_paper_code.setMinimumWidth(340)
-        self.btn_add_paper = QPushButton("➕ Add Paper")
-        self.btn_add_paper.setObjectName("accentButton")
-        self.btn_add_paper.clicked.connect(self._open_new_paper_code_dialog)
+        self.combo_paper_code.currentIndexChanged.connect(self._on_paper_code_selection_changed)
         paper_row.addWidget(self.combo_paper_code)
-        paper_row.addWidget(self.btn_add_paper)
         paper_row.addStretch()
         card_settings_layout.addRow("Paper Code (3):*", paper_row)
 
@@ -812,7 +1031,7 @@ class OSMScannerView(QWidget):
 
         # Output Folder (Requirement 3 & 4)
         out_row = QHBoxLayout()
-        default_out = "//192.168.1.16/dev/OSM"
+        default_out = "OSM/1/1/copies"
         self.txt_config_output_folder = QLineEdit(default_out)
         self.btn_browse_config_out = QPushButton("📁 Browse")
         self.btn_browse_config_out.clicked.connect(lambda: self._browse_folder(self.txt_config_output_folder))
@@ -842,6 +1061,28 @@ class OSMScannerView(QWidget):
 
         layout.addWidget(card_settings)
 
+        # Inline Direct PDF Loader Widget
+        self.direct_pdf_loader = QWidget()
+        loader_box = QVBoxLayout(self.direct_pdf_loader)
+        loader_box.setContentsMargins(14, 12, 14, 12)
+        loader_box.setSpacing(6)
+        self.direct_pdf_loader.setStyleSheet(
+            "background-color: #141e33; border: 1px solid #0284c7; border-radius: 8px;"
+        )
+        self.lbl_direct_pdf_status = QLabel("⏳ <b>Creating PDF Document...</b> Applying template crop, blur mask & barcode stamping.")
+        self.lbl_direct_pdf_status.setStyleSheet("color: #38bdf8; font-size: 13px;")
+        self.progress_direct_pdf = QProgressBar()
+        self.progress_direct_pdf.setFixedHeight(8)
+        self.progress_direct_pdf.setRange(0, 0)
+        self.progress_direct_pdf.setStyleSheet(
+            "QProgressBar { background-color: #1e293b; border: none; border-radius: 4px; } "
+            "QProgressBar::chunk { background-color: #0284c7; border-radius: 4px; }"
+        )
+        loader_box.addWidget(self.lbl_direct_pdf_status)
+        loader_box.addWidget(self.progress_direct_pdf)
+        self.direct_pdf_loader.setVisible(False)
+        layout.addWidget(self.direct_pdf_loader)
+
         # Action Buttons (Requirement 4)
         btn_bar = QHBoxLayout()
         btn_bar.setSpacing(12)
@@ -854,7 +1095,7 @@ class OSMScannerView(QWidget):
         self.btn_save_config.setObjectName("infoButton")
         self.btn_save_config.clicked.connect(self._save_project_configuration)
 
-        self.btn_gen_pdf_direct = QPushButton("🚀 [4] Create PDF & Save in Output Folder")
+        self.btn_gen_pdf_direct = QPushButton("🚀 [4] Create PDF && Save in Output Folder")
         self.btn_gen_pdf_direct.setObjectName("primaryButton")
         self.btn_gen_pdf_direct.clicked.connect(self._generate_pdf_direct)
 
@@ -893,7 +1134,7 @@ class OSMScannerView(QWidget):
         f_layout.addRow("Input Scans Folder:", in_row)
 
         out_row = QHBoxLayout()
-        self.txt_batch_output_folder = QLineEdit("//192.168.1.16/dev/OSM")
+        self.txt_batch_output_folder = QLineEdit("OSM/1/1/copies")
         self.btn_browse_out = QPushButton("📁 Browse...")
         self.btn_browse_out.clicked.connect(lambda: self._browse_folder(self.txt_batch_output_folder))
         out_row.addWidget(self.txt_batch_output_folder)
@@ -1082,11 +1323,6 @@ class OSMScannerView(QWidget):
         self.txt_search_papers.textChanged.connect(lambda txt: self._filter_table(self.table_papers, txt))
         paper_toolbar.addWidget(self.txt_search_papers, 1)
 
-        btn_new_paper = QPushButton("➕ Add Paper Code")
-        btn_new_paper.setObjectName("accentButton")
-        btn_new_paper.clicked.connect(self._open_new_paper_code_dialog)
-        paper_toolbar.addWidget(btn_new_paper)
-
         btn_ref_papers = QPushButton("🔄 Refresh")
         btn_ref_papers.clicked.connect(self._load_masters_data)
         paper_toolbar.addWidget(btn_ref_papers)
@@ -1190,13 +1426,18 @@ class OSMScannerView(QWidget):
     # -------------------------------------------------------------
     # Data Loading & Master Population
     # -------------------------------------------------------------
+    def _load_projects(self):
+        """Reloads projects, paper codes, and master tables from database."""
+        self._load_masters_data()
+
     def _load_masters_data(self):
         # 1. Projects
-        projects = self.db.get_projects()
+        projects = self.db.get_projects(active_only=False)
         self.combo_project_select.blockSignals(True)
         self.combo_project_select.clear()
         for p in projects:
-            self.combo_project_select.addItem(p["ProjectName"], p["ProjectId"])
+            status_suffix = "" if bool(p.get("IsActive", p.get("Status", 1))) else " (Inactive)"
+            self.combo_project_select.addItem(f"{p['ProjectName']}{status_suffix}", p["ProjectId"])
         self.combo_project_select.blockSignals(False)
 
         # Populate Projects Overview Table & Stats
@@ -1204,11 +1445,8 @@ class OSMScannerView(QWidget):
 
         # 2. Subjects
         subjects = self.db.get_subjects()
-        self.combo_subject.clear()
         self.table_subjects.setRowCount(0)
         for s in subjects:
-            display_text = f"{s['SubName']} ({s['SubCode']})"
-            self.combo_subject.addItem(display_text, s["SubjectId"])
             row = self.table_subjects.rowCount()
             self.table_subjects.insertRow(row)
             self.table_subjects.setItem(row, 0, QTableWidgetItem(str(s["SubjectId"])))
@@ -1291,11 +1529,14 @@ class OSMScannerView(QWidget):
             self.table_papers.setItem(row, 3, QTableWidgetItem("Active" if pc.get("Status") else "Inactive"))
 
     def _load_project_papers_dropdown(self, project_id: Optional[int] = None):
-        """Populates the Paper Code dropdown with Project Papers (storing ProjectPaperId) mapped to Papers."""
+        """
+        Populates Paper Code dropdown from projectpapers table for the selected project.
+        First gets the paper id by which project is selected in projectpapers (where ProjectId matches),
+        then gets the PaperName and PaperCode from papers table and shows "{PaperCode} - {PaperName}".
+        Binds ProjectPaperId (Id from projectpapers).
+        """
         curr_p_id = project_id if project_id is not None else (self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else None)
         project_papers = self.db.get_project_papers(curr_p_id)
-
-        prev_selected = self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else None
 
         self.combo_paper_code.blockSignals(True)
         self.combo_paper_code.clear()
@@ -1307,10 +1548,6 @@ class OSMScannerView(QWidget):
             proj_paper_id = pp.get("ProjectPaperId") or pp.get("Id")
             self.combo_paper_code.addItem(display_text, proj_paper_id)
 
-        if prev_selected is not None:
-            idx = self.combo_paper_code.findData(prev_selected)
-            if idx >= 0:
-                self.combo_paper_code.setCurrentIndex(idx)
         self.combo_paper_code.blockSignals(False)
 
     def _load_projects_table(self):
@@ -1325,7 +1562,7 @@ class OSMScannerView(QWidget):
         if hasattr(self, "lbl_kpi_total_proj"):
             self.lbl_kpi_total_proj.setText(str(len(projects_data)))
         if hasattr(self, "lbl_kpi_active_proj"):
-            active_count = sum(1 for p in projects_data if p.get("Status", 1))
+            active_count = sum(1 for p in projects_data if bool(p.get("IsActive", p.get("Status", 1))))
             self.lbl_kpi_active_proj.setText(str(active_count))
         if hasattr(self, "lbl_kpi_subjects"):
             self.lbl_kpi_subjects.setText(str(len(self.db.get_subjects())))
@@ -1348,27 +1585,76 @@ class OSMScannerView(QWidget):
             item_name.setToolTip(p.get("Description") or p.get("ProjectName", ""))
             self.table_projects.setItem(row, 1, item_name)
 
-            # Col 2: Subject
-            sub_text = f"{p['SubName']} ({p['SubCode']})" if p.get("SubName") else "— Not Set —"
-            self.table_projects.setItem(row, 2, QTableWidgetItem(sub_text))
-
-            # Col 3: Paper Code
+            # Col 2: Paper Code
             paper_text = str(p.get("PaperCode") or "—")
-            self.table_projects.setItem(row, 3, QTableWidgetItem(paper_text))
+            self.table_projects.setItem(row, 2, QTableWidgetItem(paper_text))
 
-            # Col 4: Template
+            # Col 3: Template
             tpl_text = f"{p['template_name']} ({p.get('total_pages', 32)}p)" if p.get("template_name") else "Standard Booklet (32p)"
-            self.table_projects.setItem(row, 4, QTableWidgetItem(tpl_text))
+            self.table_projects.setItem(row, 3, QTableWidgetItem(tpl_text))
 
-            # Col 5: Barcode Stamp Rule
+            # Col 4: Barcode Stamp Rule
             bc_text = str(p.get("BarcodeText") or "EXAM_STD")
-            self.table_projects.setItem(row, 5, QTableWidgetItem(bc_text))
+            self.table_projects.setItem(row, 4, QTableWidgetItem(bc_text))
 
-            # Col 6: Output Directory
-            out_folder = str(p.get("output_folder") or "//192.168.1.16/dev/OSM")
+            # Col 5: Output Directory
+            curr_pp = p.get("ProjectPaperId") or p.get("PaperId") or 1
+            default_p_out = f"OSM/{p_id}/{curr_pp}/copies"
+            raw_out = str(p.get("output_folder") or "")
+            if not raw_out or "server/osm" in raw_out.lower():
+                out_folder = default_p_out
+            else:
+                out_folder = self.db.format_relative_db_path(raw_out)
             item_out = QTableWidgetItem(out_folder)
             item_out.setToolTip(out_folder)
-            self.table_projects.setItem(row, 6, item_out)
+            self.table_projects.setItem(row, 5, item_out)
+
+            # Col 6: Status (Interactive Toggle Badge)
+            is_active = bool(p.get("IsActive", p.get("Status", 1)))
+            btn_status = QPushButton("● ACTIVE" if is_active else "○ INACTIVE")
+            btn_status.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_status.setToolTip("Click to toggle Active / Inactive status")
+            if is_active:
+                btn_status.setStyleSheet("""
+                    QPushButton {
+                        background-color: #064e3b;
+                        color: #34d399;
+                        border: 1px solid #059669;
+                        border-radius: 12px;
+                        font-weight: 800;
+                        font-size: 11px;
+                        padding: 3px 12px;
+                    }
+                    QPushButton:hover {
+                        background-color: #047857;
+                        color: #ffffff;
+                    }
+                """)
+            else:
+                btn_status.setStyleSheet("""
+                    QPushButton {
+                        background-color: #451a1a;
+                        color: #f87171;
+                        border: 1px solid #dc2626;
+                        border-radius: 12px;
+                        font-weight: 800;
+                        font-size: 11px;
+                        padding: 3px 12px;
+                    }
+                    QPushButton:hover {
+                        background-color: #991b1b;
+                        color: #ffffff;
+                    }
+                """)
+            btn_status.clicked.connect(lambda _, target_id=p_id, cur_st=is_active: self._toggle_project_status(target_id, not cur_st))
+
+            status_container = QWidget()
+            status_container.setStyleSheet("background: transparent;")
+            sc_layout = QHBoxLayout(status_container)
+            sc_layout.setContentsMargins(4, 3, 4, 3)
+            sc_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            sc_layout.addWidget(btn_status)
+            self.table_projects.setCellWidget(row, 6, status_container)
 
             # Col 7: Actions (Configure Button)
             action_widget = QWidget()
@@ -1384,6 +1670,12 @@ class OSMScannerView(QWidget):
 
             action_layout.addWidget(btn_cfg)
             self.table_projects.setCellWidget(row, 7, action_widget)
+
+    def _toggle_project_status(self, project_id: int, new_status: bool):
+        """Toggles a project between Active and Inactive."""
+        success = self.db.update_project_status(project_id, new_status)
+        if success:
+            self._load_masters_data()
 
     def _on_project_table_double_clicked(self, index):
         """Double clicking a project row opens its configuration page."""
@@ -1417,24 +1709,61 @@ class OSMScannerView(QWidget):
         if hasattr(self, "project_stack"):
             self.project_stack.setCurrentIndex(0)
 
+    def _compute_default_output_folder(self, project_id: Any = None, paper_id: Any = None, current_text: Optional[str] = None) -> str:
+        """
+        Computes dynamic standard output folder: OSM/{project_id}/{paper_id}/copies.
+        Ensures folder structure follows the standard relative format.
+        """
+        p_id = str(project_id or (self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else 1) or 1)
+        pp_id = str(paper_id or (self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else 1) or 1)
+        
+        raw_text = current_text if current_text is not None else (self.txt_config_output_folder.text().strip() if hasattr(self, "txt_config_output_folder") else "")
+        raw_norm = (raw_text or "OSM").replace("\\", "/").rstrip("/")
+        
+        # Strip existing /{pid}/{paperid}/copies, /test, /copies, etc. from base
+        base = re.sub(r"/test$", "", raw_norm, flags=re.IGNORECASE)
+        base = re.sub(r"/\d+/\d+/copies$", "", base, flags=re.IGNORECASE)
+        base = re.sub(r"/copies$", "", base, flags=re.IGNORECASE)
+        base = self.db.format_relative_db_path(base) if hasattr(self, "db") else "OSM"
+        if not base or base.strip() == "" or "server/osm" in base.lower():
+            base = "OSM"
+            
+        if base == "OSM" or base.startswith("OSM"):
+            return f"OSM/{p_id}/{pp_id}/copies"
+        return f"{base}/{p_id}/{pp_id}/copies"
+
+    def _on_paper_code_selection_changed(self, idx: int):
+        """Updates Output Folder field when selected Paper Code changes."""
+        curr_p_id = self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else 1
+        curr_paper_id = self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else 1
+        new_path = self._compute_default_output_folder(project_id=curr_p_id, paper_id=curr_paper_id)
+        if hasattr(self, "txt_config_output_folder"):
+            self.txt_config_output_folder.setText(new_path)
+        if hasattr(self, "txt_batch_output_folder"):
+            self.txt_batch_output_folder.setText(new_path)
+
     def _load_saved_project_configuration(self):
-        curr_p_id = self.combo_project_select.currentData()
-        cfg = self.db.get_project_configuration(curr_p_id)
-        if not cfg:
+        curr_p_id = self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else None
+        if not curr_p_id:
             return
 
-        # Set subtitle and breadcrumbs
-        p_name = cfg.get("ProjectName", "TestProject_2A098090")
+        # 1. Populate Paper Code dropdown strictly from projectpapers for the selected project
+        self._load_project_papers_dropdown(curr_p_id)
+
+        cfg = self.db.get_project_configuration(curr_p_id)
+        p_name = (cfg.get("ProjectName") if cfg else None) or self.combo_project_select.currentText() or "Project"
         self.lbl_config_subtitle.setText(f"Configure settings for: {p_name}")
         if hasattr(self, "lbl_config_breadcrumb"):
             self.lbl_config_breadcrumb.setText(f"📁 Projects / ⚙ <b>{p_name}</b> - Configuration")
 
-        # Match Combos
-        if cfg.get("SubjectId"):
-            idx = self.combo_subject.findData(cfg["SubjectId"])
-            if idx >= 0:
-                self.combo_subject.setCurrentIndex(idx)
+        if not cfg:
+            curr_paper_id = self.combo_paper_code.currentData() or 1
+            default_out = self._compute_default_output_folder(project_id=curr_p_id, paper_id=curr_paper_id)
+            self.txt_config_output_folder.setText(default_out)
+            self.txt_batch_output_folder.setText(default_out)
+            return
 
+        # Match Combos
         if cfg.get("TemplateId"):
             idx = self.combo_template.findData(cfg["TemplateId"])
             if idx >= 0:
@@ -1445,22 +1774,30 @@ class OSMScannerView(QWidget):
             if idx >= 0:
                 self.combo_barcode.setCurrentIndex(idx)
 
-        if cfg.get("PaperId"):
-            idx = self.combo_paper_code.findData(cfg["PaperId"])
+        pap_val = cfg.get("ProjectPaperId") or cfg.get("PaperId")
+        if pap_val:
+            idx = self.combo_paper_code.findData(pap_val)
             if idx >= 0:
+                self.combo_paper_code.blockSignals(True)
                 self.combo_paper_code.setCurrentIndex(idx)
+                self.combo_paper_code.blockSignals(False)
 
         # Folders
         if cfg.get("input_folder"):
             self.txt_config_input_folder.setText(cfg["input_folder"])
             self.txt_batch_input_folder.setText(cfg["input_folder"])
-        if cfg.get("output_folder"):
-            self.txt_config_output_folder.setText(cfg["output_folder"])
-            self.txt_batch_output_folder.setText(cfg["output_folder"])
 
-        # Checkboxes
-        self.chk_enable_ocr_val.setChecked(bool(cfg.get("enable_ocr_validation", 1)))
-        self.chk_enable_manual_correction.setChecked(bool(cfg.get("enable_manual_correction", 1)))
+        saved_out = (cfg.get("output_folder") or "").strip()
+        curr_paper_id = self.combo_paper_code.currentData() or 1
+        if not saved_out or "server/osm" in saved_out.lower():
+            resolved_out = self._compute_default_output_folder(project_id=curr_p_id, paper_id=curr_paper_id)
+        elif not saved_out.endswith("/copies"):
+            resolved_out = self._compute_default_output_folder(project_id=curr_p_id, paper_id=curr_paper_id, current_text=saved_out)
+        else:
+            resolved_out = self.db.format_relative_db_path(saved_out)
+
+        self.txt_config_output_folder.setText(resolved_out)
+        self.txt_batch_output_folder.setText(resolved_out)
 
     def _filter_table(self, table: QTableWidget, search_text: str):
         """Filters table rows in real-time matching the query string."""
@@ -1481,10 +1818,9 @@ class OSMScannerView(QWidget):
 
     def _save_project_configuration(self):
         curr_p_id = self.combo_project_select.currentData() or 1
-        sub_id = self.combo_subject.currentData()
         tpl_id = self.combo_template.currentData()
         bc_id = self.combo_barcode.currentData()
-        paper_id = self.combo_paper_code.currentData()
+        proj_paper_id = self.combo_paper_code.currentData()
         in_dir = self.txt_config_input_folder.text().strip()
         out_dir = self.txt_config_output_folder.text().strip()
 
@@ -1492,21 +1828,24 @@ class OSMScannerView(QWidget):
             QMessageBox.warning(self, "Validation", "Input and Output folders are required.")
             return
 
+        norm_out = self.db.format_relative_db_path(out_dir) if out_dir else f"OSM/{curr_p_id}/{proj_paper_id}/copies"
+
         self.db.save_project_configuration({
             "project_id": curr_p_id,
-            "subject_id": sub_id,
             "template_id": tpl_id,
             "barcode_id": bc_id,
-            "paper_id": paper_id,
+            "project_paper_id": proj_paper_id,
+            "paper_id": proj_paper_id,
             "input_folder": in_dir,
-            "output_folder": out_dir,
+            "output_folder": norm_out,
             "enable_ocr_validation": self.chk_enable_ocr_val.isChecked(),
             "enable_manual_correction": self.chk_enable_manual_correction.isChecked(),
         })
 
-        # Sync batch tab folders
+        # Sync batch tab folders and text
+        self.txt_config_output_folder.setText(norm_out)
         self.txt_batch_input_folder.setText(in_dir)
-        self.txt_batch_output_folder.setText(out_dir)
+        self.txt_batch_output_folder.setText(norm_out)
 
         QMessageBox.information(self, "Configuration Saved", "Project Configuration saved successfully!")
 
@@ -1624,7 +1963,18 @@ class OSMScannerView(QWidget):
     def _browse_folder(self, target_line_edit: QLineEdit):
         folder = QFileDialog.getExistingDirectory(self, "Select Folder", target_line_edit.text())
         if folder:
-            target_line_edit.setText(folder.replace("\\", "/"))
+            norm_folder = folder.replace("\\", "/")
+            if target_line_edit in (getattr(self, "txt_config_output_folder", None), getattr(self, "txt_batch_output_folder", None)):
+                curr_p_id = self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else 1
+                curr_paper_id = self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else 1
+                final_folder = self._compute_default_output_folder(project_id=curr_p_id, paper_id=curr_paper_id, current_text=norm_folder)
+                target_line_edit.setText(final_folder)
+                if hasattr(self, "txt_config_output_folder") and target_line_edit != self.txt_config_output_folder:
+                    self.txt_config_output_folder.setText(final_folder)
+                if hasattr(self, "txt_batch_output_folder") and target_line_edit != self.txt_batch_output_folder:
+                    self.txt_batch_output_folder.setText(final_folder)
+            else:
+                target_line_edit.setText(norm_folder)
 
     def _get_active_template_config(self) -> Dict[str, Any]:
         tpl_id = self.combo_template.currentData()
@@ -1668,6 +2018,7 @@ class OSMScannerView(QWidget):
         Creates multi-page PDF from the selected Input Folder using current Dashboard selections,
         applies template crop, confidential blur mask, sequence validation, barcode stamping,
         and saves in designated Output Folder.
+        Displays modern loader dialog and inline progress loader while processing.
         """
         in_dir = self.txt_config_input_folder.text().strip()
         out_dir = self.txt_config_output_folder.text().strip()
@@ -1705,31 +2056,67 @@ class OSMScannerView(QWidget):
             QMessageBox.warning(self, "No Images Found", f"No valid scans (.jpg, .png, .tif) found in:\n{in_dir}")
             return
 
-        total = len(booklets)
-        success_count = 0
-        error_messages = []
+        # -------------------------------------------------------------
+        # Show Loader & Disable Actions
+        # -------------------------------------------------------------
+        self.btn_gen_pdf_direct.setEnabled(False)
+        self.btn_gen_pdf_direct.setText("⏳ Generating PDF... Please wait")
+        self.btn_save_config.setEnabled(False)
+        self.btn_batch_mode.setEnabled(False)
 
-        for b in booklets:
-            success, msg, val_rep, pdf_rep = PDFGenerator.generate_pdf_per_folder_with_page_validation(
-                input_folder=b["folder_path"],
-                output_folder=out_dir,
-                project_name=proj_name,
-                barcode_prefix=pfx,
-                template_config=tpl,
-                barcode_config=bc_cfg,
-                validate_page_numbers=val_pages,
-                project_id=proj_id,
-                paper_id=paper_id
-            )
-            if success:
-                success_count += 1
-            else:
-                error_messages.append(f"{b['booklet_name']}: {msg}")
+        total_b = len(booklets)
+        self.direct_pdf_loader.setVisible(True)
+        self.progress_direct_pdf.setRange(0, total_b if total_b > 1 else 0)
+        self.progress_direct_pdf.setValue(0)
+        self.lbl_direct_pdf_status.setText(f"⏳ <b>Creating PDF Document...</b> Processing {total_b} booklet(s). Please wait.")
 
+        # Show Modern Loader Dialog
+        self._pdf_loader_dialog = PDFProcessingLoaderDialog(self, title="Creating PDF Document")
+        self._pdf_loader_dialog.set_status(f"Compiling PDF for {total_b} booklet(s)... Please wait.", 0, total_b)
+        self._pdf_loader_dialog.show()
+
+        # Launch Worker Thread
+        self._direct_pdf_worker = DirectPDFWorker(
+            booklets=booklets,
+            output_folder=out_dir,
+            project_name=proj_name,
+            barcode_prefix=pfx,
+            template_config=tpl,
+            barcode_config=bc_cfg,
+            validate_pages=val_pages,
+            project_id=proj_id,
+            paper_id=paper_id,
+            parent=self
+        )
+        self._direct_pdf_worker.progress.connect(self._on_direct_pdf_progress)
+        self._direct_pdf_worker.finished.connect(self._on_direct_pdf_finished)
+        self._direct_pdf_worker.failed.connect(self._on_direct_pdf_error)
+        self._direct_pdf_worker.start()
+
+    def _on_direct_pdf_progress(self, current: int, total: int, msg: str):
+        if hasattr(self, "_pdf_loader_dialog") and self._pdf_loader_dialog:
+            self._pdf_loader_dialog.set_status(msg, current + 1, total)
+        first_line = msg.splitlines()[0] if msg else "Processing booklet..."
+        self.lbl_direct_pdf_status.setText(f"⏳ <b>Creating PDF...</b> {first_line}")
+        if total > 1:
+            self.progress_direct_pdf.setValue(current + 1)
+
+    def _reset_direct_pdf_ui(self):
+        if hasattr(self, "_pdf_loader_dialog") and self._pdf_loader_dialog:
+            self._pdf_loader_dialog.accept()
+            self._pdf_loader_dialog = None
+        self.direct_pdf_loader.setVisible(False)
+        self.btn_gen_pdf_direct.setEnabled(True)
+        self.btn_gen_pdf_direct.setText("🚀 [4] Create PDF && Save in Output Folder")
+        self.btn_save_config.setEnabled(True)
+        self.btn_batch_mode.setEnabled(True)
+
+    def _on_direct_pdf_finished(self, success_count: int, error_messages: list, target_out: str, tpl: dict):
+        self._reset_direct_pdf_ui()
         self._refresh_records()
 
+        bc_cfg = self._get_active_barcode_config()
         if success_count > 0 and len(error_messages) == 0:
-            target_out = os.path.join(out_dir, proj_id)
             QMessageBox.information(
                 self,
                 "PDF Generation Success",
@@ -1742,7 +2129,7 @@ class OSMScannerView(QWidget):
             QMessageBox.warning(
                 self,
                 "Partial Success",
-                f"Generated {success_count}/{total} PDFs.\n\nIssues encountered:\n" + "\n".join(error_messages)
+                f"Generated {success_count} PDF(s).\n\nIssues encountered:\n" + "\n".join(error_messages)
             )
         else:
             QMessageBox.critical(
@@ -1750,6 +2137,10 @@ class OSMScannerView(QWidget):
                 "Generation Failed",
                 "Failed to generate PDF:\n\n" + "\n".join(error_messages)
             )
+
+    def _on_direct_pdf_error(self, err_msg: str):
+        self._reset_direct_pdf_ui()
+        QMessageBox.critical(self, "PDF Generation Error", f"An error occurred while creating PDF:\n\n{err_msg}")
 
     # -------------------------------------------------------------
     # Batch Processing Actions
@@ -1953,8 +2344,17 @@ class OSMScannerView(QWidget):
         booklet_id = self.live_candidate_barcode or f"BOOKLET_{len(self.live_booklet_images)}P"
         final_bc = BarcodeReader.format_tracking_barcode(pfx, booklet_id)
         p_paper_id = self.db._resolve_project_paper_id(paper_id, project_id=proj_id)
-        proj_dir = os.path.join(out_dir, str(proj_id), str(p_paper_id), "copies")
-        os.makedirs(proj_dir, exist_ok=True)
+        norm_out = out_dir.replace("\\", "/").rstrip("/")
+        expected_suffix = f"/{proj_id}/{p_paper_id}/copies"
+        if norm_out.endswith(expected_suffix) or norm_out.endswith("/copies"):
+            proj_dir = norm_out
+        else:
+            proj_dir = os.path.join(out_dir, str(proj_id), str(p_paper_id), "copies").replace("\\", "/")
+        try:
+            os.makedirs(proj_dir, exist_ok=True)
+        except Exception as e:
+            QMessageBox.critical(self, "Output Directory Error", f"Cannot create output directory:\n{proj_dir}\n\nError: {e}")
+            return
         out_pdf_path = os.path.join(proj_dir, f"{final_bc}.pdf")
 
         success = PDFGenerator.assemble_pdf_from_images(
@@ -1978,6 +2378,7 @@ class OSMScannerView(QWidget):
                 total_pages=len(self.live_booklet_images),
                 status="VALID",
                 project_id=proj_id,
+                projectpaperid=paper_id,
                 paper_id=paper_id,
                 project_paper_id=paper_id
             )
@@ -2036,10 +2437,17 @@ class OSMScannerView(QWidget):
             if target_path and not os.path.exists(target_path):
                 out_base = self.txt_config_output_folder.text().strip()
                 if target_path.lower().startswith("osm/"):
+                    norm_out = out_base.replace("\\", "/")
+                    idx = norm_out.lower().find("/osm")
+                    cand0 = ""
+                    if idx >= 0:
+                        cand0 = f"{norm_out[:idx]}/{target_path}".replace("\\", "/")
                     parent_base = os.path.dirname(out_base.rstrip("/\\"))
                     cand1 = os.path.join(parent_base, target_path).replace("\\", "/")
                     cand2 = os.path.join(out_base, target_path[4:]).replace("\\", "/")
-                    if os.path.exists(cand1):
+                    if cand0 and os.path.exists(cand0):
+                        target_path = cand0
+                    elif os.path.exists(cand1):
                         target_path = cand1
                     elif os.path.exists(cand2):
                         target_path = cand2
@@ -2090,7 +2498,6 @@ class OSMScannerView(QWidget):
             self.sec_ops.setVisible(has_any_ops)
             self.sec_masters.setVisible(can_masters)
 
-            self.btn_nav_sub.setVisible(can_masters and auth_manager.has_permission("CREATE_SUBJECT"))
             self.btn_nav_papers.setVisible(can_masters and auth_manager.has_permission("CREATE_PAPER"))
             self.btn_nav_bc.setVisible(can_masters and auth_manager.has_permission("MANAGE_BARCODES"))
             self.btn_nav_tpl.setVisible(can_masters and auth_manager.has_permission("MANAGE_TEMPLATES"))
@@ -2108,10 +2515,6 @@ class OSMScannerView(QWidget):
         # Configuration Card
         if hasattr(self, "btn_new_project"):
             self.btn_new_project.setEnabled(can_create_proj)
-        if hasattr(self, "btn_add_sub"):
-            self.btn_add_sub.setEnabled(can_create_sub)
-        if hasattr(self, "btn_add_paper"):
-            self.btn_add_paper.setEnabled(can_create_paper)
         if hasattr(self, "btn_new_template"):
             self.btn_new_template.setEnabled(can_manage_templates)
         if hasattr(self, "btn_edit_template"):

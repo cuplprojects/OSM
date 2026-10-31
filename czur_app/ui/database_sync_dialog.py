@@ -1,31 +1,1404 @@
 """
-OSM Scanner Studio - Database Status Dialog (Direct MySQL Mode Active)
+OSM Scanner Studio - Database Synchronization & Connection Management Interface
+Provides comprehensive tools to:
+1. View database connection status & verify table entities
+2. Trigger full schema verification and record synchronization
+3. Change MySQL database connection (Host, Port, User, Password, Target Database)
+4. Discover and switch between available databases on the MySQL server
 """
 
-from PyQt6.QtCore import pyqtSignal
-from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QPushButton
-from database.db_config import DB_CONFIG
+import datetime
+import logging
+import time
+from typing import Any, Dict, List, Optional
+
+from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QSize, QByteArray, QThread
+from PyQt6.QtGui import QColor, QFont, QIcon, QCursor, QPixmap, QPainter
+from PyQt6.QtSvg import QSvgRenderer
+from PyQt6.QtWidgets import (
+    QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QTabWidget, QGroupBox, QTableWidget, QTableWidgetItem,
+    QHeaderView, QMessageBox, QFrame, QScrollArea, QProgressBar,
+    QTextEdit, QSpinBox, QComboBox, QFormLayout, QApplication, QSizePolicy
+)
+
+from database.sync_service import get_sync_service, SyncResult
+from database.db_config import get_db_config
+from ..theme import theme_manager
+
+logger = logging.getLogger("OSM_DB")
+
+# SVG Icons
+SVG_DATABASE = """<svg viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+  <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+  <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+  <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+</svg>"""
+
+SVG_SYNC = """<svg viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path>
+</svg>"""
+
+SVG_REFRESH = """<svg viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+  <polyline points="23 4 23 10 17 10"></polyline>
+  <polyline points="1 20 1 14 7 14"></polyline>
+  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+</svg>"""
+
+SVG_DISCOVER = """<svg viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="11" cy="11" r="8"></circle>
+  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+</svg>"""
+
+SVG_SAVE = """<svg viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
+  <polyline points="17 21 17 13 7 13 7 21"></polyline>
+  <polyline points="7 3 7 8 15 8"></polyline>
+</svg>"""
+
+SVG_EYE_ON = """<svg viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+  <circle cx="12" cy="12" r="3"></circle>
+</svg>"""
+
+SVG_EYE_OFF = """<svg viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
+  <line x1="1" y1="23" x2="23" y2="1"></line>
+</svg>"""
 
 
-class DatabaseSyncDialog(QDialog):
+def _svg_icon(svg_str: str, size: int = 16) -> QIcon:
+    renderer = QSvgRenderer(QByteArray(svg_str.encode("utf-8")))
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    renderer.render(painter)
+    painter.end()
+    return QIcon(pixmap)
+
+
+# =============================================================================
+# Background Synchronization Worker
+# =============================================================================
+class SyncWorker(QThread):
+    progress_step = pyqtSignal(str, int, int)
+    sync_done = pyqtSignal(object)
+
+    def __init__(self, parent=None, peer_database: Optional[str] = None):
+        super().__init__(parent)
+        self.peer_database = peer_database
+
+    def run(self):
+        svc = get_sync_service()
+        result = svc.sync_all(
+            peer_database=self.peer_database,
+            on_progress=lambda msg, cur, tot: self.progress_step.emit(msg, cur, tot)
+        )
+        self.sync_done.emit(result)
+
+
+# =============================================================================
+# Reusable Database Synchronization & Connection Widget
+# =============================================================================
+class DatabaseSyncWidget(QWidget):
+    """
+    Reusable administrative widget with full Dark Mode and Light Mode support.
+    Provides complete two-way (duplex) synchronization and automatic background sync.
+    """
     sync_completed = pyqtSignal(object)
+    connection_changed = pyqtSignal(dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("MySQL Database Status")
-        self.setMinimumSize(420, 240)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        lbl = QLabel(
-            f"<h3>Direct MySQL Connection Active</h3>"
-            f"<p>The application is operating directly with MySQL remote server.</p>"
-            f"<b>Host:</b> {DB_CONFIG.get('host')}<br>"
-            f"<b>Port:</b> {DB_CONFIG.get('port')}<br>"
-            f"<b>Database:</b> {DB_CONFIG.get('database')}<br>"
-            f"<b>User:</b> {DB_CONFIG.get('user')}<br><br>"
-            f"<i>No local synchronization needed.</i>"
+        self.sync_service = get_sync_service()
+        self.worker: Optional[SyncWorker] = None
+        self._discovered_databases: List[str] = []
+
+        self._setup_ui()
+        self._apply_theme_styles()
+        self._refresh_status()
+
+        # Listen to auto-sync events
+        self.sync_service.add_sync_listener(self._on_auto_sync_received)
+
+        # Listen to global theme changes
+        theme_manager.theme_changed.connect(self._on_theme_changed)
+
+    def closeEvent(self, event):
+        try:
+            self.sync_service.remove_sync_listener(self._on_auto_sync_received)
+        except Exception:
+            pass
+        super().closeEvent(event)
+
+    def _on_theme_changed(self, theme_name: str):
+        self._apply_theme_styles()
+        self._refresh_status()
+
+    def _setup_ui(self):
+        main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(14, 14, 14, 14)
+        main_layout.setSpacing(14)
+
+        # -------------------------------------------------------------
+        # Header Status Bar Card
+        # -------------------------------------------------------------
+        self.hdr_card = QFrame()
+        self.hdr_card.setObjectName("dbHeaderCard")
+        h_layout = QHBoxLayout(self.hdr_card)
+        h_layout.setContentsMargins(18, 14, 18, 14)
+        h_layout.setSpacing(14)
+
+        self.icon_lbl = QLabel()
+        self.icon_lbl.setObjectName("transparentLabel")
+        self.icon_lbl.setPixmap(_svg_icon(SVG_DATABASE, 32).pixmap(32, 32))
+        h_layout.addWidget(self.icon_lbl)
+
+        title_box = QVBoxLayout()
+        title_box.setSpacing(2)
+        self.lbl_title = QLabel("Database Duplex Synchronization & Multi-Database Manager")
+        self.lbl_title.setObjectName("dbHeaderTitle")
+        self.lbl_subtitle = QLabel("Bidirectional Synchronization Between Local Working Database and Central Server Database")
+        self.lbl_subtitle.setObjectName("dbHeaderSubtitle")
+        title_box.addWidget(self.lbl_title)
+        title_box.addWidget(self.lbl_subtitle)
+        h_layout.addLayout(title_box)
+
+        h_layout.addStretch()
+
+        # Status Pill Badge
+        self.lbl_status_pill = QLabel("● Connecting...")
+        self.lbl_status_pill.setObjectName("dbStatusPill")
+        h_layout.addWidget(self.lbl_status_pill)
+
+        main_layout.addWidget(self.hdr_card)
+
+        # -------------------------------------------------------------
+        # Main Tab Widget
+        # -------------------------------------------------------------
+        self.tabs = QTabWidget()
+        self.tabs.setObjectName("dbSyncTabs")
+
+        # Tab 1: Database Synchronization
+        self.tabs.addTab(self._build_sync_tab(), "🔄 Duplex Synchronization")
+
+        # Tab 2: Change Database Connection
+        self.tabs.addTab(self._build_connection_tab(), "⚙️ Change Database Connection")
+
+        main_layout.addWidget(self.tabs, 1)
+
+    # -------------------------------------------------------------
+    # Tab 1: Synchronization Layout
+    # -------------------------------------------------------------
+    def _build_sync_tab(self) -> QWidget:
+        w = QWidget()
+        w.setObjectName("syncTabRoot")
+        layout = QVBoxLayout(w)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(14)
+
+        # Overview Stats Cards
+        cards_row = QHBoxLayout()
+        cards_row.setSpacing(12)
+
+        # Card 1: Active ⇄ Peer DB
+        self.c1 = QFrame()
+        self.c1.setObjectName("statCard")
+        l1 = QVBoxLayout(self.c1)
+        l1.setContentsMargins(16, 12, 16, 12)
+        l1.setSpacing(3)
+        self.lbl_c1_t = QLabel("ACTIVE ⇄ PEER DATABASE")
+        self.lbl_c1_t.setObjectName("cardHeaderLabel")
+        self.lbl_active_db_name = QLabel("osm_desktop ⇄ osm")
+        self.lbl_active_db_name.setObjectName("cardValuePrimary")
+        self.lbl_active_db_host = QLabel("192.168.1.27:3306")
+        self.lbl_active_db_host.setObjectName("cardValueSub")
+        l1.addWidget(self.lbl_c1_t)
+        l1.addWidget(self.lbl_active_db_name)
+        l1.addWidget(self.lbl_active_db_host)
+        cards_row.addWidget(self.c1, 1)
+
+        # Card 2: Last Duplex Sync Stats
+        self.c2 = QFrame()
+        self.c2.setObjectName("statCard")
+        l2 = QVBoxLayout(self.c2)
+        l2.setContentsMargins(16, 12, 16, 12)
+        l2.setSpacing(3)
+        self.lbl_c2_t = QLabel("LAST DUPLEX SYNC STATS")
+        self.lbl_c2_t.setObjectName("cardHeaderLabel")
+        self.lbl_total_records = QLabel("↓ 0 Pulled | ↑ 0 Pushed")
+        self.lbl_total_records.setObjectName("cardValueSuccess")
+        self.lbl_verified_status = QLabel("✓ Schemas in sync")
+        self.lbl_verified_status.setObjectName("cardValueSubSuccess")
+        l2.addWidget(self.lbl_c2_t)
+        l2.addWidget(self.lbl_total_records)
+        l2.addWidget(self.lbl_verified_status)
+        cards_row.addWidget(self.c2, 1)
+
+        # Card 3: Automatic Background Sync
+        self.c3 = QFrame()
+        self.c3.setObjectName("statCard")
+        l3 = QVBoxLayout(self.c3)
+        l3.setContentsMargins(16, 12, 16, 12)
+        l3.setSpacing(3)
+        self.lbl_c3_t = QLabel("AUTOMATIC BACKGROUND SYNC")
+        self.lbl_c3_t.setObjectName("cardHeaderLabel")
+        self.lbl_last_sync_time = QLabel("🟢 Active (Every 60s)")
+        self.lbl_last_sync_time.setObjectName("cardValueAccent")
+        self.lbl_last_sync_mode = QLabel("Last sync: Just now")
+        self.lbl_last_sync_mode.setObjectName("cardValueSub")
+        l3.addWidget(self.lbl_c3_t)
+        l3.addWidget(self.lbl_last_sync_time)
+        l3.addWidget(self.lbl_last_sync_mode)
+        cards_row.addWidget(self.c3, 1)
+
+        layout.addLayout(cards_row)
+
+        # Action Toolbar
+        action_bar = QHBoxLayout()
+        action_bar.setSpacing(10)
+
+        self.btn_sync_now = QPushButton("🔄 Duplex Sync Now (Bidirectional)")
+        self.btn_sync_now.setObjectName("btnPrimarySync")
+        self.btn_sync_now.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_sync_now.setFixedHeight(38)
+        self.btn_sync_now.clicked.connect(self._start_sync)
+        action_bar.addWidget(self.btn_sync_now)
+
+        # Peer Database Selector
+        lbl_peer = QLabel("Sync Peer:")
+        lbl_peer.setObjectName("formFieldLabel")
+        lbl_peer.setStyleSheet("font-weight: 700; font-size: 12px; margin-left: 6px;")
+        action_bar.addWidget(lbl_peer)
+
+        self.combo_peer_db = QComboBox()
+        self.combo_peer_db.setFixedHeight(38)
+        self.combo_peer_db.setMinimumWidth(130)
+        curr_peer = self.sync_service.peer_database_name
+        self.combo_peer_db.addItem(curr_peer)
+        self.combo_peer_db.setToolTip("Target peer database to sync with")
+        self.combo_peer_db.currentTextChanged.connect(self._on_peer_database_changed)
+        action_bar.addWidget(self.combo_peer_db)
+
+        # Auto-Sync Toggle Button
+        is_running = self.sync_service.is_auto_sync_active
+        self.btn_toggle_auto_sync = QPushButton("⏸ Pause Auto-Sync" if is_running else "▶ Resume Auto-Sync")
+        self.btn_toggle_auto_sync.setObjectName("btnSecondary")
+        self.btn_toggle_auto_sync.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_toggle_auto_sync.setFixedHeight(38)
+        self.btn_toggle_auto_sync.clicked.connect(self._toggle_auto_sync)
+        action_bar.addWidget(self.btn_toggle_auto_sync)
+
+        self.btn_test_active = QPushButton("⚡ Test Connection")
+        self.btn_test_active.setObjectName("btnSecondary")
+        self.btn_test_active.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_test_active.setFixedHeight(38)
+        self.btn_test_active.clicked.connect(self._test_active_connection)
+        action_bar.addWidget(self.btn_test_active)
+
+        action_bar.addStretch()
+
+        self.btn_refresh_status = QPushButton("⟳ Refresh")
+        self.btn_refresh_status.setObjectName("btnRefresh")
+        self.btn_refresh_status.setFixedHeight(38)
+        self.btn_refresh_status.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_refresh_status.clicked.connect(self._refresh_status)
+        action_bar.addWidget(self.btn_refresh_status)
+
+        layout.addLayout(action_bar)
+
+        # Progress Indicator (Animated during sync)
+        self.progress_container = QWidget()
+        self.progress_container.setVisible(False)
+        p_layout = QVBoxLayout(self.progress_container)
+        p_layout.setContentsMargins(0, 0, 0, 0)
+        p_layout.setSpacing(4)
+        self.lbl_progress_msg = QLabel("Synchronizing database entities...")
+        self.lbl_progress_msg.setObjectName("lblProgressMsg")
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setFixedHeight(8)
+        self.progress_bar.setTextVisible(False)
+        self.progress_bar.setObjectName("dbProgressBar")
+        p_layout.addWidget(self.lbl_progress_msg)
+        p_layout.addWidget(self.progress_bar)
+        layout.addWidget(self.progress_container)
+
+        # Split: Table Entities Stats (Left) + Sync Log (Right)
+        split_layout = QHBoxLayout()
+        split_layout.setSpacing(12)
+
+        # Table Stats Group (Literal && so & is visibly rendered)
+        self.stats_group = QGroupBox("📊 Database Entity Verification && Record Counts")
+        self.stats_group.setObjectName("dbGroupBox")
+        sg_layout = QVBoxLayout(self.stats_group)
+        sg_layout.setContentsMargins(10, 16, 10, 10)
+
+        self.table_stats = QTableWidget()
+        self.table_stats.setObjectName("dbStatsTable")
+        self.table_stats.setColumnCount(5)
+        self.table_stats.setHorizontalHeaderLabels(["Entity Description", "Table Name", "Local Records", "Peer Records", "Duplex Status"])
+        self.table_stats.verticalHeader().setVisible(False)
+        
+        # Configure columns so description is wide enough to avoid truncation
+        header = self.table_stats.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.table_stats.setColumnWidth(0, 155)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        self.table_stats.setColumnWidth(2, 80)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.table_stats.setColumnWidth(3, 80)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        self.table_stats.setColumnWidth(4, 88)
+
+        self.table_stats.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table_stats.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table_stats.verticalHeader().setDefaultSectionSize(32)
+        self.table_stats.setMinimumHeight(280)
+        self.table_stats.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+        sg_layout.addWidget(self.table_stats)
+        split_layout.addWidget(self.stats_group, 10)
+
+        # Activity Log Group (Literal && so & is visibly rendered)
+        self.log_group = QGroupBox("📋 Activity && Synchronization Log")
+        self.log_group.setObjectName("dbGroupBox")
+        lg_layout = QVBoxLayout(self.log_group)
+        lg_layout.setContentsMargins(10, 16, 10, 10)
+
+        self.txt_log = QTextEdit()
+        self.txt_log.setObjectName("dbLogView")
+        self.txt_log.setReadOnly(True)
+        self.txt_log.setMinimumHeight(280)
+        self.txt_log.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        lg_layout.addWidget(self.txt_log)
+        split_layout.addWidget(self.log_group, 5)
+
+        # Stretch factor 1 allows table and log to expand vertically
+        layout.addLayout(split_layout, 1)
+        return w
+
+    # -------------------------------------------------------------
+    # Tab 2: Change Database Connection Layout
+    # -------------------------------------------------------------
+    def _build_connection_tab(self) -> QWidget:
+        w = QWidget()
+        w.setObjectName("connTabRoot")
+        layout = QVBoxLayout(w)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(14)
+
+        # Informational Note Card
+        self.info_card = QFrame()
+        self.info_card.setObjectName("dbInfoBanner")
+        ic_layout = QHBoxLayout(self.info_card)
+        ic_layout.setContentsMargins(12, 10, 12, 10)
+        ic_layout.setSpacing(12)
+        ic_icon = QLabel("💡")
+        ic_icon.setObjectName("transparentLabel")
+        ic_icon.setStyleSheet("font-size: 20px;")
+        ic_layout.addWidget(ic_icon)
+
+        self.ic_text = QLabel(
+            "<b>Multi-Database Management:</b> Switch seamlessly between examination session databases, university schemas, "
+            "or test environments. Click <b>'Discover Databases'</b> to automatically scan available databases on the MySQL server, "
+            "or enter a custom database name to automatically initialize and verify it."
         )
-        layout.addWidget(lbl)
-        btn_close = QPushButton("Close")
-        btn_close.clicked.connect(self.accept)
-        layout.addWidget(btn_close)
+        self.ic_text.setWordWrap(True)
+        self.ic_text.setObjectName("dbInfoText")
+        ic_layout.addWidget(self.ic_text, 1)
+        layout.addWidget(self.info_card)
+
+        # Connection Form Card
+        self.grp_form = QGroupBox("MySQL Server Connection Parameters")
+        self.grp_form.setObjectName("dbGroupBox")
+        form_layout = QFormLayout(self.grp_form)
+        form_layout.setContentsMargins(20, 22, 20, 20)
+        form_layout.setSpacing(14)
+        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+
+        curr_cfg = get_db_config()
+
+        # 1. Host
+        self.txt_host = QLineEdit(str(curr_cfg.get("host", "192.168.1.27")))
+        self.txt_host.setFixedHeight(36)
+        self.txt_host.setPlaceholderText("e.g. 192.168.1.27 or localhost")
+        form_layout.addRow(self._make_field_label("Server Host / IP:"), self.txt_host)
+
+        # 2. Port
+        self.spin_port = QSpinBox()
+        self.spin_port.setRange(1, 65535)
+        self.spin_port.setValue(int(curr_cfg.get("port", 3306)))
+        self.spin_port.setFixedHeight(36)
+        self.spin_port.setFixedWidth(140)
+        form_layout.addRow(self._make_field_label("Port:"), self.spin_port)
+
+        # 3. Username
+        self.txt_user = QLineEdit(str(curr_cfg.get("user", "VM5")))
+        self.txt_user.setFixedHeight(36)
+        self.txt_user.setPlaceholderText("e.g. VM5 or root")
+        form_layout.addRow(self._make_field_label("Username:"), self.txt_user)
+
+        # 4. Password with toggle
+        pw_box = QHBoxLayout()
+        pw_box.setSpacing(6)
+        self.txt_password = QLineEdit(str(curr_cfg.get("password", "MARKS@123a")))
+        self.txt_password.setFixedHeight(36)
+        self.txt_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.btn_toggle_pw = QPushButton()
+        self.btn_toggle_pw.setIcon(_svg_icon(SVG_EYE_ON, 16))
+        self.btn_toggle_pw.setFixedSize(36, 36)
+        self.btn_toggle_pw.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_toggle_pw.setToolTip("Show / Hide Password")
+        self.btn_toggle_pw.setObjectName("btnTogglePw")
+        self.btn_toggle_pw.clicked.connect(self._toggle_password_visibility)
+        pw_box.addWidget(self.txt_password, 1)
+        pw_box.addWidget(self.btn_toggle_pw)
+        form_layout.addRow(self._make_field_label("Password:"), pw_box)
+
+        # 5. Target Database Selector & Discover Button
+        db_box = QHBoxLayout()
+        db_box.setSpacing(8)
+
+        self.combo_database = QComboBox()
+        self.combo_database.setFixedHeight(36)
+        self.combo_database.setEditable(True)
+        self.combo_database.setMinimumWidth(260)
+        curr_db = str(curr_cfg.get("database", "osm_desktop"))
+        self.combo_database.addItem(curr_db)
+        self.combo_database.setCurrentText(curr_db)
+        self.combo_database.setToolTip("Select an existing database or type a new database name")
+        db_box.addWidget(self.combo_database, 1)
+
+        self.btn_discover_dbs = QPushButton("🔍 Discover Databases")
+        self.btn_discover_dbs.setObjectName("btnDiscover")
+        self.btn_discover_dbs.setFixedHeight(36)
+        self.btn_discover_dbs.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_discover_dbs.clicked.connect(self._discover_databases)
+        db_box.addWidget(self.btn_discover_dbs)
+
+        form_layout.addRow(self._make_field_label("Target Database:"), db_box)
+
+        # 6. Peer Sync Database Selector
+        peer_box = QHBoxLayout()
+        peer_box.setSpacing(8)
+        self.combo_sync_peer_form = QComboBox()
+        self.combo_sync_peer_form.setFixedHeight(36)
+        self.combo_sync_peer_form.setEditable(True)
+        self.combo_sync_peer_form.setMinimumWidth(260)
+        curr_peer = str(curr_cfg.get("sync_target_database", "osm"))
+        self.combo_sync_peer_form.addItem(curr_peer)
+        self.combo_sync_peer_form.setCurrentText(curr_peer)
+        self.combo_sync_peer_form.setToolTip("Target peer database for duplex synchronization (e.g. osm)")
+        peer_box.addWidget(self.combo_sync_peer_form, 1)
+        form_layout.addRow(self._make_field_label("Peer Sync DB:"), peer_box)
+
+        layout.addWidget(self.grp_form)
+
+        # Connection Feedback Banner
+        self.lbl_feedback = QLabel("")
+        self.lbl_feedback.setWordWrap(True)
+        self.lbl_feedback.setVisible(False)
+        self.lbl_feedback.setObjectName("dbFeedbackBanner")
+        layout.addWidget(self.lbl_feedback)
+
+        # Bottom Buttons
+        btn_box = QHBoxLayout()
+        btn_box.setSpacing(10)
+
+        self.btn_test_form = QPushButton("⚡ Test Connection")
+        self.btn_test_form.setObjectName("btnSecondary")
+        self.btn_test_form.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_test_form.setFixedHeight(38)
+        self.btn_test_form.clicked.connect(self._test_form_connection)
+        btn_box.addWidget(self.btn_test_form)
+
+        self.btn_apply_connection = QPushButton("💾 Save && Switch Database")
+        self.btn_apply_connection.setObjectName("btnApplyConnection")
+        self.btn_apply_connection.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_apply_connection.setFixedHeight(38)
+        self.btn_apply_connection.clicked.connect(self._apply_connection_change)
+        btn_box.addWidget(self.btn_apply_connection)
+
+        btn_box.addStretch()
+
+        self.btn_reset = QPushButton("↺ Reset to Active")
+        self.btn_reset.setObjectName("btnReset")
+        self.btn_reset.setFixedHeight(36)
+        self.btn_reset.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_reset.clicked.connect(self._reset_form_to_active)
+        btn_box.addWidget(self.btn_reset)
+
+        layout.addLayout(btn_box)
+        layout.addStretch()
+
+        return w
+
+    def _make_field_label(self, text: str) -> QLabel:
+        lbl = QLabel(text)
+        lbl.setObjectName("formFieldLabel")
+        return lbl
+
+    # -------------------------------------------------------------
+    # Dynamic Theme Adaptation
+    # -------------------------------------------------------------
+    def _apply_theme_styles(self):
+        is_dark = theme_manager.is_dark
+
+        if is_dark:
+            # DARK THEME PALETTE
+            bg_panel = "#0f172a"
+            bg_card = "#141e33"
+            bg_card_inner = "#0b1220"
+            border_color = "#1e293b"
+            border_input = "#334155"
+            border_focus = "#38bdf8"
+            text_primary = "#f8fafc"
+            text_secondary = "#94a3b8"
+            accent_blue = "#38bdf8"
+            accent_green = "#34d399"
+            btn_sec_bg = "#1e293b"
+            btn_sec_hover = "#334155"
+            log_bg = "#080c14"
+            tbl_hdr_bg = "#0b1220"
+            info_bg = "rgba(15, 23, 42, 0.75)"
+            info_border = "#2563eb"
+            info_text = "#bfdbfe"
+        else:
+            # LIGHT THEME PALETTE
+            bg_panel = "#ffffff"
+            bg_card = "#f8fafc"
+            bg_card_inner = "#ffffff"
+            border_color = "#e2e8f0"
+            border_input = "#cbd5e1"
+            border_focus = "#0284c7"
+            text_primary = "#0f172a"
+            text_secondary = "#64748b"
+            accent_blue = "#0284c7"
+            accent_green = "#059669"
+            btn_sec_bg = "#ffffff"
+            btn_sec_hover = "#f1f5f9"
+            log_bg = "#0f172a"
+            tbl_hdr_bg = "#f1f5f9"
+            info_bg = "#eff6ff"
+            info_border = "#bfdbfe"
+            info_text = "#1e40af"
+
+        # Apply Comprehensive Adaptive Stylesheet
+        self.setStyleSheet(f"""
+            /* Top Header Card */
+            #dbHeaderCard {{
+                background-color: {bg_card};
+                border: 1px solid {border_color};
+                border-radius: 10px;
+            }}
+            #dbHeaderCard QLabel {{
+                background-color: transparent;
+                border: none;
+            }}
+            #dbHeaderTitle {{
+                font-size: 17px;
+                font-weight: 800;
+                color: {text_primary};
+            }}
+            #dbHeaderSubtitle {{
+                font-size: 12px;
+                color: {text_secondary};
+            }}
+
+            /* Tab Widget */
+            QTabWidget#dbSyncTabs::pane {{
+                border: 1px solid {border_color};
+                background: {bg_panel};
+                border-radius: 8px;
+            }}
+            QTabBar::tab {{
+                background: {bg_card};
+                color: {text_secondary};
+                font-weight: 700;
+                font-size: 13px;
+                padding: 10px 22px;
+                border-top-left-radius: 8px;
+                border-top-right-radius: 8px;
+                margin-right: 4px;
+                border: 1px solid {border_color};
+                border-bottom: none;
+            }}
+            QTabBar::tab:selected {{
+                background: #0f766e;
+                color: #ffffff;
+                border-color: #0f766e;
+            }}
+            QTabBar::tab:hover:!selected {{
+                background: {btn_sec_hover};
+                color: {text_primary};
+            }}
+
+            /* Overview Cards */
+            QFrame#statCard {{
+                background-color: {bg_card};
+                border: 1px solid {border_color};
+                border-radius: 8px;
+            }}
+            QFrame#statCard QLabel {{
+                background-color: transparent;
+                border: none;
+            }}
+            #cardHeaderLabel {{
+                font-size: 11px;
+                font-weight: 800;
+                color: {text_secondary};
+                letter-spacing: 0.5px;
+            }}
+            #cardValuePrimary {{
+                font-size: 16px;
+                font-weight: 800;
+                color: {text_primary};
+                min-height: 22px;
+            }}
+            #cardValueSub {{
+                font-size: 11px;
+                color: {text_secondary};
+                font-weight: 600;
+            }}
+            #cardValueSuccess {{
+                font-size: 16px;
+                font-weight: 800;
+                color: {accent_green};
+                min-height: 22px;
+            }}
+            #cardValueSubSuccess {{
+                font-size: 11px;
+                color: {accent_green};
+                font-weight: 600;
+            }}
+            #cardValueAccent {{
+                font-size: 15px;
+                font-weight: 800;
+                color: {accent_blue};
+                min-height: 22px;
+            }}
+
+            /* Action Buttons */
+            #btnPrimarySync {{
+                background-color: #0f766e;
+                color: #ffffff;
+                font-weight: 800;
+                font-size: 13px;
+                padding: 6px 22px;
+                border-radius: 6px;
+                border: none;
+            }}
+            #btnPrimarySync:hover {{
+                background-color: #0d9488;
+            }}
+            #btnPrimarySync:disabled {{
+                background-color: #64748b;
+            }}
+
+            #btnSecondary {{
+                background-color: {btn_sec_bg};
+                color: {text_primary};
+                font-weight: 700;
+                font-size: 12px;
+                padding: 6px 18px;
+                border-radius: 6px;
+                border: 1px solid {border_input};
+            }}
+            #btnSecondary:hover {{
+                background-color: {btn_sec_hover};
+                border-color: {border_focus};
+            }}
+
+            #btnRefresh, #btnReset {{
+                background-color: {btn_sec_bg};
+                color: {text_secondary};
+                font-weight: 600;
+                font-size: 12px;
+                padding: 6px 16px;
+                border-radius: 6px;
+                border: 1px solid {border_input};
+            }}
+            #btnRefresh:hover, #btnReset:hover {{
+                background-color: {btn_sec_hover};
+                color: {text_primary};
+            }}
+
+            #btnDiscover {{
+                background-color: #047857;
+                color: #ffffff;
+                font-weight: 800;
+                font-size: 12px;
+                padding: 6px 16px;
+                border-radius: 6px;
+                border: none;
+            }}
+            #btnDiscover:hover {{
+                background-color: #059669;
+            }}
+
+            #btnApplyConnection {{
+                background-color: #0284c7;
+                color: #ffffff;
+                font-weight: 800;
+                font-size: 13px;
+                padding: 6px 24px;
+                border-radius: 6px;
+                border: none;
+            }}
+            #btnApplyConnection:hover {{
+                background-color: #0369a1;
+            }}
+
+            #btnTogglePw {{
+                background-color: {btn_sec_bg};
+                border: 1px solid {border_input};
+                border-radius: 6px;
+            }}
+            #btnTogglePw:hover {{
+                background-color: {btn_sec_hover};
+            }}
+
+            /* Group Box */
+            #dbGroupBox {{
+                font-weight: 800;
+                font-size: 13px;
+                color: {text_primary};
+                border: 1px solid {border_color};
+                border-radius: 8px;
+                margin-top: 14px;
+                padding-top: 16px;
+                background: {bg_panel};
+            }}
+            #dbGroupBox::title {{
+                subcontrol-origin: margin;
+                left: 14px;
+                padding: 0 8px;
+                color: {text_primary};
+            }}
+
+            /* Table Stats */
+            #dbStatsTable {{
+                background-color: {bg_card};
+                color: {text_primary};
+                border: 1px solid {border_color};
+                border-radius: 6px;
+                gridline-color: {border_color};
+            }}
+            #dbStatsTable QHeaderView::section {{
+                background-color: {tbl_hdr_bg};
+                color: {text_secondary};
+                font-weight: 800;
+                font-size: 11px;
+                letter-spacing: 0.5px;
+                padding: 8px 10px;
+                border: none;
+                border-bottom: 1.5px solid {border_color};
+            }}
+            #dbStatsTable::item {{
+                padding: 4px 10px;
+                color: {text_primary};
+                font-size: 12px;
+                border-bottom: 1px solid {border_color};
+            }}
+            #dbStatsTable::item:selected {{
+                background-color: #0f766e;
+                color: #ffffff;
+            }}
+
+            /* Activity Log */
+            #dbLogView {{
+                background-color: {log_bg};
+                color: #f8fafc;
+                font-family: 'Consolas', 'Courier New', monospace;
+                font-size: 11px;
+                border: 1px solid {border_color};
+                border-radius: 6px;
+                padding: 10px;
+                line-height: 1.5;
+            }}
+
+            /* Form Fields */
+            #formFieldLabel {{
+                font-size: 13px;
+                font-weight: 700;
+                color: {text_primary};
+                background: transparent;
+            }}
+            QLineEdit, QSpinBox, QComboBox {{
+                background-color: {bg_card_inner};
+                color: {text_primary};
+                border: 1.5px solid {border_input};
+                border-radius: 6px;
+                padding: 6px 12px;
+                font-size: 13px;
+            }}
+            QLineEdit:focus, QSpinBox:focus, QComboBox:focus {{
+                border-color: {border_focus};
+            }}
+            QComboBox QAbstractItemView {{
+                background-color: {bg_card};
+                color: {text_primary};
+                selection-background-color: #0f766e;
+                selection-color: #ffffff;
+                border: 1px solid {border_color};
+                padding: 4px;
+            }}
+
+            /* Info Banner */
+            #dbInfoBanner {{
+                background-color: {info_bg};
+                border: 1px solid {info_border};
+                border-radius: 8px;
+            }}
+            #dbInfoBanner QLabel#transparentLabel {{
+                background: transparent;
+                border: none;
+            }}
+            #dbInfoText {{
+                color: {info_text};
+                font-size: 12px;
+                line-height: 1.4;
+                background: transparent;
+                border: none;
+            }}
+            #lblProgressMsg {{
+                font-size: 11px;
+                font-weight: 700;
+                color: #0f766e;
+            }}
+            #dbProgressBar {{
+                background-color: {border_color};
+                border-radius: 4px;
+            }}
+            #dbProgressBar::chunk {{
+                background-color: #0f766e;
+                border-radius: 4px;
+            }}
+        """)
+
+    # -------------------------------------------------------------
+    # Logic & Event Handlers
+    # -------------------------------------------------------------
+    def _log(self, msg: str):
+        ts = time.strftime("%H:%M:%S")
+        self.txt_log.append(f"[{ts}] {msg}")
+        self.txt_log.verticalScrollBar().setValue(self.txt_log.verticalScrollBar().maximum())
+
+    def _on_peer_database_changed(self, new_peer: str):
+        clean_peer = new_peer.strip()
+        if clean_peer and clean_peer != self.sync_service.peer_database_name:
+            self.sync_service.set_peer_database(clean_peer)
+            self._log(f"Target sync peer database set to '{clean_peer}'.")
+            self._refresh_status()
+
+    def _toggle_auto_sync(self):
+        if self.sync_service.is_auto_sync_active:
+            self.sync_service.stop_auto_sync()
+            self.btn_toggle_auto_sync.setText("▶ Resume Auto-Sync")
+            self._log("Automatic duplex synchronization paused.")
+        else:
+            self.sync_service.start_auto_sync()
+            self.btn_toggle_auto_sync.setText("⏸ Pause Auto-Sync")
+            self._log("Automatic duplex synchronization resumed.")
+        self._refresh_status()
+
+    def _on_auto_sync_received(self, result):
+        if result and getattr(result, "total_changes", 0) > 0:
+            QTimer.singleShot(0, lambda: self._refresh_status())
+            QTimer.singleShot(0, lambda: self._log(f"Auto-Sync: {result.message}"))
+
+    def _refresh_status(self):
+        status = self.sync_service.get_sync_status()
+        online = status.get("mysql_online", False)
+        db_name = status.get("mysql_database", "")
+        peer_name = status.get("peer_database", "")
+        host = status.get("mysql_host", "")
+        port = status.get("mysql_port", 3306)
+        is_dark = theme_manager.is_dark
+        is_auto_running = status.get("auto_sync_running", False)
+        interval = status.get("auto_sync_interval", 60)
+        last_res = status.get("last_result")
+
+        if online:
+            self.lbl_status_pill.setText(f"● Connected: {db_name} ⇄ {peer_name} ({host}:{port})")
+            if is_dark:
+                self.lbl_status_pill.setStyleSheet("""
+                    background-color: #064e3b;
+                    color: #34d399;
+                    font-size: 12px;
+                    font-weight: 700;
+                    padding: 6px 14px;
+                    border-radius: 14px;
+                    border: 1px solid #059669;
+                """)
+            else:
+                self.lbl_status_pill.setStyleSheet("""
+                    background-color: #dcfce7;
+                    color: #15803d;
+                    font-size: 12px;
+                    font-weight: 700;
+                    padding: 6px 14px;
+                    border-radius: 14px;
+                    border: 1px solid #86efac;
+                """)
+        else:
+            self.lbl_status_pill.setText(f"● Offline / Error: {host}:{port}")
+            if is_dark:
+                self.lbl_status_pill.setStyleSheet("""
+                    background-color: #7f1d1d;
+                    color: #fca5a5;
+                    font-size: 12px;
+                    font-weight: 700;
+                    padding: 6px 14px;
+                    border-radius: 14px;
+                    border: 1px solid #dc2626;
+                """)
+            else:
+                self.lbl_status_pill.setStyleSheet("""
+                    background-color: #fee2e2;
+                    color: #b91c1c;
+                    font-size: 12px;
+                    font-weight: 700;
+                    padding: 6px 14px;
+                    border-radius: 14px;
+                    border: 1px solid #fca5a5;
+                """)
+
+        self.lbl_active_db_name.setText(f"{db_name} ⇄ {peer_name}")
+        self.lbl_active_db_host.setText(f"{host}:{port}")
+
+        counts = status.get("table_counts", {})
+        total_rec = sum(counts.values())
+
+        # Update Card 2: Stats
+        if last_res:
+            self.lbl_total_records.setText(f"↓ {last_res.total_pulled} Pulled | ↑ {last_res.total_pushed} Pushed")
+            self.lbl_verified_status.setText(f"{total_rec} local records in sync")
+        else:
+            self.lbl_total_records.setText(f"{total_rec} Records")
+            self.lbl_verified_status.setText("✓ Schema & tables active")
+
+        # Update Card 3: Auto-sync
+        if is_auto_running:
+            self.lbl_last_sync_time.setText(f"🟢 Active (Every {interval}s)")
+            self.btn_toggle_auto_sync.setText("⏸ Pause Auto-Sync")
+        else:
+            self.lbl_last_sync_time.setText("⏸ Auto-Sync Paused")
+            self.btn_toggle_auto_sync.setText("▶ Resume Auto-Sync")
+
+        self.lbl_last_sync_mode.setText(f"Last sync: {status.get('last_synced_at', 'Just now')}")
+
+        # Update peer combobox if needed
+        cur_peer_text = self.combo_peer_db.currentText()
+        if not cur_peer_text or cur_peer_text != peer_name:
+            self.combo_peer_db.blockSignals(True)
+            if self.combo_peer_db.findText(peer_name) == -1:
+                self.combo_peer_db.addItem(peer_name)
+            self.combo_peer_db.setCurrentText(peer_name)
+            self.combo_peer_db.blockSignals(False)
+
+        peer_counts = last_res.peer_counts if last_res else {}
+        self._populate_table_stats(counts, peer_counts)
+        self._log(f"Status refreshed: {db_name} ⇄ {peer_name} on {host}:{port} ({total_rec} local records).")
+
+    def _populate_table_stats(self, counts: Dict[str, int], peer_counts: Optional[Dict[str, int]] = None):
+        table_meta = [
+            ("Layouts & OCR Models", "template_configuration"),
+            ("Subject Master", "subjects"),
+            ("Question Papers & Codes", "papers"),
+            ("Barcode Verification Rules", "barcode_configuration"),
+            ("Projects Directory", "projects"),
+            ("Project Configurations", "project_configuration"),
+            ("Roles & Security Permissions", "roles"),
+            ("System Users Directory", "users"),
+            ("Scanned Booklet PDF Records", "pdf_records"),
+            ("Physical Scanning Machines", "ScanningMachines"),
+        ]
+
+        is_dark = theme_manager.is_dark
+        text_color = QColor("#f8fafc" if is_dark else "#0f172a")
+        tbl_color = QColor("#94a3b8" if is_dark else "#64748b")
+        count_color = QColor("#38bdf8" if is_dark else "#0284c7")
+        peer_color = QColor("#a78bfa" if is_dark else "#7c3aed")
+        verified_color = QColor("#34d399" if is_dark else "#059669")
+        sync_color = QColor("#fbbf24" if is_dark else "#d97706")
+
+        self.table_stats.setRowCount(len(table_meta))
+        for row, (desc, tbl) in enumerate(table_meta):
+            loc_cnt = counts.get(tbl, 0)
+            peer_cnt = (peer_counts or {}).get(tbl, loc_cnt)
+
+            if loc_cnt == peer_cnt:
+                status_text = "✓ In-Sync"
+                status_fg = verified_color
+            else:
+                status_text = "🔄 Synced"
+                status_fg = sync_color
+
+            item_desc = QTableWidgetItem(desc)
+            item_desc.setForeground(text_color)
+            item_desc.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
+
+            item_tbl = QTableWidgetItem(tbl)
+            item_tbl.setForeground(tbl_color)
+            item_tbl.setFont(QFont("Consolas", 9))
+
+            item_loc = QTableWidgetItem(f"{loc_cnt}")
+            item_loc.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            item_loc.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+            item_loc.setForeground(count_color)
+
+            item_peer = QTableWidgetItem(f"{peer_cnt}")
+            item_peer.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            item_peer.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+            item_peer.setForeground(peer_color)
+
+            item_status = QTableWidgetItem(status_text)
+            item_status.setForeground(status_fg)
+            item_status.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+            item_status.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+
+            self.table_stats.setItem(row, 0, item_desc)
+            self.table_stats.setItem(row, 1, item_tbl)
+            self.table_stats.setItem(row, 2, item_loc)
+            self.table_stats.setItem(row, 3, item_peer)
+            self.table_stats.setItem(row, 4, item_status)
+
+    def _start_sync(self):
+        if self.worker and self.worker.isRunning():
+            return
+
+        target_peer = self.combo_peer_db.currentText().strip() or self.sync_service.peer_database_name
+        self.btn_sync_now.setEnabled(False)
+        self.btn_sync_now.setText("⏳ Duplex Syncing...")
+        self.progress_container.setVisible(True)
+        self.progress_bar.setValue(0)
+        self.lbl_progress_msg.setText(f"Synchronizing bidirectionally with '{target_peer}'...")
+        self._log(f"Initiating duplex synchronization with peer database '{target_peer}'...")
+
+        self.worker = SyncWorker(self, peer_database=target_peer)
+        self.worker.progress_step.connect(self._on_sync_progress)
+        self.worker.sync_done.connect(self._on_sync_finished)
+        self.worker.start()
+
+    def _on_sync_progress(self, msg: str, cur: int, total: int):
+        self.lbl_progress_msg.setText(msg)
+        pct = int((cur / max(total, 1)) * 100)
+        self.progress_bar.setValue(pct)
+        self._log(f"[{cur}/{total}] {msg}")
+
+    def _on_sync_finished(self, result: SyncResult):
+        self.btn_sync_now.setEnabled(True)
+        self.btn_sync_now.setText("🔄 Duplex Sync Now (Bidirectional)")
+        self.progress_container.setVisible(False)
+
+        self._refresh_status()
+        self.sync_completed.emit(result)
+
+        if result.success:
+            self._log(f"✓ {result.message} (Time: {result.duration_seconds}s)")
+            QMessageBox.information(
+                self,
+                "Duplex Synchronization Succeeded",
+                f"Duplex Synchronization Completed Successfully!\n\n"
+                f"• Active Database: {result.database}\n"
+                f"• Peer Database: {result.peer_database}\n"
+                f"• Pulled from Peer: {result.total_pulled} record(s)\n"
+                f"• Pushed to Peer: {result.total_pushed} record(s)\n"
+                f"• Total Verified Local Records: {sum(result.table_counts.values())}\n"
+                f"• Duration: {result.duration_seconds}s\n\n"
+                f"All projects, templates, configurations, and records are in sync."
+            )
+        else:
+            self._log(f"✖ Duplex Sync Error: {result.message}")
+            QMessageBox.warning(
+                self,
+                "Synchronization Warning",
+                f"Duplex synchronization encountered an issue:\n\n{result.message}"
+            )
+
+    def _test_active_connection(self):
+        self.btn_test_active.setEnabled(False)
+        self.btn_test_active.setText("⏳ Testing...")
+        self._log("Testing current database connection...")
+
+        def _do_test():
+            ok, msg = self.sync_service.is_mysql_available()
+            self.btn_test_active.setEnabled(True)
+            self.btn_test_active.setText("⚡ Test Connection")
+            self._refresh_status()
+            if ok:
+                self._log(f"✓ Connection test passed: {msg}")
+                QMessageBox.information(self, "Connection Active", f"MySQL database is reachable and active:\n\n{msg}")
+            else:
+                self._log(f"✖ Connection test failed: {msg}")
+                QMessageBox.critical(self, "Connection Error", f"Unable to reach MySQL database:\n\n{msg}")
+
+        QTimer.singleShot(150, _do_test)
+
+    def _toggle_password_visibility(self):
+        if self.txt_password.echoMode() == QLineEdit.EchoMode.Password:
+            self.txt_password.setEchoMode(QLineEdit.EchoMode.Normal)
+            self.btn_toggle_pw.setIcon(_svg_icon(SVG_EYE_OFF, 16))
+        else:
+            self.txt_password.setEchoMode(QLineEdit.EchoMode.Password)
+            self.btn_toggle_pw.setIcon(_svg_icon(SVG_EYE_ON, 16))
+
+    def _discover_databases(self):
+        host = self.txt_host.text().strip()
+        port = self.spin_port.value()
+        user = self.txt_user.text().strip()
+        pw = self.txt_password.text()
+
+        self.btn_discover_dbs.setEnabled(False)
+        self.btn_discover_dbs.setText("⏳ Scanning...")
+        self.lbl_feedback.setVisible(True)
+        self.lbl_feedback.setText("🔍 Connecting to MySQL server to discover databases...")
+        is_dark = theme_manager.is_dark
+        if is_dark:
+            self.lbl_feedback.setStyleSheet("background-color: #1e293b; color: #94a3b8; padding: 10px; border-radius: 6px; border: 1px solid #334155;")
+        else:
+            self.lbl_feedback.setStyleSheet("background-color: #f1f5f9; color: #475569; padding: 10px; border-radius: 6px; border: 1px solid #cbd5e1;")
+
+        def _do_discover():
+            ok, msg, dbs = self.sync_service.test_connection(host, port, user, pw)
+            self.btn_discover_dbs.setEnabled(True)
+            self.btn_discover_dbs.setText("🔍 Discover Databases")
+
+            if ok and dbs:
+                self._discovered_databases = dbs
+                cur_text = self.combo_database.currentText()
+                self.combo_database.blockSignals(True)
+                self.combo_database.clear()
+                for db in dbs:
+                    self.combo_database.addItem(db)
+                idx = self.combo_database.findText(cur_text)
+                if idx != -1:
+                    self.combo_database.setCurrentIndex(idx)
+                else:
+                    self.combo_database.setCurrentText(cur_text)
+                self.combo_database.blockSignals(False)
+
+                self.lbl_feedback.setText(f"✓ Found {len(dbs)} database(s) on {host}:{port}. Select one from the dropdown or type a custom name.")
+                if is_dark:
+                    self.lbl_feedback.setStyleSheet("background-color: #064e3b; color: #34d399; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #059669;")
+                else:
+                    self.lbl_feedback.setStyleSheet("background-color: #ecfdf5; color: #047857; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #86efac;")
+                self._log(f"Discovered {len(dbs)} database(s) on {host}:{port}")
+            else:
+                self.lbl_feedback.setText(f"✖ Could not discover databases: {msg}")
+                if is_dark:
+                    self.lbl_feedback.setStyleSheet("background-color: #7f1d1d; color: #fca5a5; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #dc2626;")
+                else:
+                    self.lbl_feedback.setStyleSheet("background-color: #fef2f2; color: #b91c1c; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #fca5a5;")
+                self._log(f"Discover databases failed: {msg}")
+
+        QTimer.singleShot(100, _do_discover)
+
+    def _test_form_connection(self):
+        host = self.txt_host.text().strip()
+        port = self.spin_port.value()
+        user = self.txt_user.text().strip()
+        pw = self.txt_password.text()
+        db = self.combo_database.currentText().strip()
+
+        self.btn_test_form.setEnabled(False)
+        self.btn_test_form.setText("⏳ Testing...")
+        is_dark = theme_manager.is_dark
+
+        def _do_test():
+            ok, msg, dbs = self.sync_service.test_connection(host, port, user, pw, database=db)
+            self.btn_test_form.setEnabled(True)
+            self.btn_test_form.setText("⚡ Test Connection")
+            self.lbl_feedback.setVisible(True)
+
+            if ok:
+                self.lbl_feedback.setText(f"✓ {msg}")
+                if is_dark:
+                    self.lbl_feedback.setStyleSheet("background-color: #064e3b; color: #34d399; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #059669;")
+                else:
+                    self.lbl_feedback.setStyleSheet("background-color: #ecfdf5; color: #047857; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #86efac;")
+                self._log(f"✓ Test connection successful: {msg}")
+                QMessageBox.information(self, "Connection Successful", msg)
+            else:
+                self.lbl_feedback.setText(f"✖ {msg}")
+                if is_dark:
+                    self.lbl_feedback.setStyleSheet("background-color: #7f1d1d; color: #fca5a5; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #dc2626;")
+                else:
+                    self.lbl_feedback.setStyleSheet("background-color: #fef2f2; color: #b91c1c; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #fca5a5;")
+                self._log(f"✖ Test connection failed: {msg}")
+                QMessageBox.warning(self, "Connection Test Failed", msg)
+
+        QTimer.singleShot(100, _do_test)
+
+    def _apply_connection_change(self):
+        host = self.txt_host.text().strip()
+        port = self.spin_port.value()
+        user = self.txt_user.text().strip()
+        pw = self.txt_password.text()
+        target_db = self.combo_database.currentText().strip()
+        is_dark = theme_manager.is_dark
+
+        if not host or not user or not target_db:
+            QMessageBox.warning(self, "Input Error", "Host, Username, and Target Database are required.")
+            return
+
+        confirm = QMessageBox.question(
+            self,
+            "Switch Database",
+            f"Are you sure you want to switch the active database to:\n\n"
+            f"• Database: {target_db}\n"
+            f"• Host: {host}:{port}\n"
+            f"• User: {user}\n\n"
+            f"The application will connect to '{target_db}' and ensure all required schemas exist.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        if confirm != QMessageBox.StandardButton.Yes:
+            return
+
+        self.btn_apply_connection.setEnabled(False)
+        self.btn_apply_connection.setText("⏳ Switching Database...")
+        QApplication.processEvents()
+
+        ok, msg = self.sync_service.change_database_connection(host, port, user, pw, target_db)
+        self.btn_apply_connection.setEnabled(True)
+        self.btn_apply_connection.setText("💾 Save && Switch Database")
+
+        if ok:
+            # Also save peer database if specified
+            target_peer = self.combo_sync_peer_form.currentText().strip()
+            if target_peer and target_peer != target_db:
+                self.sync_service.set_peer_database(target_peer)
+
+            self._log(f"✓ Database switched to '{target_db}' on {host}:{port}")
+            self._refresh_status()
+            self.lbl_feedback.setVisible(True)
+            self.lbl_feedback.setText(f"✓ Active database switched to '{target_db}' ({host}:{port})")
+            if is_dark:
+                self.lbl_feedback.setStyleSheet("background-color: #064e3b; color: #34d399; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #059669;")
+            else:
+                self.lbl_feedback.setStyleSheet("background-color: #ecfdf5; color: #047857; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #86efac;")
+
+            new_cfg = {
+                "host": host,
+                "port": port,
+                "user": user,
+                "password": pw,
+                "database": target_db,
+                "sync_target_database": target_peer
+            }
+            self.connection_changed.emit(new_cfg)
+
+            QMessageBox.information(
+                self,
+                "Database Switched",
+                f"Successfully switched database connection!\n\n"
+                f"• Active Database: {target_db}\n"
+                f"• Peer Sync Database: {target_peer or self.sync_service.peer_database_name}\n"
+                f"• Server: {host}:{port}\n"
+                f"• Schema: Verified & Ready\n\n"
+                f"The application is now actively operating on '{target_db}'."
+            )
+            # Switch back to sync tab
+            self.tabs.setCurrentIndex(0)
+        else:
+            self._log(f"✖ Failed to switch database: {msg}")
+            self.lbl_feedback.setVisible(True)
+            self.lbl_feedback.setText(f"✖ Failed to switch database: {msg}")
+            if is_dark:
+                self.lbl_feedback.setStyleSheet("background-color: #7f1d1d; color: #fca5a5; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #dc2626;")
+            else:
+                self.lbl_feedback.setStyleSheet("background-color: #fef2f2; color: #b91c1c; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #fca5a5;")
+            QMessageBox.critical(self, "Database Switch Failed", f"Could not switch database:\n\n{msg}")
+
+    def _reset_form_to_active(self):
+        curr_cfg = get_db_config()
+        self.txt_host.setText(str(curr_cfg.get("host", "192.168.1.27")))
+        self.spin_port.setValue(int(curr_cfg.get("port", 3306)))
+        self.txt_user.setText(str(curr_cfg.get("user", "VM5")))
+        self.txt_password.setText(str(curr_cfg.get("password", "MARKS@123a")))
+        curr_db = str(curr_cfg.get("database", "osm_desktop"))
+        self.combo_database.setCurrentText(curr_db)
+        curr_peer = str(curr_cfg.get("sync_target_database", "osm"))
+        self.combo_sync_peer_form.setCurrentText(curr_peer)
+        self.lbl_feedback.setVisible(False)
+
+
+# =============================================================================
+# Standalone Modal Dialog Wrapper
+# =============================================================================
+class DatabaseSyncDialog(QDialog):
+    """Modal dialog wrapper for DatabaseSyncWidget."""
+    sync_completed = pyqtSignal(object)
+    connection_changed = pyqtSignal(dict)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Database Synchronization & Connection - OSM Scanner Studio")
+        self.setMinimumSize(980, 680)
+        self.resize(1040, 720)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
+
+        self.sync_widget = DatabaseSyncWidget(self)
+        self.sync_widget.sync_completed.connect(self.sync_completed.emit)
+        self.sync_widget.connection_changed.connect(self.connection_changed.emit)
+        layout.addWidget(self.sync_widget, 1)
+
+        # Footer close button
+        btn_box = QHBoxLayout()
+        btn_box.addStretch()
+        self.btn_close = QPushButton("Close")
+        self.btn_close.setFixedSize(110, 38)
+        self.btn_close.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_close.clicked.connect(self.accept)
+        btn_box.addWidget(self.btn_close)
+        layout.addLayout(btn_box)
+
+        self._style_dialog()
+
+    def _style_dialog(self):
+        is_dark = theme_manager.is_dark
+        if is_dark:
+            self.setStyleSheet("""
+                QDialog {
+                    background-color: #0b1120;
+                }
+            """)
+            self.btn_close.setStyleSheet("""
+                QPushButton {
+                    background-color: #1e293b;
+                    border: 1px solid #475569;
+                    border-radius: 6px;
+                    font-weight: 700;
+                    color: #f8fafc;
+                    font-size: 13px;
+                }
+                QPushButton:hover {
+                    background-color: #334155;
+                    border-color: #38bdf8;
+                }
+            """)
+        else:
+            self.setStyleSheet("""
+                QDialog {
+                    background-color: #f1f5f9;
+                }
+            """)
+            self.btn_close.setStyleSheet("""
+                QPushButton {
+                    background-color: #ffffff;
+                    border: 1.5px solid #cbd5e1;
+                    border-radius: 6px;
+                    font-weight: 700;
+                    color: #334155;
+                    font-size: 13px;
+                }
+                QPushButton:hover {
+                    background-color: #f8fafc;
+                    border-color: #94a3b8;
+                }
+            """)

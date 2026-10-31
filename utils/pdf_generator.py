@@ -617,10 +617,32 @@ class PDFGenerator:
         # Resolve to valid ProjectPaperId from projectpapers table
         p_paper_id = db._resolve_project_paper_id(resolved_paper_id, project_id=resolved_proj_id)
 
-        proj_out_dir = os.path.join(output_folder, str(resolved_proj_id), str(p_paper_id), "copies")
-        os.makedirs(proj_out_dir, exist_ok=True)
+        norm_out = output_folder.replace("\\", "/").rstrip("/")
+        expected_suffix = f"/{resolved_proj_id}/{p_paper_id}/copies"
+        if norm_out.endswith(expected_suffix) or norm_out.endswith("/copies"):
+            proj_out_dir = norm_out
+        else:
+            proj_out_dir = os.path.join(output_folder, str(resolved_proj_id), str(p_paper_id), "copies").replace("\\", "/")
+
+        # Resolve physical storage directory on network share or local system
+        physical_out_dir = proj_out_dir
+        if not os.path.isabs(proj_out_dir) and not proj_out_dir.startswith("//"):
+            net_base = "//192.168.1.16/dev"
+            candidate_net = os.path.join(net_base, proj_out_dir).replace("\\", "/")
+            try:
+                if os.path.exists(net_base):
+                    physical_out_dir = candidate_net
+            except Exception:
+                pass
+
+        try:
+            os.makedirs(physical_out_dir, exist_ok=True)
+        except Exception as e:
+            logger.error(f"Cannot create output directory {physical_out_dir}: {e}")
+            return False, f"Output directory cannot be created: {physical_out_dir} ({e})", validation_report, {}
+
         pdf_filename = f"{final_tracking_barcode}.pdf"
-        output_pdf_path = os.path.join(proj_out_dir, pdf_filename)
+        output_pdf_path = os.path.join(physical_out_dir, pdf_filename)
 
         # 4. Generate Stamped PDF
         pdf_success = cls.assemble_pdf_from_images(
@@ -645,6 +667,7 @@ class PDFGenerator:
             total_pages=len(images),
             status="VALID",
             project_id=resolved_proj_id,
+            projectpaperid=p_paper_id,
             paper_id=resolved_paper_id,
             project_paper_id=p_paper_id
         )
