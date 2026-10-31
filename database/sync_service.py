@@ -1228,29 +1228,39 @@ class DatabaseSyncService:
             logger.debug(f"Pull peer pdf_records note: {ex_pr_pull}")
 
         # -------------------------------------------------------------
-        # 3. Push unsynced records from local pdf_records to peer Scripts table and peer pdf_records
+        # 3. Push local pdf_records to peer Scripts table and peer pdf_records
         # -------------------------------------------------------------
-        loc_cur.execute("SELECT * FROM pdf_records WHERE sync_status = 0 OR sync_status IS NULL")
-        unsynced_local = loc_cur.fetchall()
+        try:
+            peer_cur.execute(f"SELECT GeneratedBarcode FROM `{scripts_tbl}`")
+            peer_gen_barcodes = {s["GeneratedBarcode"].strip() for s in peer_cur.fetchall() if s.get("GeneratedBarcode")}
+        except Exception:
+            peer_gen_barcodes = set()
+
+        loc_cur.execute("SELECT * FROM pdf_records")
+        all_local = loc_cur.fetchall()
+        unsynced_local = [
+            r for r in all_local
+            if (r.get("sync_status") in (0, None)) or (r.get("generated_barcode") and r["generated_barcode"].strip() not in peer_gen_barcodes)
+        ]
+
         for r in unsynced_local:
             paper_id = r.get("projectpaperid") or r.get("paper_id")
             rec_pushed = False
 
-            # Push to Scripts table
+            # Push to Scripts table (using actual valid columns)
             try:
                 peer_cur.execute(f"""
                 INSERT INTO `{scripts_tbl}` (
                     InBuiltBarcode, GeneratedBarcode, ProjectPaperId, ProjectId, CleanPdfUrl,
-                    Status, TotalPages, CreatedAt, UpdatedAt
+                    Status, CreatedAt, UpdatedAt
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
+                VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
                 ON DUPLICATE KEY UPDATE
                 CleanPdfUrl = VALUES(CleanPdfUrl),
                 InBuiltBarcode = COALESCE(VALUES(InBuiltBarcode), InBuiltBarcode),
                 ProjectPaperId = VALUES(ProjectPaperId),
                 ProjectId = COALESCE(VALUES(ProjectId), ProjectId),
                 Status = VALUES(Status),
-                TotalPages = VALUES(TotalPages),
                 UpdatedAt = NOW()
                 """, (
                     r.get("inbuilt_barcode"),
@@ -1259,11 +1269,11 @@ class DatabaseSyncService:
                     r.get("project_id", 1),
                     r.get("pdf_location", ""),
                     r.get("status", "VALID"),
-                    r.get("total_pages", 0)
+                    r.get("created_at") or datetime.datetime.now()
                 ))
                 rec_pushed = True
             except Exception as ex_sc:
-                logger.debug(f"Push to server scripts note: {ex_sc}")
+                logger.warning(f"Push to server scripts error: {ex_sc}")
 
             # Also push to peer pdf_records table if present
             try:
