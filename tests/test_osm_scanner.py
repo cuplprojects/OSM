@@ -60,7 +60,10 @@ class TestOSMScanner(unittest.TestCase):
         records = self.db.get_pdf_records(search_query="MATH-TEST")
         self.assertTrue(any(r["generated_barcode"] == "MATH-TEST-B001" for r in records))
 
-        # Search script record
+        # Sync to server Scripts table
+        self.db.sync_with_mysql()
+
+        # Search script record in server Scripts table
         script_rec = self.db.get_script_by_barcode("MATH-TEST-B001")
         self.assertIsNotNone(script_rec, "Script record should be retrieved from pdf_records.")
         self.assertEqual(script_rec["GeneratedBarcode"], "MATH-TEST-B001")

@@ -43,8 +43,13 @@ class DatabaseManager:
         return cls._instance
 
     def _trigger_background_sync(self):
-        """No-op: Direct MySQL mode active."""
-        pass
+        """Triggers background synchronization of unsynced pdf_records to the server Scripts table."""
+        try:
+            from .sync_service import get_sync_service
+            get_sync_service().trigger_async_sync()
+        except Exception as ex:
+            logger.debug(f"Background sync trigger note: {ex}")
+
 
     def _init_connection(self):
         """Initializes direct connection to MySQL database."""
@@ -427,6 +432,9 @@ class DatabaseManager:
                 inbuilt_barcode VARCHAR(255) DEFAULT NULL,
                 total_pages INT DEFAULT 0,
                 status VARCHAR(50) DEFAULT 'VALID',
+                sync_status INT DEFAULT 0,
+                synced_at DATETIME DEFAULT NULL,
+                sync_error TEXT DEFAULT NULL,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 INDEX idx_pdf_generated_barcode (generated_barcode),
                 INDEX idx_pdf_inbuilt_barcode (inbuilt_barcode),
@@ -1430,7 +1438,11 @@ class DatabaseManager:
 
             conn.commit()
             rec_id = cursor.lastrowid
+
+            # Trigger background synchronization of pdf_records to the server Scripts table
+            self._trigger_background_sync()
             return rec_id
+
         except Exception:
             try:
                 sql = "INSERT INTO pdf_records (pdf_name, pdf_location, generated_barcode, inbuilt_barcode, created_at) VALUES (%s, %s, %s, %s, NOW())"
@@ -1479,7 +1491,7 @@ class DatabaseManager:
         return records
 
     # -------------------------------------------------------------
-    # Scripts Table CRUD (API.Models.Script)
+    # Server Scripts Query Helpers (Queries Server Evaluation DB)
     # -------------------------------------------------------------
     def get_scripts(self, limit: int = 100, search_query: Optional[str] = None) -> List[Dict[str, Any]]:
         # Query pdf_records for backwards compatibility
@@ -1497,6 +1509,26 @@ class DatabaseManager:
         return scripts
 
     def get_script_by_barcode(self, barcode: str) -> Optional[Dict[str, Any]]:
+        """Queries the server evaluation database for a script record by barcode, with local fallback."""
+        try:
+            from .sync_service import get_sync_service
+            server_conn = get_sync_service().get_server_connection()
+            if server_conn:
+                cursor = server_conn.cursor(dictionary=True)
+                try:
+                    tbl = get_sync_service()._resolve_server_scripts_table(cursor)
+                    q = f"SELECT * FROM {tbl} WHERE GeneratedBarcode = %s OR InBuiltBarcode = %s LIMIT 1"
+                    cursor.execute(q, (barcode, barcode))
+                    row = cursor.fetchone()
+                    if row:
+                        return row
+                finally:
+                    cursor.close()
+                    server_conn.close()
+        except Exception as ex:
+            logger.debug(f"Server scripts lookup note: {ex}")
+
+        # Fallback to local pdf_records table
         conn = self.get_raw_connection()
         cursor = conn.cursor()
         try:

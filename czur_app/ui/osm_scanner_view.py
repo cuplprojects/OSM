@@ -1250,6 +1250,11 @@ class OSMScannerView(QWidget):
         btn_refresh.clicked.connect(self._refresh_records)
         search_row.addWidget(btn_refresh)
 
+        btn_sync = QPushButton("🔄 Sync with Server")
+        btn_sync.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 4px 10px; border-radius: 4px;")
+        btn_sync.clicked.connect(self._open_sync_dialog)
+        search_row.addWidget(btn_sync)
+
         btn_open = QPushButton("📂 Open PDF File")
         btn_open.setObjectName("infoButton")
         btn_open.clicked.connect(self._open_selected_pdf)
@@ -1259,14 +1264,15 @@ class OSMScannerView(QWidget):
 
         # Table
         self.table_records = QTableWidget()
-        self.table_records.setColumnCount(7)
+        self.table_records.setColumnCount(8)
         self.table_records.setHorizontalHeaderLabels([
-            "ID", "PDF Name", "Generated Barcode", "Inbuilt Barcode", "Pages", "Status", "Timestamp"
+            "ID", "PDF Name", "Generated Barcode", "Inbuilt Barcode", "Pages", "Status", "Timestamp", "Server Sync"
         ])
         self.table_records.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table_records.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.table_records.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self.table_records.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_records.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
         self.table_records.verticalHeader().setVisible(False)
         self.table_records.setAlternatingRowColors(True)
         self.table_records.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -2427,6 +2433,32 @@ class OSMScannerView(QWidget):
 
             self.table_records.setItem(row, 6, QTableWidgetItem(str(r.get("created_at", ""))))
             self.table_records.item(row, 1).setData(Qt.ItemDataRole.UserRole, r.get("pdf_location", ""))
+
+            # Server Sync Column
+            sync_st = r.get("sync_status", 0)
+            if sync_st == 1:
+                sync_item = QTableWidgetItem("✓ Synced")
+                sync_item.setForeground(QColor("#22c55e"))
+                synced_at = r.get("synced_at")
+                if synced_at:
+                    sync_item.setToolTip(f"Successfully synced to server scripts on {synced_at}")
+            elif sync_st == 2:
+                sync_item = QTableWidgetItem("❌ Failed")
+                sync_item.setForeground(QColor("#ef4444"))
+                err = r.get("sync_error")
+                if err:
+                    sync_item.setToolTip(f"Sync error: {err}")
+            else:
+                sync_item = QTableWidgetItem("⏳ Pending")
+                sync_item.setForeground(QColor("#f59e0b"))
+                sync_item.setToolTip("Waiting for background sync to server scripts table")
+            self.table_records.setItem(row, 7, sync_item)
+
+    def _open_sync_dialog(self):
+        from czur_app.ui.database_sync_dialog import DatabaseSyncDialog
+        dlg = DatabaseSyncDialog(self)
+        dlg.sync_completed.connect(self._refresh_records)
+        dlg.exec()
 
     def _open_selected_pdf(self):
         row = self.table_records.currentRow()

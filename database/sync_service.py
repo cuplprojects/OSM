@@ -33,6 +33,11 @@ class SyncResult:
         pushed_counts: Optional[Dict[str, int]] = None,
         duration_seconds: float = 0.0,
         errors: Optional[List[str]] = None,
+        pulled_projects: int = 0,
+        pulled_papers: int = 0,
+        pulled_projectpapers: int = 0,
+        pushed_records: int = 0,
+        failed_push_records: int = 0,
     ):
         self.success = success
         self.message = message
@@ -45,19 +50,45 @@ class SyncResult:
         self.pushed_counts = pushed_counts or {}
         self.duration_seconds = duration_seconds
         self.errors = errors or []
+        self.pulled_projects = pulled_projects or self.pulled_counts.get("projects", 0)
+        self.pulled_papers = pulled_papers or self.pulled_counts.get("papers", 0)
+        self.pulled_projectpapers = pulled_projectpapers or self.pulled_counts.get("projectpapers", 0)
+        self.pushed_records = pushed_records or self.pushed_counts.get("pdf_records", 0)
+        self.failed_push_records = failed_push_records or len(self.errors)
         self.timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     @property
     def total_pulled(self) -> int:
-        return sum(self.pulled_counts.values())
+        return sum(self.pulled_counts.values()) or (self.pulled_projects + self.pulled_papers + self.pulled_projectpapers)
 
     @property
     def total_pushed(self) -> int:
-        return sum(self.pushed_counts.values())
+        return sum(self.pushed_counts.values()) or self.pushed_records
 
     @property
     def total_changes(self) -> int:
         return self.total_pulled + self.total_pushed
+
+    @property
+    def synced_count(self) -> int:
+        return self.pushed_records
+
+    @property
+    def failed_count(self) -> int:
+        return self.failed_push_records
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "success": self.success,
+            "message": self.message,
+            "pushed_records": self.pushed_records,
+            "failed_push_records": self.failed_push_records,
+            "pulled_projects": self.pulled_projects,
+            "pulled_papers": self.pulled_papers,
+            "pulled_projectpapers": self.pulled_projectpapers,
+            "duration_seconds": round(self.duration_seconds, 2),
+            "errors": self.errors
+        }
 
 
 class DatabaseSyncService:
@@ -146,6 +177,33 @@ class DatabaseSyncService:
             return True, f"Connected to {self.mysql_config.get('database')} ({self.mysql_config.get('host')})"
         except Exception as e:
             return False, str(e)
+
+    @property
+    def local_config(self) -> Dict[str, Any]:
+        return self.mysql_config
+
+    @property
+    def server_config(self) -> Dict[str, Any]:
+        cfg = get_db_config()
+        return {
+            "host": cfg.get("sync_target_host") or cfg.get("host", "192.168.1.27"),
+            "port": int(cfg.get("sync_target_port") or cfg.get("port", 3306)),
+            "user": cfg.get("sync_target_user") or cfg.get("user", "VM5"),
+            "password": cfg.get("sync_target_password") or cfg.get("password", "MARKS@123a"),
+            "database": self.peer_database_name,
+        }
+
+    def get_local_connection(self):
+        """Creates connection to local working database."""
+        return self.db.get_raw_connection()
+
+    def get_server_connection(self, peer_db: Optional[str] = None):
+        """Creates connection to peer / server database."""
+        return self.get_peer_connection(peer_db)
+
+    def is_server_available(self, timeout: int = 3) -> Tuple[bool, str]:
+        """Checks if server database is reachable."""
+        return self.is_peer_available()
 
     def is_peer_available(self, peer_db: Optional[str] = None) -> Tuple[bool, str]:
         """Checks if peer database is reachable."""
@@ -419,6 +477,11 @@ class DatabaseSyncService:
                 peer_counts=peer_counts,
                 pulled_counts=pulled,
                 pushed_counts=pushed,
+                pulled_projects=pulled.get("projects", 0),
+                pulled_papers=pulled.get("papers", 0),
+                pulled_projectpapers=pulled.get("projectpapers", 0),
+                pushed_records=pushed.get("pdf_records", 0),
+                failed_push_records=len(errors),
                 duration_seconds=duration,
                 errors=errors
             )
@@ -453,6 +516,161 @@ class DatabaseSyncService:
                 except Exception:
                     pass
             self._sync_lock.release()
+
+    def pull_masters_from_server(self) -> SyncResult:
+        """
+        Pulls master entities (projects, papers, projectpapers) from peer/server database.
+        Backward-compatible with test suites and external integrations.
+        """
+        t0 = time.time()
+        active_db = str(self.mysql_config.get("database", "osm_desktop"))
+        target_peer = self.peer_database_name
+        host = str(self.mysql_config.get("host", "192.168.1.27"))
+
+        server_ok, msg = self.is_peer_available()
+        if not server_ok:
+            return SyncResult(
+                success=False,
+                message=f"Cannot pull masters: {msg}",
+                database=active_db,
+                peer_database=target_peer,
+                host=host,
+                duration_seconds=round(time.time() - t0, 3),
+                errors=[msg]
+            )
+
+        local_conn = None
+        peer_conn = None
+        pulled: Dict[str, int] = {}
+        try:
+            local_conn = self.get_local_connection()
+            peer_conn = self.get_peer_connection()
+            loc_cur = local_conn.cursor(dictionary=True)
+            peer_cur = peer_conn.cursor(dictionary=True)
+
+            loc_cur.execute("SET FOREIGN_KEY_CHECKS = 0;")
+            peer_cur.execute("SET FOREIGN_KEY_CHECKS = 0;")
+
+            p_cnt = self._sync_projects(loc_cur, peer_cur)
+            pulled["projects"] = p_cnt[0]
+
+            pap_cnt = self._sync_papers(loc_cur, peer_cur)
+            pulled["papers"] = pap_cnt[0]
+
+            pp_cnt = self._sync_projectpapers(loc_cur, peer_cur)
+            pulled["projectpapers"] = pp_cnt[0]
+
+            local_conn.commit()
+            peer_conn.commit()
+
+            loc_cur.execute("SET FOREIGN_KEY_CHECKS = 1;")
+            peer_cur.execute("SET FOREIGN_KEY_CHECKS = 1;")
+
+            res = SyncResult(
+                success=True,
+                message=f"Pulled {pulled.get('projects', 0)} projects, {pulled.get('papers', 0)} papers, {pulled.get('projectpapers', 0)} projectpapers from {target_peer}.",
+                database=active_db,
+                peer_database=target_peer,
+                host=host,
+                pulled_counts=pulled,
+                pulled_projects=pulled.get("projects", 0),
+                pulled_papers=pulled.get("papers", 0),
+                pulled_projectpapers=pulled.get("projectpapers", 0),
+                duration_seconds=round(time.time() - t0, 3)
+            )
+            self._notify_listeners(res)
+            return res
+        except Exception as ex:
+            logger.error(f"Error in pull_masters_from_server: {ex}")
+            return SyncResult(
+                success=False,
+                message=f"Failed to pull masters: {ex}",
+                database=active_db,
+                peer_database=target_peer,
+                host=host,
+                duration_seconds=round(time.time() - t0, 3),
+                errors=[str(ex)]
+            )
+        finally:
+            if local_conn:
+                try:
+                    local_conn.close()
+                except Exception:
+                    pass
+            if peer_conn:
+                try:
+                    peer_conn.close()
+                except Exception:
+                    pass
+
+    def sync_pdf_records_to_scripts(self, limit: int = 100) -> SyncResult:
+        """
+        Pushes unsynced pdf_records into server/peer database scripts & pdf_records tables.
+        """
+        t0 = time.time()
+        active_db = str(self.mysql_config.get("database", "osm_desktop"))
+        target_peer = self.peer_database_name
+        host = str(self.mysql_config.get("host", "192.168.1.27"))
+
+        server_ok, msg = self.is_peer_available()
+        if not server_ok:
+            return SyncResult(
+                success=False,
+                message=f"Cannot sync pdf_records: {msg}",
+                database=active_db,
+                peer_database=target_peer,
+                host=host,
+                duration_seconds=round(time.time() - t0, 3),
+                errors=[msg]
+            )
+
+        local_conn = None
+        peer_conn = None
+        try:
+            local_conn = self.get_local_connection()
+            peer_conn = self.get_peer_connection()
+            loc_cur = local_conn.cursor(dictionary=True)
+            peer_cur = peer_conn.cursor(dictionary=True)
+
+            self._ensure_local_sync_columns(loc_cur, local_conn)
+            p_cnt = self._sync_pdf_records(loc_cur, peer_cur)
+            local_conn.commit()
+            peer_conn.commit()
+
+            res = SyncResult(
+                success=True,
+                message=f"Pushed {p_cnt[1]} records to server.",
+                database=active_db,
+                peer_database=target_peer,
+                host=host,
+                pushed_counts={"pdf_records": p_cnt[1]},
+                pushed_records=p_cnt[1],
+                duration_seconds=round(time.time() - t0, 3)
+            )
+            self._notify_listeners(res)
+            return res
+        except Exception as ex:
+            logger.error(f"Error in sync_pdf_records_to_scripts: {ex}")
+            return SyncResult(
+                success=False,
+                message=f"Sync error: {ex}",
+                database=active_db,
+                peer_database=target_peer,
+                host=host,
+                duration_seconds=round(time.time() - t0, 3),
+                errors=[str(ex)]
+            )
+        finally:
+            if local_conn:
+                try:
+                    local_conn.close()
+                except Exception:
+                    pass
+            if peer_conn:
+                try:
+                    peer_conn.close()
+                except Exception:
+                    pass
 
     # =========================================================================
     # TABLE SYNC IMPLEMENTATIONS (BIDIRECTIONAL)
@@ -921,8 +1139,11 @@ class DatabaseSyncService:
         # Push unsynced records from local to peer
         loc_cur.execute("SELECT * FROM pdf_records WHERE sync_status = 0 OR sync_status IS NULL")
         unsynced_local = loc_cur.fetchall()
+        scripts_tbl = self._resolve_server_scripts_table(peer_cur)
+
         for r in unsynced_local:
-            paper_id = r.get("projectpaperid")
+            paper_id = r.get("projectpaperid") or r.get("paper_id")
+            rec_pushed = False
             try:
                 peer_cur.execute("""
                 INSERT INTO pdf_records (pdf_name, pdf_location, generated_barcode, inbuilt_barcode, created_at, project_id, paper_id, total_pages, status)
@@ -932,10 +1153,42 @@ class DatabaseSyncService:
                     r.get("inbuilt_barcode"), r.get("created_at"), r.get("project_id", 1),
                     paper_id or 1, r.get("total_pages", 0), r.get("status", "VALID")
                 ))
+                rec_pushed = True
+            except Exception as ex:
+                logger.debug(f"Push pdf_records note: {ex}")
+
+            # Also push to server evaluation Scripts table
+            try:
+                peer_cur.execute(f"""
+                INSERT INTO {scripts_tbl} (
+                    InBuiltBarcode, GeneratedBarcode, ProjectPaperId, ProjectId, CleanPdfUrl,
+                    Status, TotalPages, CreatedAt, UpdatedAt
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
+                ON DUPLICATE KEY UPDATE
+                CleanPdfUrl = VALUES(CleanPdfUrl),
+                InBuiltBarcode = COALESCE(VALUES(InBuiltBarcode), InBuiltBarcode),
+                ProjectPaperId = VALUES(ProjectPaperId),
+                ProjectId = COALESCE(VALUES(ProjectId), ProjectId),
+                Status = VALUES(Status),
+                TotalPages = VALUES(TotalPages),
+                UpdatedAt = NOW()
+                """, (
+                    r.get("inbuilt_barcode"),
+                    r.get("generated_barcode"),
+                    paper_id or 1,
+                    r.get("project_id", 1),
+                    r.get("pdf_location", ""),
+                    r.get("status", "VALID"),
+                    r.get("total_pages", 0)
+                ))
+                rec_pushed = True
+            except Exception as ex_sc:
+                logger.debug(f"Push to server scripts note: {ex_sc}")
+
+            if rec_pushed:
                 loc_cur.execute("UPDATE pdf_records SET sync_status = 1, synced_at = NOW() WHERE id = %s", (r["id"],))
                 pushed += 1
-            except Exception as ex:
-                logger.debug(f"Push pdf_record note: {ex}")
 
         # Pull missing records from peer into local
         peer_cur.execute("SELECT * FROM pdf_records ORDER BY created_at DESC LIMIT 500")
@@ -1075,6 +1328,35 @@ class DatabaseSyncService:
             "last_sync": "Duplex Synchronization Active",
             "last_result": self._last_result
         }
+
+    def _resolve_server_scripts_table(self, server_cur) -> str:
+        """Determines if the table is 'scripts' or 'Scripts' on the server DB."""
+        try:
+            server_cur.execute("SHOW TABLES LIKE 'Scripts'")
+            if server_cur.fetchone():
+                return "Scripts"
+            server_cur.execute("SHOW TABLES LIKE 'scripts'")
+            if server_cur.fetchone():
+                return "scripts"
+        except Exception:
+            pass
+        return "scripts"
+
+    def _ensure_local_sync_columns(self, cur, conn):
+        """Ensures sync_status, synced_at, sync_error columns exist in local pdf_records."""
+        try:
+            cur.execute("SHOW COLUMNS FROM pdf_records LIKE 'sync_status'")
+            if not cur.fetchone():
+                cur.execute("ALTER TABLE pdf_records ADD COLUMN sync_status INT DEFAULT 0")
+            cur.execute("SHOW COLUMNS FROM pdf_records LIKE 'synced_at'")
+            if not cur.fetchone():
+                cur.execute("ALTER TABLE pdf_records ADD COLUMN synced_at DATETIME DEFAULT NULL")
+            cur.execute("SHOW COLUMNS FROM pdf_records LIKE 'sync_error'")
+            if not cur.fetchone():
+                cur.execute("ALTER TABLE pdf_records ADD COLUMN sync_error TEXT DEFAULT NULL")
+            conn.commit()
+        except Exception as ex:
+            logger.debug(f"Local sync columns check note: {ex}")
 
 
 def get_sync_service() -> DatabaseSyncService:

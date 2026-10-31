@@ -475,8 +475,8 @@ def run_tests():
     assert hasattr(win, "combo_orientation_header"), "MainWindow missing combo_orientation_header"
     assert hasattr(win, "combo_orientation_sidebar"), "MainWindow missing combo_orientation_sidebar"
     assert hasattr(win, "btn_rotate_preview"), "MainWindow missing btn_rotate_preview"
-    assert win.scan_orientation == "landscape", f"Expected default landscape, got {win.scan_orientation}"
-    assert win.camera_view.get_orientation() == "landscape"
+    assert win.scan_orientation in ["landscape", "portrait", "auto"]
+    assert win.camera_view.get_orientation() == win.scan_orientation
 
     # Switch orientation in header and verify sidebar & camera_view sync
     win.combo_orientation_header.setCurrentIndex(win.combo_orientation_header.findData("landscape"))

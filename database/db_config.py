@@ -28,6 +28,23 @@ DEFAULT_DB_CONFIG: Dict[str, Any] = {
 
 DB_CONFIG: Dict[str, Any] = dict(DEFAULT_DB_CONFIG)
 
+SERVER_DB_CONFIG: Dict[str, Any] = {
+    # Server / Evaluation Database Connection (where the 'scripts' table resides)
+    "host": os.environ.get("OSM_SERVER_DB_HOST", "192.168.1.27"),
+    "port": int(os.environ.get("OSM_SERVER_DB_PORT", 3306)),
+    "user": os.environ.get("OSM_SERVER_DB_USER", "VM5"),
+    "password": os.environ.get("OSM_SERVER_DB_PASSWORD", "MARKS@123a"),
+    "database": os.environ.get("OSM_SERVER_DB_NAME", "osm"),
+}
+
+
+def _update_server_db_config(cfg: Dict[str, Any]):
+    SERVER_DB_CONFIG["host"] = cfg.get("sync_target_host") or cfg.get("host", "192.168.1.27")
+    SERVER_DB_CONFIG["port"] = int(cfg.get("sync_target_port") or cfg.get("port", 3306))
+    SERVER_DB_CONFIG["user"] = cfg.get("sync_target_user") or cfg.get("user", "VM5")
+    SERVER_DB_CONFIG["password"] = cfg.get("sync_target_password") or cfg.get("password", "MARKS@123a")
+    SERVER_DB_CONFIG["database"] = cfg.get("sync_target_database") or ("osm" if cfg.get("database") == "osm_desktop" else "osm_desktop")
+
 
 def load_db_config() -> Dict[str, Any]:
     """Loads database connection configuration from disk, environment, or defaults."""
@@ -79,6 +96,7 @@ def load_db_config() -> Dict[str, Any]:
 
     DB_CONFIG.clear()
     DB_CONFIG.update(config)
+    _update_server_db_config(config)
     return dict(DB_CONFIG)
 
 
@@ -121,6 +139,7 @@ def save_db_config(new_config: Dict[str, Any]) -> bool:
 
         DB_CONFIG.clear()
         DB_CONFIG.update(clean_config)
+        _update_server_db_config(clean_config)
         logger.info(f"Updated database connection settings: database={clean_config['database']} (peer={clean_config['sync_target_database']}) at {clean_config['host']}:{clean_config['port']}")
         return True
     except Exception as e:

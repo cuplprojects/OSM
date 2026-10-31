@@ -3,10 +3,13 @@ CZUR Scanner Controller - Main Application Window
 Full-featured desktop software for controlling CZUR scanner devices via the CZUR Open SDK.
 """
 
+import logging
 import os
 import sys
 import time
 from typing import Dict, Any, List, Optional
+
+logger = logging.getLogger("OSM_MAIN")
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QSize, QByteArray, QSettings
 from PyQt6.QtGui import QIcon, QKeySequence, QShortcut, QPixmap, QImage, QColor, QPainter
