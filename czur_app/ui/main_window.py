@@ -18,7 +18,7 @@ from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QLineEdit, QComboBox, QTabWidget, QGroupBox, QRadioButton, QCheckBox, QButtonGroup,
     QStatusBar, QFileDialog, QMessageBox, QSplitter, QProgressBar, QScrollArea, QFrame,
-    QMenu
+    QMenu, QSlider
 )
 
 try:
@@ -151,6 +151,16 @@ class MainWindow(QMainWindow):
             self.scan_orientation = "landscape"
         self.play_beep_enabled = bool(int(self._settings.value("play_scan_beep", 1)))
         self.current_brightness = 0.0
+
+        # Scan Resolution (DPI), Quality, and Brightness Settings
+        self.scan_dpi = int(self._settings.value("scan_dpi", 300))
+        self.image_quality = int(self._settings.value("image_quality", 90))
+        self.image_brightness = int(self._settings.value("image_brightness", 0))
+
+        if self.doc_manager:
+            self.doc_manager.dpi = self.scan_dpi
+            self.doc_manager.quality = self.image_quality
+            self.doc_manager.brightness = self.image_brightness
 
         # State
         self.last_frame_raw = None
@@ -468,6 +478,86 @@ class MainWindow(QMainWindow):
         sidebar_layout.addWidget(sec_mode)
 
         # ---------------------------------------------------------
+        # Section 1b: Resolution, Quality & Brightness Controls
+        # ---------------------------------------------------------
+        sec_quality = CollapsibleSection("🎯 Resolution, Quality & Brightness", parent=sidebar, is_expanded=True)
+
+        lbl_dpi = QLabel("Scan & PDF Resolution (DPI):")
+        lbl_dpi.setObjectName("sidebarFieldLabel")
+        self.sidebar_combo_dpi = QComboBox()
+        self.sidebar_combo_dpi.addItem("150 DPI (Draft / Fast)", 150)
+        self.sidebar_combo_dpi.addItem("200 DPI (Compact Document)", 200)
+        self.sidebar_combo_dpi.addItem("300 DPI (Standard Exam / OCR)", 300)
+        self.sidebar_combo_dpi.addItem("400 DPI (High Detail)", 400)
+        self.sidebar_combo_dpi.addItem("600 DPI (Ultra Archival)", 600)
+        idx_dpi = self.sidebar_combo_dpi.findData(self.scan_dpi)
+        if idx_dpi != -1:
+            self.sidebar_combo_dpi.setCurrentIndex(idx_dpi)
+        else:
+            self.sidebar_combo_dpi.setCurrentIndex(2)
+        self.sidebar_combo_dpi.currentIndexChanged.connect(self._on_dpi_changed)
+        sec_quality.addWidget(lbl_dpi)
+        sec_quality.addWidget(self.sidebar_combo_dpi)
+
+        # Quality Control: Header Row (Title + Badge) + Full-Width Slider
+        h_qual_hdr = QHBoxLayout()
+        h_qual_hdr.setContentsMargins(0, 4, 0, 0)
+        lbl_qual = QLabel("Compression Quality:")
+        lbl_qual.setObjectName("sidebarFieldLabel")
+        self.sidebar_lbl_quality = QLabel(f"{self.image_quality}%")
+        self.sidebar_lbl_quality.setObjectName("sidebarValueBadge")
+        self.sidebar_lbl_quality.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        h_qual_hdr.addWidget(lbl_qual)
+        h_qual_hdr.addStretch()
+        h_qual_hdr.addWidget(self.sidebar_lbl_quality)
+
+        self.sidebar_slider_quality = QSlider(Qt.Orientation.Horizontal)
+        self.sidebar_slider_quality.setRange(50, 100)
+        self.sidebar_slider_quality.setValue(self.image_quality)
+        self.sidebar_slider_quality.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self.sidebar_slider_quality.setTickInterval(10)
+        self.sidebar_slider_quality.valueChanged.connect(self._on_quality_changed)
+        sec_quality.addLayout(h_qual_hdr)
+        sec_quality.addWidget(self.sidebar_slider_quality)
+
+        # Brightness Control: Header Row (Title + Badge + Reset Button) + Full-Width Slider
+        h_bright_hdr = QHBoxLayout()
+        h_bright_hdr.setContentsMargins(0, 4, 0, 0)
+        h_bright_hdr.setSpacing(6)
+        lbl_bright = QLabel("Brightness Compensation:")
+        lbl_bright.setObjectName("sidebarFieldLabel")
+        bright_txt = f"{self.image_brightness:+d}" if self.image_brightness != 0 else "0"
+        self.sidebar_lbl_brightness = QLabel(bright_txt)
+        self.sidebar_lbl_brightness.setObjectName("sidebarValueBadge")
+        self.sidebar_lbl_brightness.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.sidebar_btn_reset_bright = QPushButton()
+        self.sidebar_btn_reset_bright.setObjectName("miniResetBtn")
+        self.sidebar_btn_reset_bright.setIcon(_make_svg_icon(SVG_REFRESH_ICON, size=13))
+        self.sidebar_btn_reset_bright.setIconSize(QSize(13, 13))
+        self.sidebar_btn_reset_bright.setFixedSize(22, 22)
+        self.sidebar_btn_reset_bright.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sidebar_btn_reset_bright.setToolTip("Reset brightness compensation to 0")
+        self.sidebar_btn_reset_bright.clicked.connect(self.reset_brightness)
+
+        h_bright_hdr.addWidget(lbl_bright)
+        h_bright_hdr.addStretch()
+        h_bright_hdr.addWidget(self.sidebar_lbl_brightness)
+        h_bright_hdr.addWidget(self.sidebar_btn_reset_bright)
+
+        self.sidebar_slider_brightness = QSlider(Qt.Orientation.Horizontal)
+        self.sidebar_slider_brightness.setRange(-100, 100)
+        self.sidebar_slider_brightness.setValue(self.image_brightness)
+        self.sidebar_slider_brightness.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self.sidebar_slider_brightness.setTickInterval(25)
+        self.sidebar_slider_brightness.valueChanged.connect(self._on_brightness_changed)
+
+        sec_quality.addLayout(h_bright_hdr)
+        sec_quality.addWidget(self.sidebar_slider_brightness)
+
+        sidebar_layout.addWidget(sec_quality)
+
+        # ---------------------------------------------------------
         # Section 2: Automation Trigger
         # ---------------------------------------------------------
         sec_trigger = CollapsibleSection("⚡ Automation Triggers", parent=sidebar, is_expanded=True)
@@ -562,6 +652,7 @@ class MainWindow(QMainWindow):
         # Tab Page Components (Dynamically populated based on granted permissions)
         self.camera_view = CameraPreviewWidget()
         self.camera_view.set_orientation(self.scan_orientation)
+        self.camera_view.set_brightness_adjustment(self.image_brightness)
         self.gallery_view = GalleryReviewWidget(self.doc_manager)
         self.gallery_view.ocr_requested.connect(self._open_ocr_for_page)
         self.gallery_view.export_requested.connect(self._export_pdf)
@@ -953,7 +1044,7 @@ class MainWindow(QMainWindow):
             # Active Template Configuration
             active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
 
-            # Save & Process
+            # Save & Process with DPI, Quality, and Brightness
             new_pages = self.doc_manager.add_scanned_image(
                 self.last_frame_raw.copy(),
                 color_mode=color_mode,
@@ -964,7 +1055,10 @@ class MainWindow(QMainWindow):
                 split_double_pages=is_book_mode,
                 template_config=active_tpl,
                 auto_rotate_template=auto_rotate,
-                orientation=orientation
+                orientation=orientation,
+                brightness=self.image_brightness,
+                dpi=self.scan_dpi,
+                quality=self.image_quality
             )
 
             # Update detector with last captured frame
@@ -1031,7 +1125,10 @@ class MainWindow(QMainWindow):
                     split_double_pages=is_book_mode,
                     template_config=active_tpl,
                     auto_rotate_template=auto_rotate,
-                    orientation=self.scan_orientation
+                    orientation=self.scan_orientation,
+                    brightness=self.image_brightness,
+                    dpi=self.scan_dpi,
+                    quality=self.image_quality
                 )
                 if hasattr(self, "page_turn_detector") and self.last_frame_raw is not None:
                     self.page_turn_detector.set_last_captured_frame(self.last_frame_raw)
@@ -1101,6 +1198,10 @@ class MainWindow(QMainWindow):
         if self.scan_orientation not in ("portrait", "landscape", "auto"):
             self.scan_orientation = "landscape"
 
+        self.scan_dpi = int(self._settings.value("scan_dpi", 300))
+        self.image_quality = int(self._settings.value("image_quality", 90))
+        self.image_brightness = int(self._settings.value("image_brightness", 0))
+
         if hasattr(self, "combo_orientation_header"):
             idx = self.combo_orientation_header.findData(self.scan_orientation)
             if idx != -1:
@@ -1114,6 +1215,28 @@ class MainWindow(QMainWindow):
                 self.combo_orientation_sidebar.blockSignals(True)
                 self.combo_orientation_sidebar.setCurrentIndex(idx)
                 self.combo_orientation_sidebar.blockSignals(False)
+
+        if hasattr(self, "sidebar_combo_dpi"):
+            idx_d = self.sidebar_combo_dpi.findData(self.scan_dpi)
+            if idx_d != -1:
+                self.sidebar_combo_dpi.blockSignals(True)
+                self.sidebar_combo_dpi.setCurrentIndex(idx_d)
+                self.sidebar_combo_dpi.blockSignals(False)
+
+        if hasattr(self, "sidebar_slider_quality"):
+            self.sidebar_slider_quality.blockSignals(True)
+            self.sidebar_slider_quality.setValue(self.image_quality)
+            self.sidebar_slider_quality.blockSignals(False)
+            if hasattr(self, "sidebar_lbl_quality"):
+                self.sidebar_lbl_quality.setText(f"{self.image_quality}%")
+
+        if hasattr(self, "sidebar_slider_brightness"):
+            self.sidebar_slider_brightness.blockSignals(True)
+            self.sidebar_slider_brightness.setValue(self.image_brightness)
+            self.sidebar_slider_brightness.blockSignals(False)
+            if hasattr(self, "sidebar_lbl_brightness"):
+                txt = f"{self.image_brightness:+d}" if self.image_brightness != 0 else "0"
+                self.sidebar_lbl_brightness.setText(txt)
 
         if hasattr(self, "chk_block_low_light"):
             self.chk_block_low_light.blockSignals(True)
@@ -1129,7 +1252,45 @@ class MainWindow(QMainWindow):
             self.camera_view._min_brightness_threshold = self.min_brightness_threshold
             self.camera_view._block_low_light = self.block_low_light
             self.camera_view.set_orientation(self.scan_orientation)
+            self.camera_view.set_brightness_adjustment(self.image_brightness)
             self.camera_view.update()
+
+        if self.doc_manager:
+            self.doc_manager.dpi = self.scan_dpi
+            self.doc_manager.quality = self.image_quality
+            self.doc_manager.brightness = self.image_brightness
+
+    def _on_dpi_changed(self, index: int):
+        val = self.sidebar_combo_dpi.itemData(index)
+        if val is not None:
+            self.scan_dpi = int(val)
+            self._settings.setValue("scan_dpi", self.scan_dpi)
+            if self.doc_manager:
+                self.doc_manager.dpi = self.scan_dpi
+
+    def _on_quality_changed(self, val: int):
+        self.image_quality = int(val)
+        if hasattr(self, "sidebar_lbl_quality"):
+            self.sidebar_lbl_quality.setText(f"{val}%")
+        self._settings.setValue("image_quality", self.image_quality)
+        if self.doc_manager:
+            self.doc_manager.quality = self.image_quality
+
+    def _on_brightness_changed(self, val: int):
+        self.image_brightness = int(val)
+        if hasattr(self, "sidebar_lbl_brightness"):
+            txt = f"{val:+d}" if val != 0 else "0"
+            self.sidebar_lbl_brightness.setText(txt)
+        self._settings.setValue("image_brightness", self.image_brightness)
+        if hasattr(self, "camera_view") and self.camera_view:
+            self.camera_view.set_brightness_adjustment(self.image_brightness)
+        if self.doc_manager:
+            self.doc_manager.brightness = self.image_brightness
+
+    def reset_brightness(self):
+        if hasattr(self, "sidebar_slider_brightness"):
+            self.sidebar_slider_brightness.setValue(0)
+        self._on_brightness_changed(0)
 
     def _on_orientation_changed(self, index: int):
         """Handler when user selects Portrait / Landscape / Auto orientation before scanning."""
@@ -1206,7 +1367,10 @@ class MainWindow(QMainWindow):
 
         path, _ = QFileDialog.getSaveFileName(self, "Export Multi-Page PDF", "CZUR_Scan.pdf", "PDF Files (*.pdf)")
         if path:
-            success = self.doc_manager.export_pdf(path, include_ocr=False)
+            success = self.doc_manager.export_pdf(
+                path, include_ocr=False,
+                dpi=self.scan_dpi, quality=self.image_quality, brightness=self.image_brightness
+            )
             if success:
                 QMessageBox.information(self, "Export Complete", f"PDF exported successfully:\n{path}")
             else:
@@ -1219,7 +1383,10 @@ class MainWindow(QMainWindow):
 
         path, _ = QFileDialog.getSaveFileName(self, "Export Searchable PDF", "CZUR_Searchable_Scan.pdf", "PDF Files (*.pdf)")
         if path:
-            success = self.doc_manager.export_pdf(path, include_ocr=True)
+            success = self.doc_manager.export_pdf(
+                path, include_ocr=True,
+                dpi=self.scan_dpi, quality=self.image_quality, brightness=self.image_brightness
+            )
             if success:
                 QMessageBox.information(self, "Export Complete", f"Searchable PDF exported successfully:\n{path}")
             else:
@@ -1245,7 +1412,10 @@ class MainWindow(QMainWindow):
 
         folder = QFileDialog.getExistingDirectory(self, "Select Folder for Exported Images")
         if folder:
-            count = self.doc_manager.export_images(folder, "jpg")
+            count = self.doc_manager.export_images(
+                folder, "jpg",
+                dpi=self.scan_dpi, quality=self.image_quality, brightness=self.image_brightness
+            )
             QMessageBox.information(self, "Export Complete", f"Exported {count} high-resolution images to:\n{folder}")
 
     def _switch_to_osm_live(self):

@@ -56,7 +56,10 @@ class BatchWorker(QThread):
         barcode_config: Optional[dict] = None,
         validate_pages: bool = True,
         project_id: Optional[Union[str, int]] = None,
-        paper_id: Optional[Union[str, int]] = None
+        paper_id: Optional[Union[str, int]] = None,
+        dpi: Optional[int] = None,
+        quality: Optional[int] = None,
+        brightness: Optional[int] = None
     ):
         super().__init__()
         self.input_folder = input_folder
@@ -68,6 +71,9 @@ class BatchWorker(QThread):
         self.validate_pages = validate_pages
         self.project_id = str(project_id) if project_id is not None else project_name
         self.paper_id = str(paper_id) if paper_id is not None else None
+        self.dpi = dpi
+        self.quality = quality
+        self.brightness = brightness
 
     def run(self):
         booklets = FileLoader.scan_batch_directory(self.input_folder)
@@ -86,7 +92,10 @@ class BatchWorker(QThread):
                 barcode_config=self.barcode_config,
                 validate_page_numbers=self.validate_pages,
                 project_id=self.project_id,
-                paper_id=self.paper_id
+                paper_id=self.paper_id,
+                dpi=self.dpi,
+                quality=self.quality,
+                brightness=self.brightness
             )
             if success:
                 valid_count += 1
@@ -120,6 +129,9 @@ class DirectPDFWorker(QThread):
         validate_pages: bool,
         project_id: str,
         paper_id: Optional[str] = None,
+        dpi: Optional[int] = None,
+        quality: Optional[int] = None,
+        brightness: Optional[int] = None,
         parent=None
     ):
         super().__init__(parent)
@@ -132,6 +144,9 @@ class DirectPDFWorker(QThread):
         self.validate_pages = validate_pages
         self.project_id = str(project_id)
         self.paper_id = str(paper_id) if paper_id is not None else None
+        self.dpi = dpi
+        self.quality = quality
+        self.brightness = brightness
         self._is_cancelled = False
 
     def cancel(self):
@@ -162,7 +177,10 @@ class DirectPDFWorker(QThread):
                     barcode_config=self.barcode_config,
                     validate_page_numbers=self.validate_pages,
                     project_id=self.project_id,
-                    paper_id=self.paper_id
+                    paper_id=self.paper_id,
+                    dpi=self.dpi,
+                    quality=self.quality,
+                    brightness=self.brightness
                 )
                 if success:
                     success_count += 1
@@ -1047,6 +1065,36 @@ class OSMScannerView(QWidget):
         self.chk_enable_manual_correction = QCheckBox("✏ Enable Manual Correction for Failed OCR")
         self.chk_enable_manual_correction.setChecked(True)
         card_settings_layout.addRow("", self.chk_enable_manual_correction)
+
+        # Resolution, Quality & Brightness Form Controls
+        row_q = QHBoxLayout()
+        row_q.setSpacing(10)
+
+        self.combo_config_dpi = QComboBox()
+        self.combo_config_dpi.addItem("150 DPI", 150)
+        self.combo_config_dpi.addItem("200 DPI", 200)
+        self.combo_config_dpi.addItem("300 DPI", 300)
+        self.combo_config_dpi.addItem("400 DPI", 400)
+        self.combo_config_dpi.addItem("600 DPI", 600)
+        self.combo_config_dpi.setCurrentIndex(2)  # 300 DPI default
+
+        self.spin_config_quality = QSpinBox()
+        self.spin_config_quality.setRange(50, 100)
+        self.spin_config_quality.setValue(90)
+        self.spin_config_quality.setSuffix(" %")
+
+        self.spin_config_brightness = QSpinBox()
+        self.spin_config_brightness.setRange(-100, 100)
+        self.spin_config_brightness.setValue(0)
+
+        row_q.addWidget(QLabel("DPI:"))
+        row_q.addWidget(self.combo_config_dpi)
+        row_q.addWidget(QLabel("Quality:"))
+        row_q.addWidget(self.spin_config_quality)
+        row_q.addWidget(QLabel("Brightness:"))
+        row_q.addWidget(self.spin_config_brightness)
+        row_q.addStretch()
+        card_settings_layout.addRow("Scan & PDF Tuning:", row_q)
 
         # Info Callout Banner
         info_banner = QLabel("ℹ Selected barcode will be incorporated onto every page of the output PDF. Template crop margin and confidential blur mask will be applied automatically during PDF creation.")
@@ -2081,6 +2129,11 @@ class OSMScannerView(QWidget):
         self._pdf_loader_dialog.set_status(f"Compiling PDF for {total_b} booklet(s)... Please wait.", 0, total_b)
         self._pdf_loader_dialog.show()
 
+        # Read tuning parameters
+        cfg_dpi = int(self.combo_config_dpi.currentData() or 300) if hasattr(self, 'combo_config_dpi') else 300
+        cfg_quality = int(self.spin_config_quality.value()) if hasattr(self, 'spin_config_quality') else 90
+        cfg_brightness = int(self.spin_config_brightness.value()) if hasattr(self, 'spin_config_brightness') else 0
+
         # Launch Worker Thread
         self._direct_pdf_worker = DirectPDFWorker(
             booklets=booklets,
@@ -2092,6 +2145,9 @@ class OSMScannerView(QWidget):
             validate_pages=val_pages,
             project_id=proj_id,
             paper_id=paper_id,
+            dpi=cfg_dpi,
+            quality=cfg_quality,
+            brightness=cfg_brightness,
             parent=self
         )
         self._direct_pdf_worker.progress.connect(self._on_direct_pdf_progress)
@@ -2180,6 +2236,11 @@ class OSMScannerView(QWidget):
         self.progress_batch.setValue(0)
         self.btn_start_batch.setEnabled(False)
 
+        # Read tuning parameters
+        cfg_dpi = int(self.combo_config_dpi.currentData() or 300) if hasattr(self, 'combo_config_dpi') else 300
+        cfg_quality = int(self.spin_config_quality.value()) if hasattr(self, 'spin_config_quality') else 90
+        cfg_brightness = int(self.spin_config_brightness.value()) if hasattr(self, 'spin_config_brightness') else 0
+
         self.batch_worker = BatchWorker(
             input_folder=in_dir,
             output_folder=out_dir,
@@ -2189,7 +2250,10 @@ class OSMScannerView(QWidget):
             barcode_config=bc_cfg,
             validate_pages=val_pages,
             project_id=proj_id,
-            paper_id=paper_id
+            paper_id=paper_id,
+            dpi=cfg_dpi,
+            quality=cfg_quality,
+            brightness=cfg_brightness
         )
         self.batch_worker.progress.connect(self._on_batch_progress)
         self.batch_worker.booklet_finished.connect(self._on_booklet_finished)

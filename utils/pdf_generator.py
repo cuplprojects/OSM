@@ -415,11 +415,14 @@ class PDFGenerator:
         stamp_barcode: bool = True,
         inbuilt_barcode: Optional[str] = None,
         template_config: Optional[Dict[str, Any]] = None,
-        barcode_config: Optional[Dict[str, Any]] = None
+        barcode_config: Optional[Dict[str, Any]] = None,
+        dpi: Optional[int] = None,
+        quality: Optional[int] = None,
+        brightness: Optional[int] = None
     ) -> bool:
         """
         Compiles a list of image file paths into a single stamped multi-page PDF,
-        applying template cropping and confidential blur rules.
+        applying template cropping, confidential blur rules, DPI scaling, quality compression, and brightness.
         Optimized with in-memory streaming and direct file rendering without temp disk I/O.
         """
         if not image_paths:
@@ -433,6 +436,10 @@ class PDFGenerator:
 
         template_config = template_config or {}
         barcode_config = barcode_config or {}
+        eff_dpi = dpi if dpi is not None else int(template_config.get("dpi", 300) or 300)
+        eff_quality = quality if quality is not None else int(template_config.get("quality", 90) or 90)
+        eff_brightness = brightness if brightness is not None else int(template_config.get("brightness", 0) or 0)
+
         stamp_pos = barcode_config.get("Position", "TOP_RIGHT")
         b_type = barcode_config.get("BarcodeType", "Code 128")
         custom_fmt = barcode_config.get("CustomFormat", "{PREFIX}-{BOOKLET_ID}-P{PAGE:02d}")
@@ -459,15 +466,22 @@ class PDFGenerator:
 
                 for idx, img_path in enumerate(image_paths):
                     p_num = idx + 1
-                    needs_tf = cls._needs_transforms(template_config, p_num)
+                    needs_tf = cls._needs_transforms(template_config, p_num) or (eff_brightness != 0) or (eff_dpi and eff_dpi != 300)
 
                     if needs_tf and cv2 is not None and os.path.exists(img_path):
                         raw_img = cv2.imdecode(np.fromfile(img_path, dtype=np.uint8), cv2.IMREAD_COLOR)
                         if raw_img is not None:
                             processed_img = cls.apply_image_transforms(raw_img, template_config, page_idx=p_num)
+                            if eff_brightness != 0:
+                                from czur_app.czur_image_processor import CZURImageProcessor
+                                processed_img = CZURImageProcessor.adjust_brightness_contrast(processed_img, brightness=eff_brightness)
+                            if eff_dpi and eff_dpi > 0 and eff_dpi != 300:
+                                from czur_app.czur_image_processor import CZURImageProcessor
+                                processed_img = CZURImageProcessor.scale_image_dpi(processed_img, target_dpi=eff_dpi, base_dpi=300)
+
                             img_h, img_w = processed_img.shape[:2]
-                            # Fast in-memory JPEG encode (no disk I/O)
-                            _, buf = cv2.imencode('.jpg', processed_img, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+                            # Fast in-memory JPEG encode with configured quality
+                            _, buf = cv2.imencode('.jpg', processed_img, [int(cv2.IMWRITE_JPEG_QUALITY), eff_quality])
                             draw_source = ImageReader(io.BytesIO(buf.tobytes()))
                         else:
                             draw_source = img_path
@@ -523,7 +537,10 @@ class PDFGenerator:
                     im = Image.open(p).convert("RGB")
                     pil_imgs.append(im)
                 if pil_imgs:
-                    pil_imgs[0].save(output_pdf_path, "PDF", resolution=300.0, save_all=True, append_images=pil_imgs[1:])
+                    pil_imgs[0].save(
+                        output_pdf_path, "PDF", resolution=float(eff_dpi), quality=eff_quality,
+                        save_all=True, append_images=pil_imgs[1:]
+                    )
                     return True
             except Exception as e:
                 logger.error(f"Error compiling PDF via PIL: {e}")
@@ -542,7 +559,10 @@ class PDFGenerator:
         validate_page_numbers: bool = True,
         project_config: Optional[Dict[str, Any]] = None,
         project_id: Optional[Union[str, int]] = None,
-        paper_id: Optional[Union[str, int]] = None
+        paper_id: Optional[Union[str, int]] = None,
+        dpi: Optional[int] = None,
+        quality: Optional[int] = None,
+        brightness: Optional[int] = None
     ) -> Tuple[bool, str, Dict[str, Any], Dict[str, Any]]:
         """
         Master Pipeline Method:
@@ -652,7 +672,10 @@ class PDFGenerator:
             stamp_barcode=True,
             inbuilt_barcode=detected_inbuilt_bc,
             template_config=template_config,
-            barcode_config=barcode_config
+            barcode_config=barcode_config,
+            dpi=dpi,
+            quality=quality,
+            brightness=brightness
         )
 
         if not pdf_success:

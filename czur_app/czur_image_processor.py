@@ -66,6 +66,44 @@ class CZURImageProcessor:
         return round((mean_lum / 255.0) * 100.0, 1)
 
     @staticmethod
+    def adjust_brightness_contrast(
+        img: "np.ndarray",
+        brightness: int = 0,
+        contrast: float = 1.0
+    ) -> "np.ndarray":
+        """
+        Adjusts brightness and contrast of the image.
+        brightness: integer offset from -100 to +100 (0 = neutral).
+        contrast: float multiplier (1.0 = neutral).
+        """
+        if img is None or img.size == 0 or cv2 is None or np is None:
+            return img
+        if brightness == 0 and abs(contrast - 1.0) < 1e-3:
+            return img
+        # cv2.convertScaleAbs: dst(x,y) = saturate_cast(contrast * src(x,y) + brightness)
+        return cv2.convertScaleAbs(img, alpha=contrast, beta=brightness)
+
+    @staticmethod
+    def scale_image_dpi(
+        img: "np.ndarray",
+        target_dpi: int = 300,
+        base_dpi: int = 300
+    ) -> "np.ndarray":
+        """
+        Scales an image proportionally to match a target DPI relative to base DPI.
+        """
+        if img is None or img.size == 0 or cv2 is None or np is None:
+            return img
+        if target_dpi <= 0 or base_dpi <= 0 or target_dpi == base_dpi:
+            return img
+        scale = float(target_dpi) / float(base_dpi)
+        new_w = max(1, int(img.shape[1] * scale))
+        new_h = max(1, int(img.shape[0] * scale))
+        interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
+        return cv2.resize(img, (new_w, new_h), interpolation=interp)
+
+
+    @staticmethod
     def auto_rotate_by_template(
         img: "np.ndarray",
         template_config: Optional[Dict[str, Any]] = None,
@@ -247,7 +285,9 @@ class CZURImageProcessor:
         flatten_curve: bool = False,
         template_config: Optional[Dict[str, Any]] = None,
         auto_rotate_template: bool = True,
-        orientation: str = "auto"
+        orientation: str = "auto",
+        brightness: int = 0,
+        target_dpi: Optional[int] = None
     ):
         """
         Main processing pipeline for a single captured page.
@@ -300,6 +340,14 @@ class CZURImageProcessor:
 
         # Step 6: Color Filter Pipeline
         img = CZURImageProcessor.apply_color_filter(img, color_mode)
+
+        # Step 7: Brightness & Contrast Adjustment
+        if brightness != 0:
+            img = CZURImageProcessor.adjust_brightness_contrast(img, brightness=brightness)
+
+        # Step 8: Optional Target DPI Rescaling
+        if target_dpi and target_dpi > 0 and target_dpi != 300:
+            img = CZURImageProcessor.scale_image_dpi(img, target_dpi=target_dpi, base_dpi=300)
 
         return img
 

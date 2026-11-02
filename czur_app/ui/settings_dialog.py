@@ -7,7 +7,8 @@ from PyQt6.QtCore import Qt, pyqtSignal, QSettings
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QGroupBox, QSpinBox, QCheckBox, QComboBox,
-    QFileDialog, QMessageBox, QTabWidget, QWidget, QApplication
+    QFileDialog, QMessageBox, QTabWidget, QWidget, QApplication,
+    QSlider
 )
 
 from ..theme import theme_manager
@@ -105,6 +106,118 @@ class SettingsDialog(QDialog):
         app_layout.addWidget(grp_theme)
         app_layout.addStretch()
         tabs.addTab(tab_appearance, "🎨 Appearance")
+
+        # Tab: DPI, Quality & Brightness Settings
+        tab_quality = QWidget()
+        quality_layout = QVBoxLayout(tab_quality)
+        quality_layout.setSpacing(14)
+
+        # 1. DPI GroupBox
+        grp_dpi = QGroupBox("🎯 Scan & Export Resolution (DPI)")
+        dpi_layout = QVBoxLayout(grp_dpi)
+        dpi_layout.setSpacing(8)
+
+        dpi_hint = QLabel("Select optical scan resolution (Dots Per Inch) for image capture, PDF rendering, and OCR:")
+        dpi_hint.setObjectName("subtleLabel")
+        dpi_hint.setWordWrap(True)
+        dpi_layout.addWidget(dpi_hint)
+
+        h_dpi = QHBoxLayout()
+        h_dpi.addWidget(QLabel("Target Resolution:"))
+        self.combo_dpi = QComboBox()
+        self.combo_dpi.addItem("150 DPI (Draft / Fast Scan)", 150)
+        self.combo_dpi.addItem("200 DPI (Compact Document)", 200)
+        self.combo_dpi.addItem("300 DPI (Standard Exam / OCR Recommended)", 300)
+        self.combo_dpi.addItem("400 DPI (High Resolution)", 400)
+        self.combo_dpi.addItem("600 DPI (Ultra Archival Quality)", 600)
+
+        saved_dpi = int(self._settings.value("scan_dpi", 300))
+        idx_dpi = self.combo_dpi.findData(saved_dpi)
+        if idx_dpi != -1:
+            self.combo_dpi.setCurrentIndex(idx_dpi)
+        else:
+            self.combo_dpi.setCurrentIndex(2)
+        h_dpi.addWidget(self.combo_dpi, 1)
+        dpi_layout.addLayout(h_dpi)
+
+        quality_layout.addWidget(grp_dpi)
+
+        # 2. Compression Quality GroupBox
+        grp_qual = QGroupBox("🗜️ Image & PDF Compression Quality")
+        qual_layout = QVBoxLayout(grp_qual)
+        qual_layout.setSpacing(8)
+
+        qual_hint = QLabel("Adjust JPEG compression quality (higher quality preserves crisp strokes, lower reduces file size):")
+        qual_hint.setObjectName("subtleLabel")
+        qual_hint.setWordWrap(True)
+        qual_layout.addWidget(qual_hint)
+
+        h_qual = QHBoxLayout()
+        h_qual.addWidget(QLabel("Quality:"))
+        saved_qual = int(self._settings.value("image_quality", 90))
+        self.slider_quality = QSlider(Qt.Orientation.Horizontal)
+        self.slider_quality.setRange(50, 100)
+        self.slider_quality.setValue(saved_qual)
+        self.slider_quality.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self.slider_quality.setTickInterval(10)
+
+        self.spin_quality = QSpinBox()
+        self.spin_quality.setRange(50, 100)
+        self.spin_quality.setValue(saved_qual)
+        self.spin_quality.setSuffix(" %")
+
+        self.slider_quality.valueChanged.connect(self.spin_quality.setValue)
+        self.spin_quality.valueChanged.connect(self.slider_quality.setValue)
+
+        self.lbl_qual_preset = QLabel(f"{saved_qual}%")
+        self.lbl_qual_preset.setStyleSheet("font-weight: bold; color: #38bdf8; min-width: 45px;")
+        self.spin_quality.valueChanged.connect(lambda v: self.lbl_qual_preset.setText(f"{v}%"))
+
+        h_qual.addWidget(self.slider_quality, 1)
+        h_qual.addWidget(self.spin_quality)
+        h_qual.addWidget(self.lbl_qual_preset)
+        qual_layout.addLayout(h_qual)
+
+        quality_layout.addWidget(grp_qual)
+
+        # 3. Brightness Adjustment GroupBox
+        grp_bright = QGroupBox("☀️ Image Brightness Adjustment & Compensation")
+        bright_layout = QVBoxLayout(grp_bright)
+        bright_layout.setSpacing(8)
+
+        bright_hint = QLabel("Fine-tune scan brightness compensation (-100 to +100). Changes apply to live preview and captured scans:")
+        bright_hint.setObjectName("subtleLabel")
+        bright_hint.setWordWrap(True)
+        bright_layout.addWidget(bright_hint)
+
+        h_b = QHBoxLayout()
+        h_b.addWidget(QLabel("Brightness:"))
+        saved_bright = int(self._settings.value("image_brightness", 0))
+        self.slider_brightness = QSlider(Qt.Orientation.Horizontal)
+        self.slider_brightness.setRange(-100, 100)
+        self.slider_brightness.setValue(saved_bright)
+        self.slider_brightness.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self.slider_brightness.setTickInterval(25)
+
+        self.spin_brightness = QSpinBox()
+        self.spin_brightness.setRange(-100, 100)
+        self.spin_brightness.setValue(saved_bright)
+
+        self.slider_brightness.valueChanged.connect(self.spin_brightness.setValue)
+        self.spin_brightness.valueChanged.connect(self.slider_brightness.setValue)
+
+        self.btn_reset_brightness = QPushButton("↺ Reset (0)")
+        self.btn_reset_brightness.clicked.connect(lambda: self.slider_brightness.setValue(0))
+
+        h_b.addWidget(self.slider_brightness, 1)
+        h_b.addWidget(self.spin_brightness)
+        h_b.addWidget(self.btn_reset_brightness)
+        bright_layout.addLayout(h_b)
+
+        quality_layout.addWidget(grp_bright)
+        quality_layout.addStretch()
+
+        tabs.addTab(tab_quality, "🎯 DPI, Quality & Brightness")
 
         # Tab 2: SDK Daemon & Connection
         tab_sdk = QWidget()
@@ -357,6 +470,15 @@ class SettingsDialog(QDialog):
             if new_storage:
                 self.doc_manager.set_workspace_dir(new_storage)
 
+        # Save DPI, Quality, and Brightness
+        dpi_val = int(self.combo_dpi.currentData() or 300)
+        quality_val = int(self.spin_quality.value())
+        brightness_val = int(self.spin_brightness.value())
+
+        self._settings.setValue("scan_dpi", dpi_val)
+        self._settings.setValue("image_quality", quality_val)
+        self._settings.setValue("image_brightness", brightness_val)
+
         # Save illumination and auto-rotation settings
         self._settings.setValue("block_low_light", 1 if self.chk_block_low_light.isChecked() else 0)
         self._settings.setValue("min_brightness_threshold", float(self.spin_min_brightness.value()))
@@ -364,6 +486,12 @@ class SettingsDialog(QDialog):
         self._settings.setValue("scan_orientation", self.combo_orientation.currentData())
         self._settings.setValue("play_scan_beep", 1 if self.chk_play_beep.isChecked() else 0)
         self._settings.sync()
+
+        # Update doc_manager with settings
+        if self.doc_manager:
+            self.doc_manager.dpi = dpi_val
+            self.doc_manager.quality = quality_val
+            self.doc_manager.brightness = brightness_val
 
         self.settings_saved.emit()
         self.accept()

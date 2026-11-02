@@ -617,10 +617,71 @@ def run_tests():
     win.play_scan_beep()
     print("  ✓ MainWindow beep and stateful page-turn detector verified")
 
+    print("\n15. Testing DPI, Quality, and Brightness Options...")
+    # 15a. Verify SettingsDialog has combo_dpi, slider_quality, spin_quality, slider_brightness, spin_brightness
+    assert hasattr(dlg_settings, "combo_dpi"), "SettingsDialog missing combo_dpi"
+    assert dlg_settings.combo_dpi.count() >= 5
+    assert hasattr(dlg_settings, "slider_quality"), "SettingsDialog missing slider_quality"
+    assert hasattr(dlg_settings, "spin_quality"), "SettingsDialog missing spin_quality"
+    assert hasattr(dlg_settings, "slider_brightness"), "SettingsDialog missing slider_brightness"
+    assert hasattr(dlg_settings, "spin_brightness"), "SettingsDialog missing spin_brightness"
+    print("  ✓ SettingsDialog DPI, Quality & Brightness controls verified")
+
+    # 15b. Verify MainWindow has DPI, Quality, and Brightness sidebar controls & properties
+    assert hasattr(win, "sidebar_combo_dpi"), "MainWindow missing sidebar_combo_dpi"
+    assert win.sidebar_combo_dpi.count() >= 5
+    assert hasattr(win, "sidebar_slider_quality"), "MainWindow missing sidebar_slider_quality"
+    assert hasattr(win, "sidebar_slider_brightness"), "MainWindow missing sidebar_slider_brightness"
+    assert hasattr(win, "scan_dpi")
+    assert hasattr(win, "image_quality")
+    assert hasattr(win, "image_brightness")
+    print("  ✓ MainWindow sidebar DPI, Quality & Brightness controls verified")
+
+    # 15c. Test changing brightness and syncing to camera view
+    win._on_brightness_changed(25)
+    assert win.image_brightness == 25
+    assert win.camera_view.get_brightness_adjustment() == 25
+    assert win.doc_manager.brightness == 25
+
+    # 15d. Test reset brightness
+    win.reset_brightness()
+    assert win.sidebar_slider_brightness.value() == 0
+    assert win.image_brightness == 0
+    assert win.camera_view.get_brightness_adjustment() == 0
+
+    # 15e. Test changing DPI and Quality
+    win._on_quality_changed(85)
+    assert win.image_quality == 85
+    assert win.doc_manager.quality == 85
+
+    idx_400 = win.sidebar_combo_dpi.findData(400)
+    win.sidebar_combo_dpi.setCurrentIndex(idx_400)
+    assert win.scan_dpi == 400
+    assert win.doc_manager.dpi == 400
+    print("  ✓ Live DPI, Quality, and Brightness synchronization verified")
+
+    # 15f. Test DocumentManager and PDF exports with DPI and Quality
+    test_pg = np.full((300, 300, 3), 180, dtype=np.uint8)
+    dm_test = DocumentManager()
+    dm_test.dpi = 200
+    dm_test.quality = 75
+    dm_test.brightness = 15
+    added_pages = dm_test.add_scanned_image(test_pg)
+    assert len(added_pages) == 1
+    assert added_pages[0].dpi == 200
+    assert added_pages[0].quality == 75
+    assert added_pages[0].brightness == 15
+
+    pdf_test_path = os.path.join(dm_test.workspace_dir, "test_dpi_quality_export.pdf")
+    ok_exp = dm_test.export_pdf(pdf_test_path, dpi=200, quality=75, brightness=15)
+    assert ok_exp and os.path.exists(pdf_test_path) and os.path.getsize(pdf_test_path) > 0
+    print("  ✓ DocumentManager DPI, Quality, and Brightness export verified")
+
     print("\n=======================================================")
     print("🎉 ALL CZUR & OSM APPLICATION TESTS PASSED WITH 100% SUCCESS!")
     print("=======================================================")
 
 if __name__ == "__main__":
     run_tests()
+
 

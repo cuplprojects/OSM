@@ -9,11 +9,16 @@ import unittest
 import numpy as np
 import cv2
 
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 from database.connection import get_db_connection
 from services.file_loader import FileLoader
 from services.barcode_reader import BarcodeReader
 from services.page_number_validator import PageNumberValidator
 from utils.pdf_generator import PDFGenerator
+from czur_app.czur_image_processor import CZURImageProcessor
+from czur_app.document_manager import DocumentManager
 
 
 class TestOSMScanner(unittest.TestCase):
@@ -23,6 +28,59 @@ class TestOSMScanner(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def test_dpi_quality_and_brightness(self):
+        """Verify image brightness adjustment, DPI scaling, and quality compression controls."""
+        # 1. Brightness Adjustment
+        base_img = np.full((100, 100, 3), 120, dtype=np.uint8)
+        brighter = CZURImageProcessor.adjust_brightness_contrast(base_img, brightness=40)
+        darker = CZURImageProcessor.adjust_brightness_contrast(base_img, brightness=-40)
+        self.assertGreater(float(np.mean(brighter)), float(np.mean(base_img)))
+        self.assertLess(float(np.mean(darker)), float(np.mean(base_img)))
+
+        # 2. DPI Scaling
+        scaled_150 = CZURImageProcessor.scale_image_dpi(base_img, target_dpi=150, base_dpi=300)
+        self.assertEqual(scaled_150.shape[:2], (50, 50))
+        scaled_600 = CZURImageProcessor.scale_image_dpi(base_img, target_dpi=600, base_dpi=300)
+        self.assertEqual(scaled_600.shape[:2], (200, 200))
+
+        # 3. DocumentManager with custom DPI, Quality, and Brightness
+        dm = DocumentManager(workspace_dir=os.path.join(self.test_dir, "dm_scans"))
+        dm.dpi = 200
+        dm.quality = 85
+        dm.brightness = 15
+        pages = dm.add_scanned_image(base_img)
+        self.assertEqual(len(pages), 1)
+        self.assertEqual(pages[0].dpi, 200)
+        self.assertEqual(pages[0].quality, 85)
+        self.assertEqual(pages[0].brightness, 15)
+
+        pdf_path = os.path.join(self.test_dir, "test_custom_quality.pdf")
+        ok_pdf = dm.export_pdf(pdf_path, dpi=200, quality=80, brightness=10)
+        self.assertTrue(ok_pdf)
+        self.assertTrue(os.path.exists(pdf_path))
+        self.assertGreater(os.path.getsize(pdf_path), 100)
+
+        # 4. PDFGenerator with custom DPI, Quality, and Brightness
+        booklet_dir = os.path.join(self.test_dir, "booklet_dpi")
+        os.makedirs(booklet_dir, exist_ok=True)
+        img_p = os.path.join(booklet_dir, "page_01.jpg")
+        cv2.imwrite(img_p, base_img)
+
+        out_pdf_dir = os.path.join(self.test_dir, "output_dpi")
+        success, msg, _, pdf_rep = PDFGenerator.generate_pdf_per_folder_with_page_validation(
+            input_folder=booklet_dir,
+            output_folder=out_pdf_dir,
+            project_name="TEST_PROJ",
+            barcode_prefix="TEST",
+            template_config={"total_pages": 1, "skip_pages": 0},
+            validate_page_numbers=False,
+            dpi=150,
+            quality=75,
+            brightness=20
+        )
+        self.assertTrue(success, f"PDF generation failed: {msg}")
+        self.assertTrue(os.path.exists(pdf_rep["pdf_location"]))
 
     def test_database_and_templates(self):
         """Verify database initialization, template listing, saving, and pdf records."""

@@ -44,6 +44,7 @@ class CameraPreviewWidget(QWidget):
         self._current_brightness: float = 0.0
         self._min_brightness_threshold: float = 22.0
         self._block_low_light: bool = True
+        self._brightness_adjustment: int = 0
 
         # Flash animation on capture
         self._flash_opacity = 0.0
@@ -72,6 +73,14 @@ class CameraPreviewWidget(QWidget):
 
     def get_orientation(self) -> str:
         return self._orientation
+
+    def set_brightness_adjustment(self, val: int):
+        """Sets brightness adjustment offset (-100 to +100)."""
+        self._brightness_adjustment = max(-100, min(100, int(val)))
+        self.update()
+
+    def get_brightness_adjustment(self) -> int:
+        return self._brightness_adjustment
 
     def rotate_view(self, delta: int = 90):
         """Rotate live camera preview by delta angle (default 90°)."""
@@ -201,6 +210,14 @@ class CameraPreviewWidget(QWidget):
             else:
                 painter.drawPixmap(target_rect.toRect(), self._pixmap)
 
+            # Apply live brightness adjustment preview overlay if non-zero
+            if self._brightness_adjustment > 0:
+                alpha = int(min(180, (self._brightness_adjustment / 100.0) * 110))
+                painter.fillRect(target_rect.toRect(), QColor(255, 255, 255, alpha))
+            elif self._brightness_adjustment < 0:
+                alpha = int(min(180, (abs(self._brightness_adjustment) / 100.0) * 110))
+                painter.fillRect(target_rect.toRect(), QColor(0, 0, 0, alpha))
+
             # Draw Overlays on top of the image
             if self.show_grid:
                 self._draw_grid(painter, target_rect)
@@ -312,7 +329,8 @@ class CameraPreviewWidget(QWidget):
             light_color = QColor("#f87171") if is_low_light else QColor("#4ade80")
             painter.setPen(QPen(light_color))
             status_desc = "⚠️ Too Dark" if is_low_light else "✔ Good Light"
-            painter.drawText(30, 86, f"Illumination: {self._current_brightness:.1f}% ({status_desc})")
+            adj_str = f" | Adj: {self._brightness_adjustment:+d}" if self._brightness_adjustment != 0 else ""
+            painter.drawText(30, 86, f"Illumination: {self._current_brightness:.1f}% ({status_desc}){adj_str}")
 
         # Scan Orientation indicator
         orient_icon = "📱" if self._orientation == "portrait" else ("💻" if self._orientation == "landscape" else "🔄")

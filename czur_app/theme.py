@@ -260,6 +260,27 @@ QPushButton#advOptionsBtn:hover {
     border-color: #0284c7;
 }
 
+QPushButton#miniResetBtn {
+    background-color: transparent;
+    border: 1px solid #334155;
+    border-radius: 4px;
+    padding: 0px;
+    margin: 0px;
+    min-width: 22px;
+    max-width: 22px;
+    min-height: 22px;
+    max-height: 22px;
+}
+
+QPushButton#miniResetBtn:hover {
+    background-color: #1e293b;
+    border-color: #38bdf8;
+}
+
+QPushButton#miniResetBtn:pressed {
+    background-color: #0f172a;
+}
+
 QPushButton#exportActionBtn {
     background-color: #0284c7;
     color: #ffffff;
@@ -518,6 +539,23 @@ QLabel#infoBanner {
     border: 1px solid #334155;
     border-radius: 6px;
     padding: 8px 12px;
+}
+
+QLabel#sidebarFieldLabel {
+    font-weight: 600;
+    font-size: 11px;
+    color: #94a3b8;
+}
+
+QLabel#sidebarValueBadge {
+    background-color: #1e293b;
+    color: #38bdf8;
+    border: 1px solid #334155;
+    border-radius: 4px;
+    padding: 2px 6px;
+    font-weight: 700;
+    font-size: 11px;
+    min-width: 28px;
 }
 
 /* Scrollbars */
@@ -883,6 +921,27 @@ QPushButton#advOptionsBtn:hover {
     border-color: #0284c7;
 }
 
+QPushButton#miniResetBtn {
+    background-color: transparent;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    padding: 0px;
+    margin: 0px;
+    min-width: 22px;
+    max-width: 22px;
+    min-height: 22px;
+    max-height: 22px;
+}
+
+QPushButton#miniResetBtn:hover {
+    background-color: #e0f2fe;
+    border-color: #0284c7;
+}
+
+QPushButton#miniResetBtn:pressed {
+    background-color: #bae6fd;
+}
+
 QPushButton#exportActionBtn {
     background-color: #0284c7;
     color: #ffffff;
@@ -1142,6 +1201,23 @@ QLabel#infoBanner {
     border: 1px solid #bae6fd;
     border-radius: 6px;
     padding: 8px 12px;
+}
+
+QLabel#sidebarFieldLabel {
+    font-weight: 600;
+    font-size: 11px;
+    color: #475569;
+}
+
+QLabel#sidebarValueBadge {
+    background-color: #e0f2fe;
+    color: #0284c7;
+    border: 1px solid #bae6fd;
+    border-radius: 4px;
+    padding: 2px 6px;
+    font-weight: 700;
+    font-size: 11px;
+    min-width: 28px;
 }
 
 /* Scrollbars */

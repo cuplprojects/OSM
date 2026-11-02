@@ -53,6 +53,9 @@ class ScannedPage:
         self.rotation_angle = 0  # 0, 90, 180, 270
         self.orientation = "auto"  # "portrait", "landscape", or "auto"
         self.color_mode = ColorMode.COLOR_ENHANCED
+        self.dpi = 300
+        self.quality = 90
+        self.brightness = 0
         self.ocr_data: Optional[Dict[str, Any]] = None
         self.created_at = datetime.datetime.now().isoformat()
         self.is_selected = False
@@ -79,6 +82,9 @@ class DocumentManager:
     def __init__(self, workspace_dir: Optional[str] = None):
         self.workspace_dir = workspace_dir or os.path.join(os.path.expanduser("~"), "CZUR_Scans")
         self.pages: List[ScannedPage] = []
+        self.dpi: int = 300
+        self.quality: int = 90
+        self.brightness: int = 0
         self._ensure_dirs()
 
     def _ensure_dirs(self):
@@ -108,7 +114,10 @@ class DocumentManager:
         split_double_pages: bool = False,
         template_config: Optional[Dict[str, Any]] = None,
         auto_rotate_template: bool = True,
-        orientation: str = "auto"
+        orientation: str = "auto",
+        brightness: Optional[int] = None,
+        dpi: Optional[int] = None,
+        quality: Optional[int] = None
     ) -> List[ScannedPage]:
         """
         Processes and saves a new scan into the project session.
@@ -128,6 +137,10 @@ class DocumentManager:
         created_pages = []
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
 
+        eff_brightness = self.brightness if brightness is None else brightness
+        eff_dpi = self.dpi if dpi is None else dpi
+        eff_quality = self.quality if quality is None else quality
+
         if split_double_pages:
             # Split book into Left and Right pages
             left_raw, right_raw = CZURImageProcessor.split_facing_pages(raw_img)
@@ -136,7 +149,7 @@ class DocumentManager:
             left_page = self._save_single_page(
                 left_raw, f"{timestamp}_left", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
                 template_config=template_config, auto_rotate_template=auto_rotate_template,
-                orientation=orientation
+                orientation=orientation, brightness=eff_brightness, dpi=eff_dpi, quality=eff_quality
             )
             created_pages.append(left_page)
             
@@ -144,14 +157,14 @@ class DocumentManager:
             right_page = self._save_single_page(
                 right_raw, f"{timestamp}_right", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
                 template_config=template_config, auto_rotate_template=auto_rotate_template,
-                orientation=orientation
+                orientation=orientation, brightness=eff_brightness, dpi=eff_dpi, quality=eff_quality
             )
             created_pages.append(right_page)
         else:
             page = self._save_single_page(
                 raw_img, timestamp, color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
                 template_config=template_config, auto_rotate_template=auto_rotate_template,
-                orientation=orientation
+                orientation=orientation, brightness=eff_brightness, dpi=eff_dpi, quality=eff_quality
             )
             created_pages.append(page)
 
@@ -168,8 +181,15 @@ class DocumentManager:
         flatten_curve: bool,
         template_config: Optional[Dict[str, Any]] = None,
         auto_rotate_template: bool = True,
-        orientation: str = "auto"
+        orientation: str = "auto",
+        brightness: Optional[int] = None,
+        dpi: Optional[int] = None,
+        quality: Optional[int] = None
     ) -> ScannedPage:
+        eff_brightness = self.brightness if brightness is None else brightness
+        eff_dpi = self.dpi if dpi is None else dpi
+        eff_quality = self.quality if quality is None else quality
+
         # Pre-align raw image to chosen scan orientation (Portrait / Landscape)
         if orientation and orientation != "auto":
             raw_img = CZURImageProcessor.enforce_orientation(raw_img, orientation)
@@ -182,11 +202,11 @@ class DocumentManager:
         proc_path = os.path.join(self.proc_dir, proc_filename)
         thumb_path = os.path.join(self.thumb_dir, thumb_filename)
 
-        # Save Raw Image
-        _, raw_buf = cv2.imencode('.jpg', raw_img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+        # Save Raw Image with configured compression quality
+        _, raw_buf = cv2.imencode('.jpg', raw_img, [int(cv2.IMWRITE_JPEG_QUALITY), eff_quality])
         raw_buf.tofile(raw_path)
 
-        # Process Image with optional template auto-rotation and target orientation
+        # Process Image with optional template auto-rotation, brightness, and target orientation
         proc_img = CZURImageProcessor.process_scanned_image(
             raw_img,
             color_mode=color_mode,
@@ -196,9 +216,11 @@ class DocumentManager:
             flatten_curve=flatten_curve,
             template_config=template_config,
             auto_rotate_template=auto_rotate_template,
-            orientation=orientation
+            orientation=orientation,
+            brightness=eff_brightness,
+            target_dpi=eff_dpi
         )
-        _, proc_buf = cv2.imencode('.jpg', proc_img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+        _, proc_buf = cv2.imencode('.jpg', proc_img, [int(cv2.IMWRITE_JPEG_QUALITY), eff_quality])
         proc_buf.tofile(proc_path)
 
         # Generate Thumbnail
@@ -214,6 +236,9 @@ class DocumentManager:
         page.thumbnail_path = thumb_path
         page.color_mode = color_mode
         page.orientation = orientation
+        page.dpi = eff_dpi
+        page.quality = eff_quality
+        page.brightness = eff_brightness
         self.pages.append(page)
         return page
 
@@ -223,12 +248,19 @@ class DocumentManager:
         color_mode: str,
         remove_fingers: bool = True,
         flatten_curve: bool = False,
-        orientation: Optional[str] = None
+        orientation: Optional[str] = None,
+        brightness: Optional[int] = None,
+        dpi: Optional[int] = None,
+        quality: Optional[int] = None
     ):
-        """Reprocess an existing page from its raw capture."""
+        """Reprocess an existing page from its raw capture with updated settings."""
         if 0 <= page_index < len(self.pages):
             page = self.pages[page_index]
             target_orient = orientation if orientation is not None else getattr(page, "orientation", "auto")
+            eff_brightness = getattr(page, "brightness", self.brightness) if brightness is None else brightness
+            eff_dpi = getattr(page, "dpi", self.dpi) if dpi is None else dpi
+            eff_quality = getattr(page, "quality", self.quality) if quality is None else quality
+
             raw_img = cv2.imdecode(np.fromfile(page.raw_path, dtype=np.uint8), cv2.IMREAD_COLOR)
             if raw_img is not None:
                 proc_img = CZURImageProcessor.process_scanned_image(
@@ -236,9 +268,11 @@ class DocumentManager:
                     color_mode=color_mode,
                     remove_fingers=remove_fingers,
                     flatten_curve=flatten_curve,
-                    orientation=target_orient
+                    orientation=target_orient,
+                    brightness=eff_brightness,
+                    target_dpi=eff_dpi
                 )
-                _, proc_buf = cv2.imencode('.jpg', proc_img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+                _, proc_buf = cv2.imencode('.jpg', proc_img, [int(cv2.IMWRITE_JPEG_QUALITY), eff_quality])
                 proc_buf.tofile(page.processed_path)
                 
                 # Update thumbnail
@@ -250,6 +284,9 @@ class DocumentManager:
                 thumb_buf.tofile(page.thumbnail_path)
                 page.color_mode = color_mode
                 page.orientation = target_orient
+                page.brightness = eff_brightness
+                page.dpi = eff_dpi
+                page.quality = eff_quality
 
     def rotate_page(self, page_index: int, delta_angle: int = 90):
         if 0 <= page_index < len(self.pages):
@@ -276,10 +313,21 @@ class DocumentManager:
     # -------------------------------------------------------------
     # Document Exporters
     # -------------------------------------------------------------
-    def export_pdf(self, output_path: str, include_ocr: bool = True) -> bool:
-        """Export all scanned pages to a high-quality multi-page PDF."""
+    def export_pdf(
+        self,
+        output_path: str,
+        include_ocr: bool = True,
+        dpi: Optional[int] = None,
+        quality: Optional[int] = None,
+        brightness: Optional[int] = None
+    ) -> bool:
+        """Export all scanned pages to a high-quality multi-page PDF with configurable DPI and Quality."""
         if not self.pages:
             return False
+
+        eff_dpi = self.dpi if dpi is None else dpi
+        eff_quality = self.quality if quality is None else quality
+        eff_brightness = self.brightness if brightness is None else brightness
 
         try:
             if canvas is not None:
@@ -290,6 +338,12 @@ class DocumentManager:
                     img = page.get_display_image()
                     if img is None:
                         continue
+
+                    if eff_brightness != 0:
+                        img = CZURImageProcessor.adjust_brightness_contrast(img, brightness=eff_brightness)
+
+                    if eff_dpi and eff_dpi > 0 and eff_dpi != 300:
+                        img = CZURImageProcessor.scale_image_dpi(img, target_dpi=eff_dpi, base_dpi=300)
                         
                     h, w = img.shape[:2]
                     # Fit to A4
@@ -299,8 +353,8 @@ class DocumentManager:
                     pos_x = (a4_w - draw_w) / 2.0
                     pos_y = (a4_h - draw_h) / 2.0
 
-                    # Stream in-memory directly to ReportLab (zero disk write overhead)
-                    _, buf = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+                    # Stream in-memory directly to ReportLab with chosen JPEG quality
+                    _, buf = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), eff_quality])
                     draw_src = ImageReader(io.BytesIO(buf.tobytes()))
                     c.drawImage(draw_src, pos_x, pos_y, width=draw_w, height=draw_h)
 
@@ -326,10 +380,17 @@ class DocumentManager:
                 for p in self.pages:
                     img = p.get_display_image()
                     if img is not None:
+                        if eff_brightness != 0:
+                            img = CZURImageProcessor.adjust_brightness_contrast(img, brightness=eff_brightness)
+                        if eff_dpi and eff_dpi > 0 and eff_dpi != 300:
+                            img = CZURImageProcessor.scale_image_dpi(img, target_dpi=eff_dpi, base_dpi=300)
                         rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
                         pil_images.append(Image.fromarray(rgb))
                 if pil_images:
-                    pil_images[0].save(output_path, "PDF", resolution=300.0, save_all=True, append_images=pil_images[1:])
+                    pil_images[0].save(
+                        output_path, "PDF", resolution=float(eff_dpi), quality=eff_quality,
+                        save_all=True, append_images=pil_images[1:]
+                    )
                     return True
         except Exception as e:
             logger.error(f"Failed to export PDF: {e}")
@@ -383,16 +444,32 @@ class DocumentManager:
             logger.error(f"Failed to export TXT: {e}")
             return False
 
-    def export_images(self, target_folder: str, format_ext: str = "jpg") -> int:
-        """Export individual high-res images to a target folder."""
+    def export_images(
+        self,
+        target_folder: str,
+        format_ext: str = "jpg",
+        dpi: Optional[int] = None,
+        quality: Optional[int] = None,
+        brightness: Optional[int] = None
+    ) -> int:
+        """Export individual high-res images to a target folder with configurable DPI, Quality, and Brightness."""
         os.makedirs(target_folder, exist_ok=True)
         count = 0
+        eff_dpi = self.dpi if dpi is None else dpi
+        eff_quality = self.quality if quality is None else quality
+        eff_brightness = self.brightness if brightness is None else brightness
+
         for idx, page in enumerate(self.pages):
             img = page.get_display_image()
             if img is not None:
+                if eff_brightness != 0:
+                    img = CZURImageProcessor.adjust_brightness_contrast(img, brightness=eff_brightness)
+                if eff_dpi and eff_dpi > 0 and eff_dpi != 300:
+                    img = CZURImageProcessor.scale_image_dpi(img, target_dpi=eff_dpi, base_dpi=300)
+
                 filename = f"Scan_Page_{idx + 1:03d}.{format_ext}"
                 out_path = os.path.join(target_folder, filename)
-                _, buf = cv2.imencode(f'.{format_ext}', img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+                _, buf = cv2.imencode(f'.{format_ext}', img, [int(cv2.IMWRITE_JPEG_QUALITY), eff_quality])
                 buf.tofile(out_path)
                 count += 1
         return count
