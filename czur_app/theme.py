@@ -19,6 +19,12 @@ _CHEVRON_DOWN_LIGHT = f"{_ASSETS_DIR}/chevron_down_light.svg"
 _CHEVRON_DOWN_LIGHT_HOVER = f"{_ASSETS_DIR}/chevron_down_light_hover.svg"
 _CHEVRON_DOWN_LIGHT_DISABLED = f"{_ASSETS_DIR}/chevron_down_light_disabled.svg"
 
+_CHECKBOX_CHECKED = f"{_ASSETS_DIR}/checkbox_checked.svg"
+_CHECKBOX_INDETERMINATE = f"{_ASSETS_DIR}/checkbox_indeterminate.svg"
+_CHECKBOX_DISABLED = f"{_ASSETS_DIR}/checkbox_disabled.svg"
+_RADIO_CHECKED = f"{_ASSETS_DIR}/radio_checked.svg"
+_RADIO_DISABLED = f"{_ASSETS_DIR}/radio_disabled.svg"
+
 # -----------------------------------------------------------------------------
 # DARK THEME QSS (Deep Slate & Cyan/Sapphire)
 # -----------------------------------------------------------------------------
@@ -498,17 +504,51 @@ QCheckBox::indicator, QRadioButton::indicator {
     width: 18px;
     height: 18px;
     background-color: #1e293b;
-    border: 1px solid #475569;
+    border: 1.5px solid #475569;
     border-radius: 4px;
+}
+
+QCheckBox::indicator:hover, QRadioButton::indicator:hover {
+    border-color: #38bdf8;
 }
 
 QRadioButton::indicator {
     border-radius: 9px;
 }
 
-QCheckBox::indicator:checked, QRadioButton::indicator:checked {
+QCheckBox::indicator:checked {
     background-color: #0284c7;
     border-color: #38bdf8;
+    image: url(__CHECKBOX_CHECKED__);
+}
+
+QCheckBox::indicator:indeterminate {
+    background-color: #0284c7;
+    border-color: #38bdf8;
+    image: url(__CHECKBOX_INDETERMINATE__);
+}
+
+QCheckBox::indicator:disabled {
+    background-color: #0f172a;
+    border-color: #334155;
+}
+
+QCheckBox::indicator:checked:disabled {
+    background-color: #1e293b;
+    border-color: #334155;
+    image: url(__CHECKBOX_DISABLED__);
+}
+
+QRadioButton::indicator:checked {
+    background-color: #0284c7;
+    border-color: #38bdf8;
+    image: url(__RADIO_CHECKED__);
+}
+
+QRadioButton::indicator:checked:disabled {
+    background-color: #1e293b;
+    border-color: #334155;
+    image: url(__RADIO_DISABLED__);
 }
 
 /* Labels */
@@ -1160,17 +1200,51 @@ QCheckBox::indicator, QRadioButton::indicator {
     width: 18px;
     height: 18px;
     background-color: #ffffff;
-    border: 1px solid #94a3b8;
+    border: 1.5px solid #94a3b8;
     border-radius: 4px;
+}
+
+QCheckBox::indicator:hover, QRadioButton::indicator:hover {
+    border-color: #0284c7;
 }
 
 QRadioButton::indicator {
     border-radius: 9px;
 }
 
-QCheckBox::indicator:checked, QRadioButton::indicator:checked {
+QCheckBox::indicator:checked {
     background-color: #0284c7;
     border-color: #0284c7;
+    image: url(__CHECKBOX_CHECKED__);
+}
+
+QCheckBox::indicator:indeterminate {
+    background-color: #0284c7;
+    border-color: #0284c7;
+    image: url(__CHECKBOX_INDETERMINATE__);
+}
+
+QCheckBox::indicator:disabled {
+    background-color: #f1f5f9;
+    border-color: #cbd5e1;
+}
+
+QCheckBox::indicator:checked:disabled {
+    background-color: #e2e8f0;
+    border-color: #cbd5e1;
+    image: url(__CHECKBOX_DISABLED__);
+}
+
+QRadioButton::indicator:checked {
+    background-color: #0284c7;
+    border-color: #0284c7;
+    image: url(__RADIO_CHECKED__);
+}
+
+QRadioButton::indicator:checked:disabled {
+    background-color: #e2e8f0;
+    border-color: #cbd5e1;
+    image: url(__RADIO_DISABLED__);
 }
 
 /* Labels */
@@ -1349,6 +1423,16 @@ DARK_THEME_QSS = _RAW_DARK_THEME_QSS.replace(
     "__CHEVRON_DOWN_HOVER__", _CHEVRON_DOWN_DARK_HOVER
 ).replace(
     "__CHEVRON_DOWN_DISABLED__", _CHEVRON_DOWN_DARK_DISABLED
+).replace(
+    "__CHECKBOX_CHECKED__", _CHECKBOX_CHECKED
+).replace(
+    "__CHECKBOX_INDETERMINATE__", _CHECKBOX_INDETERMINATE
+).replace(
+    "__CHECKBOX_DISABLED__", _CHECKBOX_DISABLED
+).replace(
+    "__RADIO_CHECKED__", _RADIO_CHECKED
+).replace(
+    "__RADIO_DISABLED__", _RADIO_DISABLED
 )
 
 LIGHT_THEME_QSS = _RAW_LIGHT_THEME_QSS.replace(
@@ -1357,6 +1441,16 @@ LIGHT_THEME_QSS = _RAW_LIGHT_THEME_QSS.replace(
     "__CHEVRON_DOWN_LIGHT_HOVER__", _CHEVRON_DOWN_LIGHT_HOVER
 ).replace(
     "__CHEVRON_DOWN_LIGHT_DISABLED__", _CHEVRON_DOWN_LIGHT_DISABLED
+).replace(
+    "__CHECKBOX_CHECKED__", _CHECKBOX_CHECKED
+).replace(
+    "__CHECKBOX_INDETERMINATE__", _CHECKBOX_INDETERMINATE
+).replace(
+    "__CHECKBOX_DISABLED__", _CHECKBOX_DISABLED
+).replace(
+    "__RADIO_CHECKED__", _RADIO_CHECKED
+).replace(
+    "__RADIO_DISABLED__", _RADIO_DISABLED
 )
 
 

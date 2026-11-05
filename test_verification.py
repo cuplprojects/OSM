@@ -677,6 +677,159 @@ def run_tests():
     assert ok_exp and os.path.exists(pdf_test_path) and os.path.getsize(pdf_test_path) > 0
     print("  ✓ DocumentManager DPI, Quality, and Brightness export verified")
 
+    print("\n16. Testing Automated Template Configuration & Booklet Pages Selection...")
+    # 16a. Verify template_configuration table columns
+    conn = db.get_raw_connection()
+    c = conn.cursor()
+    c.execute("SHOW COLUMNS FROM template_configuration")
+    tpl_cols = [col[0] for col in c.fetchall()]
+    c.close()
+    conn.close()
+    assert "dpi" in tpl_cols, "dpi column missing from template_configuration!"
+    assert "quality" in tpl_cols, "quality column missing from template_configuration!"
+    assert "brightness" in tpl_cols, "brightness column missing from template_configuration!"
+    print("  ✓ template_configuration schema has dpi, quality, and brightness columns")
+
+    # 16b. Verify saving template with custom DPI, Quality, Brightness
+    tpl_test_id = db.save_template({
+        "template_name": "Automated 24-Page Booklet",
+        "total_pages": 24,
+        "page_range": "1-22",
+        "skip_pages": 2,
+        "barcode_position": "Top-Right",
+        "has_barcode": True,
+        "has_page_number": True,
+        "blur_area": "FULL",
+        "blur_pages_count": 1,
+        "dpi": 400,
+        "quality": 85,
+        "brightness": 12
+    })
+    saved_tpl = db.get_template_by_id(tpl_test_id)
+    assert saved_tpl is not None
+    assert saved_tpl.get("dpi") == 400
+    assert saved_tpl.get("quality") == 85
+    assert saved_tpl.get("brightness") == 12
+    print(f"  ✓ Template ID {tpl_test_id} successfully saved & verified with 400 DPI, 85% Quality, +12 Brightness")
+
+    # 16c. Verify VisualTemplateEditorDialog has tuning controls
+    from czur_app.ui.visual_template_editor import VisualTemplateEditorDialog
+    dlg_tpl = VisualTemplateEditorDialog(template_data=saved_tpl)
+    assert hasattr(dlg_tpl, "combo_tpl_dpi"), "VisualTemplateEditorDialog missing combo_tpl_dpi"
+    assert hasattr(dlg_tpl, "spin_tpl_quality"), "VisualTemplateEditorDialog missing spin_tpl_quality"
+    assert hasattr(dlg_tpl, "spin_tpl_brightness"), "VisualTemplateEditorDialog missing spin_tpl_brightness"
+    assert hasattr(dlg_tpl, "combo_tpl_brightness_preset"), "VisualTemplateEditorDialog missing combo_tpl_brightness_preset"
+    assert hasattr(dlg_tpl, "combo_tpl_brightness_pages"), "VisualTemplateEditorDialog missing combo_tpl_brightness_pages"
+    assert hasattr(dlg_tpl, "combo_sample_page"), "VisualTemplateEditorDialog missing combo_sample_page"
+    assert dlg_tpl.combo_tpl_dpi.currentData() == 400
+    assert dlg_tpl.spin_tpl_quality.value() == 85
+    assert dlg_tpl.spin_tpl_brightness.value() == 12
+    # Verify sample page navigation
+    assert dlg_tpl.combo_sample_page.count() >= 2
+    dlg_tpl.combo_sample_page.setCurrentIndex(1)
+    # Verify PDFGenerator page targeting logic
+    from utils.pdf_generator import PDFGenerator
+    assert PDFGenerator.is_page_in_target_range(1, "1") is True
+    assert PDFGenerator.is_page_in_target_range(2, "1") is False
+    assert PDFGenerator.is_page_in_target_range(2, "2+") is True
+    assert PDFGenerator.is_page_in_target_range(1, "ALL") is True
+    print("  ✓ VisualTemplateEditorDialog loads and defaults DPI, Quality & Brightness controls with Page Selection")
+
+    # 16d. Verify VisualTemplateEditorDialog booklet quick preset & auto-set all defaults
+    assert hasattr(dlg_tpl, "combo_booklet_preset"), "VisualTemplateEditorDialog missing combo_booklet_preset"
+    assert hasattr(dlg_tpl, "btn_auto_default"), "VisualTemplateEditorDialog missing btn_auto_default"
+    dlg_tpl._apply_auto_defaults_for_current_pages(34)
+    assert dlg_tpl.spin_total_pages.value() == 34
+    assert dlg_tpl.spin_skip_pages.value() == 1
+    assert dlg_tpl.spin_range_end.value() == 33
+    assert dlg_tpl.combo_tpl_dpi.currentData() == 300
+    assert dlg_tpl.spin_tpl_quality.value() == 90
+    assert dlg_tpl.spin_tpl_brightness.value() == 0
+    assert dlg_tpl._get_effective_brightness_pages() == "ALL"
+    print("  ✓ VisualTemplateEditorDialog successfully auto-sets all defaults for 34 pages")
+
+    # 16e. Verify OSMScannerView dashboard template selection auto-applies configuration without dashboard clutter
+    target_osm = getattr(win, "osm_scanner_view", getattr(win, "osm_view", osm_view))
+    target_osm._load_masters_data()
+
+    # Find the index for test template in combo_template
+    idx_tpl = target_osm.combo_template.findData(tpl_test_id)
+    assert idx_tpl >= 0, "combo_template missing test template!"
+    target_osm.combo_template.setCurrentIndex(idx_tpl)
+    target_osm._on_template_selection_changed(idx_tpl)
+
+    # Verify template was automatically applied with 400 DPI, 85% Quality, +12 Brightness
+    curr_tpl = target_osm._get_active_template_config()
+    assert int(curr_tpl.get("total_pages", 0)) == 24
+    assert int(curr_tpl.get("dpi", 300)) == 400
+    assert int(curr_tpl.get("quality", 90)) == 85
+    assert int(curr_tpl.get("brightness", 0)) == 12
+    assert target_osm.combo_config_dpi.currentData() == 400
+    assert target_osm.spin_config_quality.value() == 85
+    assert target_osm.spin_config_brightness.value() == 12
+    print("  ✓ Selecting template configured in Template Master automatically applies 400 DPI, 85% Quality, +12 Brightness")
+
+    # 16e. Verify MainWindow sidebar sync from template auto-selection
+    if hasattr(win, "scan_dpi"):
+        assert win.scan_dpi == 400
+        assert win.image_quality == 85
+        assert win.image_brightness == 12
+        assert win.doc_manager.dpi == 400
+        assert win.doc_manager.quality == 85
+        assert win.doc_manager.brightness == 12
+        print("  ✓ MainWindow sidebar & document manager fully synchronized with auto-selected template")
+
+    print("\n17. Testing Database Sync Status (Default 'pending' & sync_status=1 immutability)...")
+    import uuid
+    from database.sync_service import get_sync_service
+
+    ss = get_sync_service()
+    raw_conn = db.get_raw_connection()
+    raw_cur = raw_conn.cursor(dictionary=True)
+
+    # 17a. Default status is 'pending' on insert
+    bc_v17 = f"V17-{uuid.uuid4().hex[:6]}"
+    rec_v17 = db.insert_pdf_record(
+        pdf_name=f"{bc_v17}.pdf",
+        pdf_location=f"/scans/{bc_v17}.pdf",
+        generated_barcode=bc_v17,
+        inbuilt_barcode="IB_V17",
+        total_pages=6
+    )
+    raw_cur.execute("SELECT status, sync_status FROM pdf_records WHERE id = %s", (rec_v17,))
+    row_v17 = raw_cur.fetchone()
+    assert row_v17.get("status") == "pending", f"Expected 'pending', got {row_v17.get('status')}"
+    print(f"  ✓ Default status on insert is '{row_v17.get('status')}'")
+
+    # 17b. When sync_status is 1, database sync does NOT update the table
+    raw_cur.execute("UPDATE pdf_records SET status = %s, sync_status = 1 WHERE id = %s", ("test_locked_status", rec_v17))
+    raw_conn.commit()
+
+    p_conn = ss.get_peer_connection()
+    p_cur = p_conn.cursor(dictionary=True)
+    l_conn = ss.get_local_connection()
+    l_cur = l_conn.cursor(dictionary=True)
+    ss._sync_pdf_records(l_cur, p_cur)
+    l_conn.commit()
+
+    raw_cur.execute("SELECT status, sync_status FROM pdf_records WHERE id = %s", (rec_v17,))
+    row_locked = raw_cur.fetchone()
+    assert row_locked.get("status") == "test_locked_status", "Record with sync_status=1 was modified by sync!"
+    print(f"  ✓ Record with sync_status=1 was NOT updated by sync (preserved status='{row_locked.get('status')}')")
+
+    # 17c. When sync_status is 0, database sync updates the record and marks sync_status = 1
+    raw_cur.execute("UPDATE pdf_records SET sync_status = 0 WHERE id = %s", (rec_v17,))
+    raw_conn.commit()
+
+    ss._sync_pdf_records(l_cur, p_cur)
+    l_conn.commit()
+
+    raw_cur.execute("SELECT status, sync_status FROM pdf_records WHERE id = %s", (rec_v17,))
+    row_synced = raw_cur.fetchone()
+    assert row_synced.get("sync_status") == 1, "Record with sync_status=0 was not updated to sync_status=1"
+    assert row_synced.get("status") == "pending", f"Expected 'pending', got {row_synced.get('status')}"
+    print(f"  ✓ Record with sync_status=0 was synchronized to status='{row_synced.get('status')}' and sync_status=1")
+
     print("\n=======================================================")
     print("🎉 ALL CZUR & OSM APPLICATION TESTS PASSED WITH 100% SUCCESS!")
     print("=======================================================")

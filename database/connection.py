@@ -362,6 +362,10 @@ class DatabaseManager:
                 skip_pages INT DEFAULT 0,
                 blur_area VARCHAR(100) DEFAULT NULL,
                 blur_pages_count INT DEFAULT 1,
+                dpi INT DEFAULT 300,
+                quality INT DEFAULT 90,
+                brightness INT DEFAULT 0,
+                brightness_pages VARCHAR(100) DEFAULT 'ALL',
                 status BOOLEAN DEFAULT TRUE,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
@@ -434,7 +438,7 @@ class DatabaseManager:
                     generated_barcode VARCHAR(255) NOT NULL,
                     inbuilt_barcode VARCHAR(255) DEFAULT NULL,
                     total_pages INT DEFAULT 0,
-                    status VARCHAR(50) DEFAULT 'VALID',
+                    status VARCHAR(50) DEFAULT 'pending',
                     sync_status INT DEFAULT 0,
                     synced_at DATETIME DEFAULT NULL,
                     sync_error TEXT DEFAULT NULL,
@@ -549,6 +553,18 @@ class DatabaseManager:
                         cursor.execute("ALTER TABLE template_configuration CHANGE COLUMN barcode_availability barcode_position VARCHAR(100) DEFAULT 'Top-Right'")
                     else:
                         cursor.execute("ALTER TABLE template_configuration ADD COLUMN barcode_position VARCHAR(100) DEFAULT 'Top-Right'")
+                cursor.execute("SHOW COLUMNS FROM template_configuration LIKE 'dpi'")
+                if not cursor.fetchone():
+                    cursor.execute("ALTER TABLE template_configuration ADD COLUMN dpi INT DEFAULT 300")
+                cursor.execute("SHOW COLUMNS FROM template_configuration LIKE 'quality'")
+                if not cursor.fetchone():
+                    cursor.execute("ALTER TABLE template_configuration ADD COLUMN quality INT DEFAULT 90")
+                cursor.execute("SHOW COLUMNS FROM template_configuration LIKE 'brightness'")
+                if not cursor.fetchone():
+                    cursor.execute("ALTER TABLE template_configuration ADD COLUMN brightness INT DEFAULT 0")
+                cursor.execute("SHOW COLUMNS FROM template_configuration LIKE 'brightness_pages'")
+                if not cursor.fetchone():
+                    cursor.execute("ALTER TABLE template_configuration ADD COLUMN brightness_pages VARCHAR(100) DEFAULT 'ALL'")
 
                 # Check subjects and paper_codes for updated_at and UniversityId
                 cursor.execute("SHOW COLUMNS FROM subjects LIKE 'updated_at'")
@@ -597,7 +613,12 @@ class DatabaseManager:
                         cursor.execute("ALTER TABLE pdf_records ADD COLUMN total_pages INT DEFAULT 0")
                     cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'status'")
                     if not cursor.fetchone():
-                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN status VARCHAR(50) DEFAULT 'VALID'")
+                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN status VARCHAR(50) DEFAULT 'pending'")
+                    else:
+                        try:
+                            cursor.execute("ALTER TABLE pdf_records MODIFY COLUMN status VARCHAR(50) DEFAULT 'pending'")
+                        except Exception:
+                            pass
                     cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'pdf_id'")
                     if not cursor.fetchone():
                         cursor.execute("ALTER TABLE pdf_records ADD COLUMN pdf_id VARCHAR(36) DEFAULT NULL")
@@ -819,12 +840,29 @@ class DatabaseManager:
         for r in rows:
             if "barcode_position" in r and "barcode_availability" not in r:
                 r["barcode_availability"] = r["barcode_position"]
+            if r.get("dpi") is None:
+                r["dpi"] = 300
+            if r.get("quality") is None:
+                r["quality"] = 90
+            if r.get("brightness") is None:
+                r["brightness"] = 0
+            if not r.get("brightness_pages"):
+                r["brightness_pages"] = "ALL"
         return rows
 
     def get_template_by_id(self, template_id: int) -> Optional[Dict[str, Any]]:
         r = self._fetch_one("SELECT * FROM template_configuration WHERE template_id = %s", (template_id,))
-        if r and "barcode_position" in r and "barcode_availability" not in r:
-            r["barcode_availability"] = r["barcode_position"]
+        if r:
+            if "barcode_position" in r and "barcode_availability" not in r:
+                r["barcode_availability"] = r["barcode_position"]
+            if r.get("dpi") is None:
+                r["dpi"] = 300
+            if r.get("quality") is None:
+                r["quality"] = 90
+            if r.get("brightness") is None:
+                r["brightness"] = 0
+            if not r.get("brightness_pages"):
+                r["brightness_pages"] = "ALL"
         return r
 
     def save_template(self, data: Dict[str, Any]) -> int:
@@ -838,8 +876,8 @@ class DatabaseManager:
         try:
             sql = """
             INSERT INTO template_configuration 
-            (template_name, barcode_dimensions, page_dimension, page_no_position, barcode_position, total_pages, page_range, has_barcode, has_page_number, skip_pages, blur_area, blur_pages_count, status, created_at, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
+            (template_name, barcode_dimensions, page_dimension, page_no_position, barcode_position, total_pages, page_range, has_barcode, has_page_number, skip_pages, blur_area, blur_pages_count, dpi, quality, brightness, brightness_pages, status, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
             """
             values = (
                 data.get("template_name", "Untitled Template"),
@@ -854,6 +892,10 @@ class DatabaseManager:
                 int(data.get("skip_pages", 0)),
                 data.get("blur_area"),
                 int(data.get("blur_pages_count", 1)),
+                int(data.get("dpi", 300) or 300),
+                int(data.get("quality", 90) or 90),
+                int(data.get("brightness", 0) or 0),
+                str(data.get("brightness_pages", "ALL") or "ALL"),
                 1
             )
             cursor.execute(sql, values)
@@ -881,6 +923,10 @@ class DatabaseManager:
                 skip_pages = %s,
                 blur_area = %s,
                 blur_pages_count = %s,
+                dpi = %s,
+                quality = %s,
+                brightness = %s,
+                brightness_pages = %s,
                 updated_at = NOW()
             WHERE template_id = %s
             """
@@ -897,6 +943,10 @@ class DatabaseManager:
                 int(data.get("skip_pages", 0)),
                 data.get("blur_area"),
                 int(data.get("blur_pages_count", 1)),
+                int(data.get("dpi", 300) or 300),
+                int(data.get("quality", 90) or 90),
+                int(data.get("brightness", 0) or 0),
+                str(data.get("brightness_pages", "ALL") or "ALL"),
                 int(template_id)
             )
             cursor.execute(sql, values)
@@ -1376,7 +1426,7 @@ class DatabaseManager:
         generated_barcode: str,
         inbuilt_barcode: Optional[str] = None,
         total_pages: int = 0,
-        status: str = "VALID",
+        status: str = "pending",
         project_id: Optional[Union[int, str]] = None,
         paper_id: Optional[Union[int, str]] = None,
         project_paper_id: Optional[int] = None,
@@ -1388,6 +1438,8 @@ class DatabaseManager:
         cursor = conn.cursor()
         rec_id = 0
         db_pdf_location = self.format_relative_db_path(pdf_location)
+        if not status or str(status).strip().upper() == "VALID":
+            status = "pending"
         try:
             # Resolve ProjectId and ProjectPaperId
             p_id = None

@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
 from database.connection import get_db_connection
 from services.auth_manager import auth_manager
 from .database_sync_dialog import DatabaseSyncWidget
+from czur_app.theme import _CHECKBOX_CHECKED, _CHECKBOX_INDETERMINATE, _RADIO_CHECKED
 
 SVG_EDIT_ICON = """<svg viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
   <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path>
@@ -110,31 +111,33 @@ class ModulePermissionWidget(QWidget):
 
         # 1. Parent Module Checkbox (Left side)
         self.chk_module = QCheckBox(self.module_name)
-        self.chk_module.setStyleSheet("""
-            QCheckBox {
+        self.chk_module.setStyleSheet(f"""
+            QCheckBox {{
                 font-weight: 700;
                 font-size: 13px;
                 color: #0f172a;
                 spacing: 8px;
-            }
-            QCheckBox::indicator {
+            }}
+            QCheckBox::indicator {{
                 width: 17px;
                 height: 17px;
                 border-radius: 4px;
                 border: 1.5px solid #94a3b8;
                 background: #ffffff;
-            }
-            QCheckBox::indicator:hover {
+            }}
+            QCheckBox::indicator:hover {{
                 border-color: #0f766e;
-            }
-            QCheckBox::indicator:checked {
+            }}
+            QCheckBox::indicator:checked {{
                 background-color: #0f766e;
                 border-color: #0f766e;
-            }
-            QCheckBox::indicator:indeterminate {
+                image: url("{_CHECKBOX_CHECKED}");
+            }}
+            QCheckBox::indicator:indeterminate {{
                 background-color: #0f766e;
                 border-color: #0f766e;
-            }
+                image: url("{_CHECKBOX_INDETERMINATE}");
+            }}
         """)
         self.chk_module.clicked.connect(self._on_parent_checkbox_clicked)
         header_layout.addWidget(self.chk_module, 1)
@@ -203,26 +206,27 @@ class ModulePermissionWidget(QWidget):
 
         for code, desc in self.permissions:
             chk_child = QCheckBox(f"{desc}  <span style='color: #64748b; font-size: 11px;'>({code})</span>")
-            chk_child.setStyleSheet("""
-                QCheckBox {
+            chk_child.setStyleSheet(f"""
+                QCheckBox {{
                     font-size: 12px;
                     color: #334155;
                     spacing: 8px;
-                }
-                QCheckBox::indicator {
+                }}
+                QCheckBox::indicator {{
                     width: 15px;
                     height: 15px;
                     border-radius: 3px;
                     border: 1.2px solid #cbd5e1;
                     background: #ffffff;
-                }
-                QCheckBox::indicator:hover {
+                }}
+                QCheckBox::indicator:hover {{
                     border-color: #0f766e;
-                }
-                QCheckBox::indicator:checked {
+                }}
+                QCheckBox::indicator:checked {{
                     background-color: #0f766e;
                     border-color: #0f766e;
-                }
+                    image: url("{_CHECKBOX_CHECKED}");
+                }}
             """)
             chk_child.clicked.connect(self._on_child_checkbox_clicked)
             self.child_checkboxes[code] = chk_child
@@ -457,45 +461,47 @@ class RoleEditDialog(QDialog):
 
         self.radio_enable = QRadioButton("Enable")
         self.radio_enable.setChecked(True)
-        self.radio_enable.setStyleSheet("""
-            QRadioButton {
+        self.radio_enable.setStyleSheet(f"""
+            QRadioButton {{
                 font-weight: 600;
                 font-size: 13px;
                 color: #0f172a;
                 spacing: 8px;
-            }
-            QRadioButton::indicator {
+            }}
+            QRadioButton::indicator {{
                 width: 18px;
                 height: 18px;
                 border-radius: 9px;
                 border: 1.5px solid #94a3b8;
                 background: #ffffff;
-            }
-            QRadioButton::indicator:checked {
+            }}
+            QRadioButton::indicator:checked {{
                 background: #0284c7;
                 border-color: #0284c7;
-            }
+                image: url("{_RADIO_CHECKED}");
+            }}
         """)
 
         self.radio_disable = QRadioButton("Disable")
-        self.radio_disable.setStyleSheet("""
-            QRadioButton {
+        self.radio_disable.setStyleSheet(f"""
+            QRadioButton {{
                 font-weight: 600;
                 font-size: 13px;
                 color: #0f172a;
                 spacing: 8px;
-            }
-            QRadioButton::indicator {
+            }}
+            QRadioButton::indicator {{
                 width: 18px;
                 height: 18px;
                 border-radius: 9px;
                 border: 1.5px solid #94a3b8;
                 background: #ffffff;
-            }
-            QRadioButton::indicator:checked {
+            }}
+            QRadioButton::indicator:checked {{
                 background: #dc2626;
                 border-color: #dc2626;
-            }
+                image: url("{_RADIO_CHECKED}");
+            }}
         """)
 
         self.status_group = QButtonGroup(self)
@@ -545,6 +551,7 @@ class RoleEditDialog(QDialog):
         scroll_area.setObjectName("permsScrollArea")
         scroll_area.setWidgetResizable(True)
         scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll_area.setStyleSheet("""
             #permsScrollArea {
                 background: transparent;

@@ -657,7 +657,7 @@ class MainWindow(QMainWindow):
         self.gallery_view.ocr_requested.connect(self._open_ocr_for_page)
         self.gallery_view.export_requested.connect(self._export_pdf)
         self.ocr_view = OCRInspectorWidget(self.doc_manager)
-        self.osm_view = OSMScannerView(self.doc_manager)
+        self.osm_view = OSMScannerView(self.doc_manager, parent=self)
         self.rpc_view = RPCConsoleWidget(self.sdk_client)
 
         self.body_splitter.addWidget(self.tabs)

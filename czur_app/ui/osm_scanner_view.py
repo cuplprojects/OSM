@@ -609,6 +609,13 @@ class OSMScannerView(QWidget):
         self.live_booklet_images: List[str] = []
         self.live_candidate_barcode: Optional[str] = None
 
+        # Live Scan Session State
+        self._live_session_active: bool = False
+        self._live_session_pdf_path: Optional[str] = None
+        self._live_session_pdf_dir: Optional[str] = None
+        self._live_session_pdf_filename: Optional[str] = None
+        self._live_session_pdf_images: List[str] = []
+
         self._setup_ui()
         self._load_masters_data()
         self._load_saved_project_configuration()
@@ -747,6 +754,9 @@ class OSMScannerView(QWidget):
     def switch_to_page(self, widget: QWidget):
         """Switches the right content area to the target page and highlights the sidebar button."""
         if hasattr(self, "stack_pages"):
+            current = self.stack_pages.currentWidget()
+            if current and current != widget:
+                self._previous_page = current
             self.stack_pages.setCurrentWidget(widget)
 
         for btn, page in getattr(self, "_nav_btn_map", {}).items():
@@ -754,6 +764,39 @@ class OSMScannerView(QWidget):
             btn.setProperty("active", "true" if is_active else "false")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+
+        # Refresh live config banner whenever user navigates to Live Scan tab
+        if hasattr(self, "tab_live") and widget == self.tab_live:
+            self._update_live_config_banner()
+
+    def _create_page_top_bar(self, breadcrumb_html: str, back_tooltip: str = "Return to Dashboard") -> QFrame:
+        """Helper to create a top navigation bar with a Back button and breadcrumb title."""
+        top_bar = QFrame()
+        top_layout = QHBoxLayout(top_bar)
+        top_layout.setContentsMargins(0, 0, 0, 4)
+        top_layout.setSpacing(12)
+
+        btn_back = QPushButton("← Back to Dashboard")
+        btn_back.setObjectName("backNavBtn")
+        btn_back.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_back.setToolTip(back_tooltip)
+        btn_back.clicked.connect(self._on_nav_back)
+        top_layout.addWidget(btn_back)
+
+        lbl_crumb = QLabel(breadcrumb_html)
+        lbl_crumb.setObjectName("sectionTitle")
+        top_layout.addWidget(lbl_crumb)
+        top_layout.addStretch()
+
+        return top_bar
+
+    def _on_nav_back(self):
+        """Navigates back to the previous page or Project Dashboard."""
+        current = self.stack_pages.currentWidget() if hasattr(self, "stack_pages") else None
+        if hasattr(self, "_previous_page") and self._previous_page and self._previous_page != current:
+            self.switch_to_page(self._previous_page)
+        else:
+            self._nav_to_project_dashboard()
 
     def setCurrentWidget(self, widget: QWidget):
         if hasattr(self, "tab_masters") and widget == self.tab_masters:
@@ -953,6 +996,8 @@ class OSMScannerView(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
         container = QWidget()
         layout = QVBoxLayout(container)
@@ -1022,6 +1067,7 @@ class OSMScannerView(QWidget):
         tpl_row = QHBoxLayout()
         self.combo_template = QComboBox()
         self.combo_template.setMinimumWidth(320)
+        self.combo_template.currentIndexChanged.connect(self._on_template_selection_changed)
         self.btn_edit_template = QPushButton("✏️ Edit Template")
         self.btn_edit_template.setObjectName("infoButton")
         self.btn_edit_template.setToolTip("Edit the currently selected template")
@@ -1036,6 +1082,26 @@ class OSMScannerView(QWidget):
         tpl_row.addWidget(self.btn_edit_template)
         tpl_row.addWidget(self.btn_new_template)
         card_settings_layout.addRow("Select Template (1, 5):*", tpl_row)
+
+        # Backing attributes for internal compatibility (not shown in dashboard layout)
+        self.combo_page_count_selector = QComboBox()
+        self.lbl_auto_config_badge = QLabel()
+        self.combo_config_dpi = QComboBox()
+        self.combo_config_dpi.addItem("150 DPI", 150)
+        self.combo_config_dpi.addItem("200 DPI", 200)
+        self.combo_config_dpi.addItem("300 DPI", 300)
+        self.combo_config_dpi.addItem("400 DPI", 400)
+        self.combo_config_dpi.addItem("600 DPI", 600)
+        self.combo_config_dpi.setCurrentIndex(2)
+
+        self.spin_config_quality = QSpinBox()
+        self.spin_config_quality.setRange(50, 100)
+        self.spin_config_quality.setValue(90)
+        self.spin_config_quality.setSuffix(" %")
+
+        self.spin_config_brightness = QSpinBox()
+        self.spin_config_brightness.setRange(-100, 100)
+        self.spin_config_brightness.setValue(0)
 
         # Input Folder (Requirement 3)
         in_row = QHBoxLayout()
@@ -1065,36 +1131,6 @@ class OSMScannerView(QWidget):
         self.chk_enable_manual_correction = QCheckBox("✏ Enable Manual Correction for Failed OCR")
         self.chk_enable_manual_correction.setChecked(True)
         card_settings_layout.addRow("", self.chk_enable_manual_correction)
-
-        # Resolution, Quality & Brightness Form Controls
-        row_q = QHBoxLayout()
-        row_q.setSpacing(10)
-
-        self.combo_config_dpi = QComboBox()
-        self.combo_config_dpi.addItem("150 DPI", 150)
-        self.combo_config_dpi.addItem("200 DPI", 200)
-        self.combo_config_dpi.addItem("300 DPI", 300)
-        self.combo_config_dpi.addItem("400 DPI", 400)
-        self.combo_config_dpi.addItem("600 DPI", 600)
-        self.combo_config_dpi.setCurrentIndex(2)  # 300 DPI default
-
-        self.spin_config_quality = QSpinBox()
-        self.spin_config_quality.setRange(50, 100)
-        self.spin_config_quality.setValue(90)
-        self.spin_config_quality.setSuffix(" %")
-
-        self.spin_config_brightness = QSpinBox()
-        self.spin_config_brightness.setRange(-100, 100)
-        self.spin_config_brightness.setValue(0)
-
-        row_q.addWidget(QLabel("DPI:"))
-        row_q.addWidget(self.combo_config_dpi)
-        row_q.addWidget(QLabel("Quality:"))
-        row_q.addWidget(self.spin_config_quality)
-        row_q.addWidget(QLabel("Brightness:"))
-        row_q.addWidget(self.spin_config_brightness)
-        row_q.addStretch()
-        card_settings_layout.addRow("Scan & PDF Tuning:", row_q)
 
         # Info Callout Banner
         info_banner = QLabel("ℹ Selected barcode will be incorporated onto every page of the output PDF. Template crop margin and confidential blur mask will be applied automatically during PDF creation.")
@@ -1169,6 +1205,11 @@ class OSMScannerView(QWidget):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(12)
 
+        # Top Navigation Bar with Back Button
+        top_bar = self._create_page_top_bar("📁 Projects / ⚡ <b>Batch Validation & Hot-Folder Watcher</b>")
+        self.btn_batch_back = top_bar.findChild(QPushButton)
+        layout.addWidget(top_bar)
+
         # Folder Selectors
         folders_group = QGroupBox("Directory Setup & Target Profile")
         f_layout = QFormLayout(folders_group)
@@ -1236,13 +1277,121 @@ class OSMScannerView(QWidget):
     def _setup_live_tab(self):
         layout = QVBoxLayout(self.tab_live)
         layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(12)
+        layout.setSpacing(10)
 
+        # Top Navigation Bar with Back Button
+        top_bar = self._create_page_top_bar("📁 Projects / 📖 <b>Live Booklet Scanning Assistant</b>")
+        self.btn_live_back = top_bar.findChild(QPushButton)
+        layout.addWidget(top_bar)
+
+        # ─────────────────────────────────────────────────────────
+        # Step 1: Configuration Status Banner
+        # ─────────────────────────────────────────────────────────
+        self.live_config_banner = QFrame()
+        self.live_config_banner.setObjectName("liveConfigBanner")
+        self.live_config_banner.setStyleSheet("""
+            QFrame#liveConfigBanner {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                    stop:0 #0f172a, stop:1 #1e293b);
+                border: 1.5px solid #334155;
+                border-radius: 10px;
+                padding: 2px;
+            }
+        """)
+        banner_layout = QHBoxLayout(self.live_config_banner)
+        banner_layout.setContentsMargins(14, 10, 14, 10)
+        banner_layout.setSpacing(12)
+
+        # Status Indicator Dot
+        self.lbl_cfg_dot = QLabel("●")
+        self.lbl_cfg_dot.setFixedWidth(16)
+        self.lbl_cfg_dot.setStyleSheet("color: #ef4444; font-size: 18px; background: transparent;")
+        banner_layout.addWidget(self.lbl_cfg_dot)
+
+        # Config Info Text
+        cfg_info_col = QVBoxLayout()
+        cfg_info_col.setSpacing(2)
+        self.lbl_cfg_status_title = QLabel("⚙ Step 1: Configure Project First")
+        self.lbl_cfg_status_title.setStyleSheet(
+            "font-weight: 700; font-size: 13px; color: #f8fafc; background: transparent;"
+        )
+        self.lbl_cfg_status_detail = QLabel("No project configured. Select a project and configure settings before scanning.")
+        self.lbl_cfg_status_detail.setStyleSheet(
+            "font-size: 11px; color: #94a3b8; background: transparent;"
+        )
+        self.lbl_cfg_status_detail.setWordWrap(True)
+        cfg_info_col.addWidget(self.lbl_cfg_status_title)
+        cfg_info_col.addWidget(self.lbl_cfg_status_detail)
+        banner_layout.addLayout(cfg_info_col, 1)
+
+        # Quick-action buttons
+        self.btn_live_configure = QPushButton("⚙️ Configure Project")
+        self.btn_live_configure.setObjectName("infoButton")
+        self.btn_live_configure.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_live_configure.clicked.connect(self._nav_to_project_dashboard)
+        banner_layout.addWidget(self.btn_live_configure)
+
+        self.btn_start_scan_session = QPushButton("▶  Start Scanning Session")
+        self.btn_start_scan_session.setObjectName("primaryButton")
+        self.btn_start_scan_session.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_start_scan_session.setEnabled(False)
+        self.btn_start_scan_session.clicked.connect(self._start_live_scan_session)
+        banner_layout.addWidget(self.btn_start_scan_session)
+
+        self.btn_stop_scan_session = QPushButton("⏹  Stop Session")
+        self.btn_stop_scan_session.setObjectName("dangerButton")
+        self.btn_stop_scan_session.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_stop_scan_session.setVisible(False)
+        self.btn_stop_scan_session.clicked.connect(self._stop_live_scan_session)
+        banner_layout.addWidget(self.btn_stop_scan_session)
+
+        layout.addWidget(self.live_config_banner)
+
+        # ─────────────────────────────────────────────────────────
+        # Step 2: On-the-Go PDF Status Bar
+        # ─────────────────────────────────────────────────────────
+        self.live_pdf_status_bar = QFrame()
+        self.live_pdf_status_bar.setStyleSheet("""
+            QFrame {
+                background-color: #0c1628;
+                border: 1px solid #0284c7;
+                border-radius: 8px;
+            }
+        """)
+        pdf_status_layout = QHBoxLayout(self.live_pdf_status_bar)
+        pdf_status_layout.setContentsMargins(12, 7, 12, 7)
+        pdf_status_layout.setSpacing(10)
+
+        lbl_pdf_icon = QLabel("📄")
+        lbl_pdf_icon.setStyleSheet("background: transparent; font-size: 16px;")
+        pdf_status_layout.addWidget(lbl_pdf_icon)
+
+        self.lbl_live_pdf_status = QLabel("PDF not started — begin scanning to create PDF on the go.")
+        self.lbl_live_pdf_status.setStyleSheet(
+            "color: #38bdf8; font-size: 12px; font-weight: 500; background: transparent;"
+        )
+        pdf_status_layout.addWidget(self.lbl_live_pdf_status, 1)
+
+        self.lbl_live_pdf_path = QLabel("")
+        self.lbl_live_pdf_path.setStyleSheet(
+            "color: #64748b; font-size: 10px; background: transparent;"
+        )
+        self.lbl_live_pdf_path.setWordWrap(False)
+        pdf_status_layout.addWidget(self.lbl_live_pdf_path)
+
+        self.live_pdf_status_bar.setVisible(False)
+        layout.addWidget(self.live_pdf_status_bar)
+
+        # ─────────────────────────────────────────────────────────
+        # Step 3: Scanning Progress Info Card
+        # ─────────────────────────────────────────────────────────
         info_card = QFrame()
         info_card.setObjectName("cardFrame")
         ic_layout = QHBoxLayout(info_card)
+        ic_layout.setContentsMargins(12, 8, 12, 8)
+        ic_layout.setSpacing(12)
 
-        self.lbl_live_status = QLabel("<b>Booklet Status:</b> Idle (Waiting for capture)")
+        self.lbl_live_status = QLabel("<b>Booklet Status:</b> Idle — configure project and start session first")
         self.lbl_live_status.setObjectName("brandTitle")
         ic_layout.addWidget(self.lbl_live_status)
 
@@ -1252,8 +1401,10 @@ class OSMScannerView(QWidget):
 
         ic_layout.addStretch()
 
-        self.btn_compile_live = QPushButton("📑 Assemble Booklet PDF")
+        self.btn_compile_live = QPushButton("📑 Finalize & Save PDF")
         self.btn_compile_live.setObjectName("accentButton")
+        self.btn_compile_live.setEnabled(False)
+        self.btn_compile_live.setToolTip("Finalize, stamp barcode and save the current booklet PDF")
         self.btn_compile_live.clicked.connect(self._compile_live_booklet)
         ic_layout.addWidget(self.btn_compile_live)
 
@@ -1264,15 +1415,18 @@ class OSMScannerView(QWidget):
 
         layout.addWidget(info_card)
 
-        # Scanned Pages Live Table
+        # ─────────────────────────────────────────────────────────
+        # Scanned Pages Live Table (6 columns — added PDF status)
+        # ─────────────────────────────────────────────────────────
         self.table_live_pages = QTableWidget()
-        self.table_live_pages.setColumnCount(5)
+        self.table_live_pages.setColumnCount(6)
         self.table_live_pages.setHorizontalHeaderLabels([
-            "Scan #", "Detected Page No", "Raw OCR Text", "Confidence", "Validation Status"
+            "Scan #", "Detected Page No", "Raw OCR Text", "Confidence", "Validation Status", "PDF Status"
         ])
         self.table_live_pages.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table_live_pages.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.table_live_pages.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_live_pages.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         self.table_live_pages.verticalHeader().setVisible(False)
         self.table_live_pages.setAlternatingRowColors(True)
         self.table_live_pages.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -1286,6 +1440,11 @@ class OSMScannerView(QWidget):
         layout = QVBoxLayout(self.tab_records)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(12)
+
+        # Top Navigation Bar with Back Button
+        top_bar = self._create_page_top_bar("📁 Projects / 📑 <b>PDF Audit Records & Synchronized Booklets</b>")
+        self.btn_records_back = top_bar.findChild(QPushButton)
+        layout.addWidget(top_bar)
 
         # Search Bar
         search_row = QHBoxLayout()
@@ -1338,6 +1497,9 @@ class OSMScannerView(QWidget):
         sub_layout.setContentsMargins(14, 14, 14, 14)
         sub_layout.setSpacing(10)
 
+        top_bar_sub = self._create_page_top_bar("📚 Masters / <b>Subjects Registry</b>")
+        sub_layout.addWidget(top_bar_sub)
+
         sub_toolbar = QHBoxLayout()
         self.txt_search_subjects = QLineEdit()
         self.txt_search_subjects.setPlaceholderText("🔍 Filter subjects by name or code...")
@@ -1371,6 +1533,9 @@ class OSMScannerView(QWidget):
         papers_layout.setContentsMargins(14, 14, 14, 14)
         papers_layout.setSpacing(10)
 
+        top_bar_papers = self._create_page_top_bar("📑 Masters / <b>Paper Codes Registry</b>")
+        papers_layout.addWidget(top_bar_papers)
+
         paper_toolbar = QHBoxLayout()
         self.txt_search_papers = QLineEdit()
         self.txt_search_papers.setPlaceholderText("🔍 Filter paper codes by code or description...")
@@ -1398,6 +1563,9 @@ class OSMScannerView(QWidget):
         bc_layout = QVBoxLayout(self.tab_bc)
         bc_layout.setContentsMargins(14, 14, 14, 14)
         bc_layout.setSpacing(10)
+
+        top_bar_bc = self._create_page_top_bar("🏷 Masters / <b>Barcode Rules & Specifications</b>")
+        bc_layout.addWidget(top_bar_bc)
 
         bc_toolbar = QHBoxLayout()
         self.txt_search_barcodes = QLineEdit()
@@ -1434,6 +1602,9 @@ class OSMScannerView(QWidget):
         tpl_layout.setContentsMargins(14, 14, 14, 14)
         tpl_layout.setSpacing(10)
 
+        top_bar_tpl = self._create_page_top_bar("📐 Masters / <b>Visual Templates Registry</b>")
+        tpl_layout.addWidget(top_bar_tpl)
+
         tpl_toolbar = QHBoxLayout()
         self.txt_search_templates = QLineEdit()
         self.txt_search_templates.setPlaceholderText("🔍 Filter templates...")
@@ -1461,9 +1632,9 @@ class OSMScannerView(QWidget):
         tpl_layout.addLayout(tpl_toolbar)
 
         self.table_templates = QTableWidget()
-        self.table_templates.setColumnCount(7)
+        self.table_templates.setColumnCount(8)
         self.table_templates.setHorizontalHeaderLabels([
-            "Template Name", "Total Pages", "Page Range", "Skip Pages", "Page No ROI", "Blur Area", "Actions"
+            "Template Name", "Total Pages", "Page Range", "Skip Pages", "DPI / Quality", "Page No ROI", "Blur Area", "Actions"
         ])
         self.table_templates.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table_templates.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -1508,8 +1679,9 @@ class OSMScannerView(QWidget):
             self.table_subjects.setItem(row, 2, QTableWidgetItem(s["SubCode"]))
             self.table_subjects.setItem(row, 3, QTableWidgetItem("Active" if s.get("Status") else "Inactive"))
 
-        # 3. Templates
+        # 3. Templates & Page Count Selector
         templates = self.db.get_templates()
+        self.combo_template.blockSignals(True)
         self.combo_template.clear()
         self.table_templates.setRowCount(0)
         for t in templates:
@@ -1526,8 +1698,9 @@ class OSMScannerView(QWidget):
             self.table_templates.setItem(row, 1, QTableWidgetItem(str(t["total_pages"])))
             self.table_templates.setItem(row, 2, QTableWidgetItem(str(t.get("page_range", ""))))
             self.table_templates.setItem(row, 3, QTableWidgetItem(str(t.get("skip_pages", 0))))
-            self.table_templates.setItem(row, 4, QTableWidgetItem(str(t.get("page_no_position", ""))))
-            self.table_templates.setItem(row, 5, QTableWidgetItem(str(t.get("blur_area") or "-")))
+            self.table_templates.setItem(row, 4, QTableWidgetItem(f"{t.get('dpi', 300)} DPI / {t.get('quality', 90)}%"))
+            self.table_templates.setItem(row, 5, QTableWidgetItem(str(t.get("page_no_position", ""))))
+            self.table_templates.setItem(row, 6, QTableWidgetItem(str(t.get("blur_area") or "-")))
 
             # Inline Action Buttons in table
             action_widget = QWidget()
@@ -1549,7 +1722,25 @@ class OSMScannerView(QWidget):
 
             action_layout.addWidget(btn_row_edit)
             action_layout.addWidget(btn_row_del)
-            self.table_templates.setCellWidget(row, 6, action_widget)
+            self.table_templates.setCellWidget(row, 7, action_widget)
+
+        self.combo_template.blockSignals(False)
+
+        # Populate Booklet Pages selector
+        if hasattr(self, "combo_page_count_selector"):
+            distinct_pages = sorted(list(set(int(t.get("total_pages", 32)) for t in templates if t.get("total_pages"))))
+            for p in [4, 16, 24, 32, 40, 48]:
+                if p not in distinct_pages:
+                    distinct_pages.append(p)
+            distinct_pages.sort()
+
+            self._is_syncing_page_count = True
+            self.combo_page_count_selector.blockSignals(True)
+            self.combo_page_count_selector.clear()
+            for p in distinct_pages:
+                self.combo_page_count_selector.addItem(f"📖 {p} Pages Booklet", p)
+            self.combo_page_count_selector.blockSignals(False)
+            self._is_syncing_page_count = False
 
         # 4. Barcodes
         barcodes = self.db.get_barcodes()
@@ -1795,6 +1986,7 @@ class OSMScannerView(QWidget):
             self.txt_config_output_folder.setText(new_path)
         if hasattr(self, "txt_batch_output_folder"):
             self.txt_batch_output_folder.setText(new_path)
+        self._update_live_config_banner()
 
     def _load_saved_project_configuration(self):
         curr_p_id = self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else None
@@ -1822,6 +2014,9 @@ class OSMScannerView(QWidget):
             idx = self.combo_template.findData(cfg["TemplateId"])
             if idx >= 0:
                 self.combo_template.setCurrentIndex(idx)
+        elif self.combo_template.count() > 0:
+            self.combo_template.setCurrentIndex(0)
+        self._on_template_selection_changed(self.combo_template.currentIndex())
 
         if cfg.get("BarcodeId"):
             idx = self.combo_barcode.findData(cfg["BarcodeId"])
@@ -1853,6 +2048,9 @@ class OSMScannerView(QWidget):
         self.txt_config_output_folder.setText(resolved_out)
         self.txt_batch_output_folder.setText(resolved_out)
 
+        # Refresh live config banner after configuration load
+        self._update_live_config_banner()
+
     def _filter_table(self, table: QTableWidget, search_text: str):
         """Filters table rows in real-time matching the query string."""
         query = search_text.strip().lower()
@@ -1865,10 +2063,133 @@ class OSMScannerView(QWidget):
                     break
             table.setRowHidden(row, not matched if query else False)
 
+    def _on_page_count_selector_changed(self, idx: int):
+        """When user selects the booklet page count (e.g. 32, 24, 16), automatically selects matching template and applies all defaults."""
+        if getattr(self, "_is_syncing_page_count", False) or idx < 0:
+            return
+        target_pages = self.combo_page_count_selector.currentData()
+        if not target_pages:
+            return
+
+        # Find template with matching total_pages
+        best_tpl_idx = -1
+        templates = self.db.get_templates()
+        for i, t in enumerate(templates):
+            if int(t.get("total_pages", 0)) == int(target_pages):
+                c_idx = self.combo_template.findData(t["template_id"])
+                if c_idx >= 0:
+                    best_tpl_idx = c_idx
+                    break
+
+        if best_tpl_idx >= 0:
+            self._is_syncing_page_count = True
+            self.combo_template.setCurrentIndex(best_tpl_idx)
+            self._is_syncing_page_count = False
+            self._on_template_selection_changed(best_tpl_idx)
+
+    def _on_template_selection_changed(self, idx: int):
+        """Automatically updates scan parameters (DPI, Quality, Brightness) and default folders from selected template."""
+        tpl_id = self.combo_template.currentData()
+        if not tpl_id:
+            return
+        tpl = self.db.get_template_by_id(tpl_id)
+        if not tpl:
+            return
+
+        # 1. Auto-apply DPI, Quality, and Brightness from template
+        tpl_dpi = int(tpl.get("dpi") or 300)
+        tpl_qual = int(tpl.get("quality") or 90)
+        tpl_bright = int(tpl.get("brightness") or 0)
+
+        idx_dpi = self.combo_config_dpi.findData(tpl_dpi)
+        if idx_dpi >= 0:
+            self.combo_config_dpi.blockSignals(True)
+            self.combo_config_dpi.setCurrentIndex(idx_dpi)
+            self.combo_config_dpi.blockSignals(False)
+
+        self.spin_config_quality.blockSignals(True)
+        self.spin_config_quality.setValue(tpl_qual)
+        self.spin_config_quality.blockSignals(False)
+
+        self.spin_config_brightness.blockSignals(True)
+        self.spin_config_brightness.setValue(tpl_bright)
+        self.spin_config_brightness.blockSignals(False)
+
+        # 2. Sync to MainWindow if available
+        win = self.window()
+        if not win or not hasattr(win, "_on_dpi_changed"):
+            p = self.parent()
+            while p:
+                if hasattr(p, "_on_dpi_changed"):
+                    win = p
+                    break
+                p = p.parent()
+        if win and hasattr(win, "_on_dpi_changed"):
+            win.scan_dpi = tpl_dpi
+            if hasattr(win, "sidebar_combo_dpi"):
+                idx_w = win.sidebar_combo_dpi.findData(tpl_dpi)
+                if idx_w >= 0:
+                    win.sidebar_combo_dpi.blockSignals(True)
+                    win.sidebar_combo_dpi.setCurrentIndex(idx_w)
+                    win.sidebar_combo_dpi.blockSignals(False)
+            if hasattr(win, "sidebar_slider_quality"):
+                win.image_quality = tpl_qual
+                win.sidebar_slider_quality.blockSignals(True)
+                win.sidebar_slider_quality.setValue(tpl_qual)
+                win.sidebar_slider_quality.blockSignals(False)
+                if hasattr(win, "sidebar_lbl_quality"):
+                    win.sidebar_lbl_quality.setText(f"{tpl_qual}%")
+            if hasattr(win, "sidebar_slider_brightness"):
+                win.image_brightness = tpl_bright
+                win.sidebar_slider_brightness.blockSignals(True)
+                win.sidebar_slider_brightness.setValue(tpl_bright)
+                win.sidebar_slider_brightness.blockSignals(False)
+                if hasattr(win, "sidebar_lbl_brightness"):
+                    b_txt = f"{tpl_bright:+d}" if tpl_bright != 0 else "0"
+                    win.sidebar_lbl_brightness.setText(b_txt)
+            if hasattr(win, "camera_view") and win.camera_view:
+                win.camera_view.set_brightness_adjustment(tpl_bright)
+            if hasattr(win, "doc_manager") and win.doc_manager:
+                win.doc_manager.dpi = tpl_dpi
+                win.doc_manager.quality = tpl_qual
+                win.doc_manager.brightness = tpl_bright
+
+        # 3. Synchronize Booklet Page Count selector if present
+        if hasattr(self, "combo_page_count_selector") and not getattr(self, "_is_syncing_page_count", False):
+            self._is_syncing_page_count = True
+            tot_p = int(tpl.get("total_pages", 32))
+            idx_p = self.combo_page_count_selector.findData(tot_p)
+            if idx_p >= 0:
+                self.combo_page_count_selector.setCurrentIndex(idx_p)
+            self._is_syncing_page_count = False
+
+        # 4. Auto-set default barcode rule if none selected
+        if self.combo_barcode.currentIndex() < 0 and self.combo_barcode.count() > 0:
+            self.combo_barcode.setCurrentIndex(0)
+
+        # 5. Auto-set default input / output folders if blank
+        curr_p_id = self.combo_project_select.currentData() or 1
+        curr_paper_id = self.combo_paper_code.currentData() or 1
+        if not self.txt_config_output_folder.text().strip():
+            self.txt_config_output_folder.setText(self._compute_default_output_folder(curr_p_id, curr_paper_id))
+        if not self.txt_config_input_folder.text().strip():
+            default_in = os.path.join(os.path.expanduser("~"), "Documents", "CzurDoc", "sources").replace("\\", "/")
+            self.txt_config_input_folder.setText(default_in)
+
+        # 6. Update status badge
+        if hasattr(self, "lbl_auto_config_badge"):
+            self.lbl_auto_config_badge.setText(
+                f"⚡ Auto-Set: {tpl.get('total_pages', 32)}P | {tpl_dpi} DPI | {tpl_qual}% Qual | {tpl_bright:+d} Bright"
+            )
+
+        # 7. Refresh live scan config banner
+        self._update_live_config_banner()
+
     def _on_project_changed(self, idx: int):
         curr_p_id = self.combo_project_select.currentData()
         self._load_project_papers_dropdown(curr_p_id)
         self._load_saved_project_configuration()
+        self._update_live_config_banner()
 
     def _save_project_configuration(self):
         curr_p_id = self.combo_project_select.currentData() or 1
@@ -2333,7 +2654,245 @@ class OSMScannerView(QWidget):
     # -------------------------------------------------------------
     # Live Booklet Assistant
     # -------------------------------------------------------------
+
+    def _update_live_config_banner(self):
+        """
+        Refreshes the configuration status banner in the Live Scan tab.
+        Called whenever the user changes project/template/barcode selections.
+        Shows green/ready state when all required fields are configured.
+        """
+        proj_id = self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else None
+        proj_name = self.combo_project_select.currentText() if hasattr(self, "combo_project_select") else ""
+        tpl_id = self.combo_template.currentData() if hasattr(self, "combo_template") else None
+        bc_id = self.combo_barcode.currentData() if hasattr(self, "combo_barcode") else None
+        paper_id = self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else None
+        out_dir = self.txt_config_output_folder.text().strip() if hasattr(self, "txt_config_output_folder") else ""
+
+        if not hasattr(self, "lbl_cfg_dot"):
+            return
+
+        is_configured = bool(proj_id and tpl_id and bc_id and out_dir)
+        session_active = getattr(self, "_live_session_active", False)
+
+        if session_active:
+            # Session is running — lock banner to active state
+            self.lbl_cfg_dot.setStyleSheet("color: #22c55e; font-size: 18px; background: transparent;")
+            self.live_config_banner.setStyleSheet("""
+                QFrame#liveConfigBanner {
+                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                        stop:0 #052e16, stop:1 #14532d);
+                    border: 1.5px solid #16a34a;
+                    border-radius: 10px;
+                }
+            """)
+            pages_scanned = len(self.live_booklet_images)
+            tpl = self._get_active_template_config()
+            total_exp = int(tpl.get("total_pages", 32))
+            self.lbl_cfg_status_title.setText(f"🟢 Scanning Session Active — {pages_scanned} / {total_exp} pages scanned")
+            self.lbl_cfg_status_detail.setText(
+                f"Project: {proj_name}  |  Output: {out_dir}"
+            )
+            self.btn_start_scan_session.setVisible(False)
+            self.btn_stop_scan_session.setVisible(True)
+            self.btn_live_configure.setEnabled(False)
+        elif is_configured:
+            self.lbl_cfg_dot.setStyleSheet("color: #22c55e; font-size: 18px; background: transparent;")
+            self.live_config_banner.setStyleSheet("""
+                QFrame#liveConfigBanner {
+                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                        stop:0 #0f172a, stop:1 #1e293b);
+                    border: 1.5px solid #16a34a;
+                    border-radius: 10px;
+                }
+            """)
+            paper_text = self.combo_paper_code.currentText() if hasattr(self, "combo_paper_code") else ""
+            tpl_text = self.combo_template.currentText() if hasattr(self, "combo_template") else ""
+            self.lbl_cfg_status_title.setText("✅ Step 1: Project Configured — Ready to Scan")
+            self.lbl_cfg_status_detail.setText(
+                f"Project: {proj_name}  |  Paper: {paper_text}  |  Template: {tpl_text[:40]}  |  Output: {out_dir}"
+            )
+            self.btn_start_scan_session.setEnabled(True)
+            self.btn_start_scan_session.setVisible(True)
+            self.btn_stop_scan_session.setVisible(False)
+            self.btn_live_configure.setEnabled(True)
+        else:
+            self.lbl_cfg_dot.setStyleSheet("color: #ef4444; font-size: 18px; background: transparent;")
+            self.live_config_banner.setStyleSheet("""
+                QFrame#liveConfigBanner {
+                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                        stop:0 #0f172a, stop:1 #1e293b);
+                    border: 1.5px solid #334155;
+                    border-radius: 10px;
+                }
+            """)
+            missing = []
+            if not proj_id:
+                missing.append("Project")
+            if not tpl_id:
+                missing.append("Template")
+            if not bc_id:
+                missing.append("Barcode Rule")
+            if not out_dir:
+                missing.append("Output Folder")
+            self.lbl_cfg_status_title.setText("⚙ Step 1: Configure Project Before Scanning")
+            self.lbl_cfg_status_detail.setText(
+                f"⚠ Missing: {', '.join(missing)}. Click 'Configure Project' to set up."
+            )
+            self.btn_start_scan_session.setEnabled(False)
+            self.btn_start_scan_session.setVisible(True)
+            self.btn_stop_scan_session.setVisible(False)
+            self.btn_live_configure.setEnabled(True)
+
+    def _check_scan_configuration(self) -> bool:
+        """
+        Validates all required project configuration fields before allowing
+        a live scan session to begin. Returns True if all fields are valid.
+        Navigates user to config tab and shows a detailed warning if not.
+        """
+        proj_id = self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else None
+        if not proj_id:
+            QMessageBox.warning(
+                self, "Configuration Required",
+                "🛎 No project selected.\n\nPlease go to Project Dashboard, configure a project, and save the configuration before scanning."
+            )
+            self._nav_to_project_dashboard()
+            return False
+
+        tpl_id = self.combo_template.currentData() if hasattr(self, "combo_template") else None
+        if not tpl_id:
+            QMessageBox.warning(
+                self, "Configuration Required",
+                "🛎 No template selected.\n\nPlease select or create a Visual Template in the configuration."
+            )
+            self._nav_to_project_dashboard()
+            return False
+
+        tpl = self._get_active_template_config()
+        is_valid, err_msg = PDFGenerator.validate_template_configuration(tpl, strict_page_count=False)
+        if not is_valid:
+            QMessageBox.critical(
+                self, "Template Configuration Error",
+                f"The selected template has configuration issues:\n\n{err_msg}\n\nPlease edit the template before scanning."
+            )
+            return False
+
+        bc_id = self.combo_barcode.currentData() if hasattr(self, "combo_barcode") else None
+        if not bc_id:
+            QMessageBox.warning(
+                self, "Configuration Required",
+                "🛎 No barcode rule selected.\n\nPlease set up a barcode stamping rule in the configuration."
+            )
+            self._nav_to_project_dashboard()
+            return False
+
+        out_dir = self.txt_config_output_folder.text().strip() if hasattr(self, "txt_config_output_folder") else ""
+        if not out_dir:
+            QMessageBox.warning(
+                self, "Configuration Required",
+                "🛎 No output folder configured.\n\nPlease set an Output Folder in the project configuration."
+            )
+            self._nav_to_project_dashboard()
+            return False
+
+        return True
+
+    def _start_live_scan_session(self):
+        """
+        Validates configuration and initialises a live scan session.
+        The session tracks scanned pages and builds a PDF on the go.
+        """
+        if not self._check_scan_configuration():
+            return
+
+        # Determine output PDF path for this session
+        out_dir = self.txt_config_output_folder.text().strip()
+        proj_id = str(self.combo_project_select.currentData() or "1")
+        paper_id = str(self.combo_paper_code.currentData() or "1") if hasattr(self, "combo_paper_code") else "1"
+        bc_cfg = self._get_active_barcode_config()
+        pfx = bc_cfg.get("Prefix", "EXAM2026")
+
+        import datetime
+        session_ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        session_filename = f"{pfx}_LIVE_{session_ts}.pdf"
+
+        norm_out = out_dir.replace("\\", "/").rstrip("/")
+        expected_suffix = f"/{proj_id}/{paper_id}/copies"
+        if norm_out.endswith(expected_suffix) or norm_out.endswith("/copies"):
+            proj_dir = norm_out
+        else:
+            proj_dir = os.path.join(out_dir, proj_id, paper_id, "copies").replace("\\", "/")
+
+        try:
+            os.makedirs(proj_dir, exist_ok=True)
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Output Directory Error",
+                f"Cannot create output directory:\n{proj_dir}\n\nError: {e}"
+            )
+            return
+
+        # Initialise session state
+        self._live_session_active = True
+        self._live_session_pdf_dir = proj_dir
+        self._live_session_pdf_filename = session_filename
+        self._live_session_pdf_path = os.path.join(proj_dir, session_filename).replace("\\", "/")
+        self._live_session_pdf_images: list = []
+
+        # Reset scanning state
+        self.live_booklet_images.clear()
+        self.live_candidate_barcode = None
+        self.table_live_pages.setRowCount(0)
+
+        tpl = self._get_active_template_config()
+        total_exp = int(tpl.get("total_pages", 32))
+        self.lbl_live_counter.setText(f"<b>Progress:</b> 0 / {total_exp} Pages")
+        self.lbl_live_status.setText("🟢 <b>Session Active</b> — Scan pages to build PDF on the go")
+
+        # Show PDF status bar
+        self.live_pdf_status_bar.setVisible(True)
+        self.lbl_live_pdf_status.setText("⏳ Waiting for first scan to start PDF creation...")
+        self.lbl_live_pdf_path.setText(self._live_session_pdf_path)
+
+        # Enable finalize button now that session is active
+        self.btn_compile_live.setEnabled(True)
+
+        # Update banner to session-active state
+        self._update_live_config_banner()
+
+    def _stop_live_scan_session(self):
+        """Stops the live scan session without finalizing or discarding scanned pages."""
+        reply = QMessageBox.question(
+            self, "Stop Session",
+            "Stop the current scanning session?\n\nScanned pages will be kept. You can still finalize the PDF manually.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        self._live_session_active = False
+        self.lbl_live_status.setText("⏸ <b>Session Stopped</b> — Click 'Finalize & Save PDF' to complete")
+        self._update_live_config_banner()
+
     def on_live_scan_page_added(self, image_path: str):
+        """
+        Called by the camera/scanner integration every time a new page image
+        is captured. Only processes pages when a scan session is active.
+        Each page is immediately queued for on-the-go PDF generation.
+        """
+        # Gate: require an active scan session
+        if not getattr(self, "_live_session_active", False):
+            reply = QMessageBox.question(
+                self, "No Active Session",
+                "No scanning session is active.\n\nWould you like to start a new session now? This will verify your project configuration first.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                self._start_live_scan_session()
+                if not getattr(self, "_live_session_active", False):
+                    return  # Session start failed
+            else:
+                return
+
         self.live_booklet_images.append(image_path)
         scan_idx = len(self.live_booklet_images)
         tpl = self._get_active_template_config()
@@ -2351,7 +2910,14 @@ class OSMScannerView(QWidget):
         st_item.setForeground(QColor("#38bdf8"))
         self.table_live_pages.setItem(row, 4, st_item)
 
+        pdf_item = QTableWidgetItem("⏳ Queued")
+        pdf_item.setForeground(QColor("#64748b"))
+        self.table_live_pages.setItem(row, 5, pdf_item)
+
         self.lbl_live_counter.setText(f"<b>Progress:</b> {scan_idx} / {total_exp} Pages")
+
+        # Update banner progress
+        self._update_live_config_banner()
 
         # Launch non-blocking background analysis thread
         worker = LiveScanPageWorker(row, scan_idx, image_path, tpl, skip_count, total_exp)
@@ -2374,7 +2940,7 @@ class OSMScannerView(QWidget):
 
         if candidate_bc:
             self.live_candidate_barcode = candidate_bc
-            self.lbl_live_status.setText(f"<b>Active Booklet:</b> {self.live_candidate_barcode}")
+            self.lbl_live_status.setText(f"🟢 <b>Active Booklet:</b> {self.live_candidate_barcode}")
 
         if row < self.table_live_pages.rowCount():
             self.table_live_pages.setItem(row, 1, QTableWidgetItem(str(det_page) if det_page else "-"))
@@ -2385,22 +2951,116 @@ class OSMScannerView(QWidget):
             st_item.setForeground(QColor("#22c55e") if "✔" in status or status == "COVER_PAGE" else QColor("#ef4444"))
             self.table_live_pages.setItem(row, 4, st_item)
 
-        if scan_idx >= total_exp:
-            QMessageBox.information(
-                self,
-                "Booklet Complete",
-                f"Reached total {total_exp} pages for current booklet!\nReady to assemble PDF."
+        # Append this page to the on-the-go PDF
+        if getattr(self, "_live_session_active", False) or getattr(self, "_live_session_pdf_path", None):
+            image_path = self.live_booklet_images[scan_idx - 1] if scan_idx <= len(self.live_booklet_images) else None
+            if image_path:
+                self._append_page_to_live_pdf(image_path, row, scan_idx)
+
+        if scan_idx >= total_exp and getattr(self, "_live_session_active", False):
+            # Auto-notify that all pages are in; prompt finalize
+            self.lbl_live_status.setText(f"✅ <b>All {total_exp} pages scanned!</b> Finalizing PDF...")
+            # Auto-finalize after a short delay
+            QTimer.singleShot(800, self._auto_finalize_live_pdf)
+
+    def _append_page_to_live_pdf(self, image_path: str, row: int, scan_idx: int):
+        """
+        Appends the newly scanned image to the accumulated image list and
+        regenerates the in-progress PDF with all pages so far.
+        Updates the PDF Status column in the live table for this row.
+        """
+        session_path = getattr(self, "_live_session_pdf_path", None)
+        if not session_path:
+            return
+
+        # Add to session image list
+        if not hasattr(self, "_live_session_pdf_images"):
+            self._live_session_pdf_images = []
+        if image_path not in self._live_session_pdf_images:
+            self._live_session_pdf_images.append(image_path)
+
+        pages_so_far = len(self._live_session_pdf_images)
+
+        # Update PDF status column to "Writing..."
+        if row < self.table_live_pages.rowCount():
+            writing_item = QTableWidgetItem("✍ Writing...")
+            writing_item.setForeground(QColor("#f59e0b"))
+            self.table_live_pages.setItem(row, 5, writing_item)
+
+        # Update status bar
+        self.lbl_live_pdf_status.setText(
+            f"✍ Writing page {scan_idx} to PDF... ({pages_so_far} page(s) total)"
+        )
+
+        try:
+            tpl = self._get_active_template_config()
+            bc_cfg = self._get_active_barcode_config()
+
+            # Build a draft (unstamped) PDF of all pages captured so far
+            success = PDFGenerator.assemble_pdf_from_images(
+                image_paths=self._live_session_pdf_images,
+                output_pdf_path=session_path,
+                barcode_value=None,       # No barcode stamp on draft; applied at finalize
+                stamp_barcode=False,
+                inbuilt_barcode=None,
+                template_config=tpl,
+                barcode_config=bc_cfg
             )
 
-    def _compile_live_booklet(self):
+            if row < self.table_live_pages.rowCount():
+                if success:
+                    ok_item = QTableWidgetItem(f"🟢 Written (p{scan_idx})")
+                    ok_item.setForeground(QColor("#22c55e"))
+                    self.table_live_pages.setItem(row, 5, ok_item)
+                    self.lbl_live_pdf_status.setText(
+                        f"🟢 PDF updated — {pages_so_far} page(s) written to draft PDF"
+                    )
+                else:
+                    err_item = QTableWidgetItem("⚠ Write failed")
+                    err_item.setForeground(QColor("#ef4444"))
+                    self.table_live_pages.setItem(row, 5, err_item)
+                    self.lbl_live_pdf_status.setText(
+                        f"⚠ Failed to write page {scan_idx} to PDF. Check output folder permissions."
+                    )
+        except Exception as e:
+            if row < self.table_live_pages.rowCount():
+                err_item = QTableWidgetItem(f"⚠ Error")
+                err_item.setForeground(QColor("#ef4444"))
+                err_item.setToolTip(str(e))
+                self.table_live_pages.setItem(row, 5, err_item)
+            self.lbl_live_pdf_status.setText(f"⚠ PDF write error: {e}")
+
+    def _auto_finalize_live_pdf(self):
+        """Called automatically when all expected pages are scanned. Prompts the user to finalize."""
+        if not getattr(self, "_live_session_active", False):
+            return
+        tpl = self._get_active_template_config()
+        total_exp = int(tpl.get("total_pages", 32))
+        reply = QMessageBox.question(
+            self,
+            "📑 All Pages Scanned",
+            f"All {total_exp} pages have been scanned and the draft PDF has been built on the go!\n\n"
+            "Finalize now? This will:\n"
+            "  • Stamp the tracking barcode onto every page\n"
+            "  • Validate the complete booklet\n"
+            "  • Save the final PDF and log to audit records\n\n"
+            "Click Yes to finalize, or No to scan more pages first.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self._compile_live_booklet(auto_finalize=True)
+
+    def _compile_live_booklet(self, auto_finalize: bool = False):
+        """Finalizes the live booklet: stamps barcode, validates, saves final PDF, logs to DB."""
         if not self.live_booklet_images:
             QMessageBox.warning(self, "No Pages", "No scanned pages in current booklet.")
             return
 
         out_dir = self.txt_config_output_folder.text().strip()
         proj_id = str(self.combo_project_select.currentData() or "1")
-        paper_id = str(self.combo_paper_code.currentData() or "1") if hasattr(self, 'combo_paper_code') else "1"
-        
+        paper_id_raw = self.combo_paper_code.currentData() if hasattr(self, 'combo_paper_code') else None
+        paper_id = str(paper_id_raw or "1")
+
         bc_cfg = self._get_active_barcode_config()
         pfx = bc_cfg.get("Prefix", "EXAM2026")
         tpl = self._get_active_template_config()
@@ -2425,10 +3085,20 @@ class OSMScannerView(QWidget):
         except Exception as e:
             QMessageBox.critical(self, "Output Directory Error", f"Cannot create output directory:\n{proj_dir}\n\nError: {e}")
             return
+
+        # Use the session's draft PDF path if available, otherwise generate final path
+        session_path = getattr(self, "_live_session_pdf_path", None)
         out_pdf_path = os.path.join(proj_dir, f"{final_bc}.pdf")
 
+        # If on-the-go images list is populated use it; otherwise use the booklet images directly
+        images_to_finalize = getattr(self, "_live_session_pdf_images", None) or self.live_booklet_images
+
+        # Update status
+        self.lbl_live_pdf_status.setText(f"⏳ Finalizing PDF — stamping barcode '{final_bc}' onto all pages...")
+        self.live_pdf_status_bar.setVisible(True)
+
         success = PDFGenerator.assemble_pdf_from_images(
-            image_paths=self.live_booklet_images,
+            image_paths=images_to_finalize,
             output_pdf_path=out_pdf_path,
             barcode_value=final_bc,
             stamp_barcode=True,
@@ -2437,34 +3107,65 @@ class OSMScannerView(QWidget):
             barcode_config=bc_cfg
         )
 
+        # Remove draft PDF if finalized to a different path
+        if success and session_path and session_path != out_pdf_path:
+            try:
+                if os.path.exists(session_path):
+                    os.remove(session_path)
+            except Exception:
+                pass
+
         if success:
-            proj_id = self.combo_project.currentData() if hasattr(self, 'combo_project') else None
-            paper_id = self.combo_paper_code.currentData() if hasattr(self, 'combo_paper_code') else None
             self.db.insert_pdf_record(
                 pdf_name=f"{final_bc}.pdf",
                 pdf_location=os.path.abspath(out_pdf_path),
                 generated_barcode=final_bc,
                 inbuilt_barcode=self.live_candidate_barcode,
-                total_pages=len(self.live_booklet_images),
-                status="VALID",
+                total_pages=len(images_to_finalize),
+                status="pending",
                 project_id=proj_id,
-                projectpaperid=paper_id,
-                paper_id=paper_id,
-                project_paper_id=paper_id
+                projectpaperid=paper_id_raw,
+                paper_id=paper_id_raw,
+                project_paper_id=paper_id_raw
             )
             self._refresh_records()
-            QMessageBox.information(self, "PDF Created", f"Successfully created and logged:\n{out_pdf_path}")
+            self.lbl_live_pdf_status.setText(f"✅ PDF finalized and saved: {out_pdf_path}")
+            QMessageBox.information(
+                self, "PDF Created",
+                f"✅ Booklet PDF successfully finalized!\n\n"
+                f"File: {out_pdf_path}\n"
+                f"Pages: {len(images_to_finalize)}\n"
+                f"Barcode: {final_bc}\n\n"
+                "The record has been logged to PDF Audit Records."
+            )
             self._reset_live_booklet()
         else:
+            self.lbl_live_pdf_status.setText("⚠ PDF finalization failed. Check output folder and try again.")
             QMessageBox.critical(self, "Error", "Failed to assemble live booklet PDF.")
 
     def _reset_live_booklet(self):
+        """Resets all live booklet and scan session state."""
         self.live_booklet_images.clear()
         self.live_candidate_barcode = None
         self.table_live_pages.setRowCount(0)
+
+        # Clear session state
+        self._live_session_active = False
+        self._live_session_pdf_path = None
+        self._live_session_pdf_images = []
+
         tpl = self._get_active_template_config()
         self.lbl_live_counter.setText(f"<b>Progress:</b> 0 / {tpl.get('total_pages', 32)} Pages")
-        self.lbl_live_status.setText("<b>Booklet Status:</b> Idle (Ready for page scans)")
+        self.lbl_live_status.setText("<b>Booklet Status:</b> Idle — configure project and start a new session")
+
+        # Hide PDF status bar
+        self.live_pdf_status_bar.setVisible(False)
+
+        # Disable finalize button
+        self.btn_compile_live.setEnabled(False)
+
+        # Refresh configuration banner
+        self._update_live_config_banner()
 
     # -------------------------------------------------------------
     # Records & Traceability
@@ -2490,9 +3191,14 @@ class OSMScannerView(QWidget):
             self.table_records.setItem(row, 3, QTableWidgetItem(str(r.get("inbuilt_barcode") or "-")))
             self.table_records.setItem(row, 4, QTableWidgetItem(str(r.get("total_pages", ""))))
 
-            st = r.get("status", "VALID")
+            st = r.get("status") or "pending"
             st_item = QTableWidgetItem(st)
-            st_item.setForeground(QColor("#22c55e") if st == "VALID" else QColor("#ef4444"))
+            if st.lower() == "valid":
+                st_item.setForeground(QColor("#22c55e"))
+            elif st.lower() == "pending":
+                st_item.setForeground(QColor("#f59e0b"))
+            else:
+                st_item.setForeground(QColor("#ef4444"))
             self.table_records.setItem(row, 5, st_item)
 
             self.table_records.setItem(row, 6, QTableWidgetItem(str(r.get("created_at", ""))))

@@ -407,6 +407,41 @@ class PDFGenerator:
         return img
 
     @classmethod
+    def is_page_in_target_range(cls, p_num: int, target_spec: str, total_pages: int = 32) -> bool:
+        if not target_spec or str(target_spec).strip().upper() in ("ALL", "ALL PAGES", "*", ""):
+            return True
+        spec = str(target_spec).strip().upper()
+        if spec in ("1", "COVER", "COVER PAGE"):
+            return p_num == 1
+        if spec in ("2+", "CONTENT", "CONTENT PAGES"):
+            return p_num >= 2
+        for part in spec.replace(";", ",").split(","):
+            part = part.strip()
+            if not part:
+                continue
+            if "-" in part:
+                try:
+                    s, e = part.split("-", 1)
+                    if int(s) <= p_num <= int(e):
+                        return True
+                except ValueError:
+                    pass
+            elif part.endswith("+"):
+                try:
+                    s = int(part[:-1])
+                    if p_num >= s:
+                        return True
+                except ValueError:
+                    pass
+            else:
+                try:
+                    if int(part) == p_num:
+                        return True
+                except ValueError:
+                    pass
+        return False
+
+    @classmethod
     def assemble_pdf_from_images(
         cls,
         image_paths: List[str],
@@ -439,6 +474,7 @@ class PDFGenerator:
         eff_dpi = dpi if dpi is not None else int(template_config.get("dpi", 300) or 300)
         eff_quality = quality if quality is not None else int(template_config.get("quality", 90) or 90)
         eff_brightness = brightness if brightness is not None else int(template_config.get("brightness", 0) or 0)
+        eff_brightness_pages = template_config.get("brightness_pages", "ALL") or "ALL"
 
         stamp_pos = barcode_config.get("Position", "TOP_RIGHT")
         b_type = barcode_config.get("BarcodeType", "Code 128")
@@ -466,13 +502,14 @@ class PDFGenerator:
 
                 for idx, img_path in enumerate(image_paths):
                     p_num = idx + 1
-                    needs_tf = cls._needs_transforms(template_config, p_num) or (eff_brightness != 0) or (eff_dpi and eff_dpi != 300)
+                    apply_bright_this_p = (eff_brightness != 0) and cls.is_page_in_target_range(p_num, eff_brightness_pages, total_p)
+                    needs_tf = cls._needs_transforms(template_config, p_num) or apply_bright_this_p or (eff_dpi and eff_dpi != 300)
 
                     if needs_tf and cv2 is not None and os.path.exists(img_path):
                         raw_img = cv2.imdecode(np.fromfile(img_path, dtype=np.uint8), cv2.IMREAD_COLOR)
                         if raw_img is not None:
                             processed_img = cls.apply_image_transforms(raw_img, template_config, page_idx=p_num)
-                            if eff_brightness != 0:
+                            if apply_bright_this_p:
                                 from czur_app.czur_image_processor import CZURImageProcessor
                                 processed_img = CZURImageProcessor.adjust_brightness_contrast(processed_img, brightness=eff_brightness)
                             if eff_dpi and eff_dpi > 0 and eff_dpi != 300:

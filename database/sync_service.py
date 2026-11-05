@@ -690,6 +690,11 @@ class DatabaseSyncService:
             if not r:
                 return False
 
+            # When sync_status is 1 then don't update the table
+            if int(r.get("sync_status") or 0) == 1:
+                logger.debug(f"push_single_record_to_scripts: record {record_id} already has sync_status=1; skipping update.")
+                return True
+
             peer_conn = self.get_peer_connection()
             peer_cur = peer_conn.cursor(dictionary=True)
             scripts_tbl = self._resolve_server_scripts_table(peer_cur)
@@ -698,6 +703,10 @@ class DatabaseSyncService:
             gen_bc = (r.get("generated_barcode") or "").strip()
             if not gen_bc:
                 return False
+
+            # Default status to pending instead of VALID
+            r_status = (r.get("status") or "").strip()
+            status_to_push = "pending" if (not r_status or r_status.upper() == "VALID") else r_status
 
             peer_cur.execute(f"""
             INSERT INTO `{scripts_tbl}` (
@@ -718,7 +727,7 @@ class DatabaseSyncService:
                 paper_id,
                 r.get("project_id", 1),
                 r.get("pdf_location", ""),
-                r.get("status", "VALID"),
+                status_to_push,
                 r.get("created_at") or datetime.datetime.now()
             ))
             peer_conn.commit()
@@ -1005,6 +1014,14 @@ class DatabaseSyncService:
 
     def _sync_template_configuration(self, loc_cur, peer_cur) -> Tuple[int, int]:
         pulled, pushed = 0, 0
+        for cur in (loc_cur, peer_cur):
+            try:
+                cur.execute("SHOW COLUMNS FROM template_configuration LIKE 'brightness_pages'")
+                if not cur.fetchone():
+                    cur.execute("ALTER TABLE template_configuration ADD COLUMN brightness_pages VARCHAR(100) DEFAULT 'ALL'")
+            except Exception:
+                pass
+
         peer_cur.execute("SELECT * FROM template_configuration")
         for t in peer_cur.fetchall():
             # In peer, column might be barcode_availability or barcode_position
@@ -1013,9 +1030,9 @@ class DatabaseSyncService:
             INSERT INTO template_configuration (
                 template_id, template_name, barcode_dimensions, page_dimension, page_no_position,
                 barcode_position, total_pages, page_range, has_barcode, has_page_number,
-                skip_pages, blur_area, blur_pages_count, status, created_at, updated_at
+                skip_pages, blur_area, blur_pages_count, dpi, quality, brightness, brightness_pages, status, created_at, updated_at
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON DUPLICATE KEY UPDATE
             template_name = VALUES(template_name), barcode_dimensions = VALUES(barcode_dimensions),
             page_dimension = VALUES(page_dimension), page_no_position = VALUES(page_no_position),
@@ -1023,13 +1040,16 @@ class DatabaseSyncService:
             page_range = VALUES(page_range), has_barcode = VALUES(has_barcode),
             has_page_number = VALUES(has_page_number), skip_pages = VALUES(skip_pages),
             blur_area = VALUES(blur_area), blur_pages_count = VALUES(blur_pages_count),
+            dpi = VALUES(dpi), quality = VALUES(quality), brightness = VALUES(brightness),
+            brightness_pages = VALUES(brightness_pages),
             status = VALUES(status), updated_at = VALUES(updated_at)
             """, (
                 t["template_id"], t["template_name"], t.get("barcode_dimensions"),
                 t.get("page_dimension"), t.get("page_no_position"), bc_pos,
                 t.get("total_pages", 32), t.get("page_range"), t.get("has_barcode", 1),
                 t.get("has_page_number", 1), t.get("skip_pages", 0), t.get("blur_area"),
-                t.get("blur_pages_count", 0), t.get("status", 1), t.get("created_at"), t.get("updated_at")
+                t.get("blur_pages_count", 0), t.get("dpi", 300), t.get("quality", 90),
+                t.get("brightness", 0), t.get("brightness_pages", "ALL"), t.get("status", 1), t.get("created_at"), t.get("updated_at")
             ))
             if loc_cur.rowcount > 0:
                 pulled += 1
@@ -1041,9 +1061,9 @@ class DatabaseSyncService:
             INSERT INTO template_configuration (
                 template_id, template_name, barcode_dimensions, page_dimension, page_no_position,
                 barcode_availability, total_pages, page_range, has_barcode, has_page_number,
-                skip_pages, blur_area, blur_pages_count, status, created_at, updated_at
+                skip_pages, blur_area, blur_pages_count, dpi, quality, brightness, brightness_pages, status, created_at, updated_at
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON DUPLICATE KEY UPDATE
             template_name = VALUES(template_name), barcode_dimensions = VALUES(barcode_dimensions),
             page_dimension = VALUES(page_dimension), page_no_position = VALUES(page_no_position),
@@ -1051,13 +1071,16 @@ class DatabaseSyncService:
             page_range = VALUES(page_range), has_barcode = VALUES(has_barcode),
             has_page_number = VALUES(has_page_number), skip_pages = VALUES(skip_pages),
             blur_area = VALUES(blur_area), blur_pages_count = VALUES(blur_pages_count),
+            dpi = VALUES(dpi), quality = VALUES(quality), brightness = VALUES(brightness),
+            brightness_pages = VALUES(brightness_pages),
             status = VALUES(status), updated_at = VALUES(updated_at)
             """, (
                 t["template_id"], t["template_name"], t.get("barcode_dimensions"),
                 t.get("page_dimension"), t.get("page_no_position"), bc_pos,
                 t.get("total_pages", 32), t.get("page_range"), t.get("has_barcode", 1),
                 t.get("has_page_number", 1), t.get("skip_pages", 0), t.get("blur_area"),
-                t.get("blur_pages_count", 0), t.get("status", 1), t.get("created_at"), t.get("updated_at")
+                t.get("blur_pages_count", 0), t.get("dpi", 300), t.get("quality", 90),
+                t.get("brightness", 0), t.get("brightness_pages", "ALL"), t.get("status", 1), t.get("created_at"), t.get("updated_at")
             ))
             if peer_cur.rowcount > 0:
                 pushed += 1
@@ -1226,7 +1249,8 @@ class DatabaseSyncService:
                 pdf_name = os.path.basename(clean_url) if clean_url else (f"{gen_bc}.pdf" if gen_bc else f"script_{sc.get('Id')}.pdf")
                 proj_id = sc.get("ProjectId") or 1
                 ppid = sc.get("ProjectPaperId") or 1
-                status = sc.get("Status") or "VALID"
+                raw_status = (sc.get("Status") or "").strip()
+                status = "pending" if (not raw_status or raw_status.upper() == "VALID") else raw_status
                 total_pages = sc.get("TotalPages") or 0
                 created_at = sc.get("CreatedAt") or datetime.datetime.now()
                 pdf_id = sc.get("Id")
@@ -1234,13 +1258,13 @@ class DatabaseSyncService:
                 # Match by generated barcode, pdf_id, or inbuilt barcode
                 row_match = None
                 if gen_bc:
-                    loc_cur.execute("SELECT id FROM pdf_records WHERE generated_barcode = %s LIMIT 1", (gen_bc,))
+                    loc_cur.execute("SELECT id, sync_status, status FROM pdf_records WHERE generated_barcode = %s LIMIT 1", (gen_bc,))
                     row_match = loc_cur.fetchone()
                 if not row_match and pdf_id:
-                    loc_cur.execute("SELECT id FROM pdf_records WHERE pdf_id = %s LIMIT 1", (str(pdf_id),))
+                    loc_cur.execute("SELECT id, sync_status, status FROM pdf_records WHERE pdf_id = %s LIMIT 1", (str(pdf_id),))
                     row_match = loc_cur.fetchone()
                 if not row_match and inbuilt_bc and not gen_bc:
-                    loc_cur.execute("SELECT id FROM pdf_records WHERE inbuilt_barcode = %s LIMIT 1", (inbuilt_bc,))
+                    loc_cur.execute("SELECT id, sync_status, status FROM pdf_records WHERE inbuilt_barcode = %s LIMIT 1", (inbuilt_bc,))
                     row_match = loc_cur.fetchone()
 
                 if not row_match:
@@ -1257,13 +1281,18 @@ class DatabaseSyncService:
                     if loc_cur.rowcount > 0:
                         pulled += 1
                 else:
-                    # Update status, clean url, project id, etc.
+                    # When sync_status is 1 then don't update the table
+                    if int(row_match.get("sync_status") or 0) == 1:
+                        logger.debug(f"Skipping update for pdf_records id={row_match['id']}: sync_status is 1")
+                        continue
+
+                    # Update status, clean url, project id, etc. ONLY when sync_status != 1
                     loc_cur.execute("""
                     UPDATE pdf_records
                     SET project_id = COALESCE(%s, project_id),
                         projectpaperid = COALESCE(%s, projectpaperid),
                         pdf_location = COALESCE(NULLIF(%s, ''), pdf_location),
-                        status = COALESCE(%s, status),
+                        status = COALESCE(%s, status, 'pending'),
                         pdf_id = COALESCE(%s, pdf_id),
                         sync_status = 1,
                         synced_at = NOW()
@@ -1289,6 +1318,8 @@ class DatabaseSyncService:
                     if not peer_cur.fetchone():
                         p_paper = pr.get("projectpaperid") or pr.get("paper_id") or 1
                         p_proj = pr.get("project_id") or 1
+                        pr_status = (pr.get("status") or "").strip()
+                        status_to_push = "pending" if (not pr_status or pr_status.upper() == "VALID") else pr_status
                         peer_cur.execute(f"""
                         INSERT INTO `{scripts_tbl}` (
                             InBuiltBarcode, GeneratedBarcode, ProjectPaperId, ProjectId, CleanPdfUrl,
@@ -1308,7 +1339,7 @@ class DatabaseSyncService:
                             p_paper,
                             p_proj,
                             pr.get("pdf_location", ""),
-                            pr.get("status", "VALID"),
+                            status_to_push,
                             pr.get("created_at") or datetime.datetime.now()
                         ))
         except Exception as ex_pr_mig:
@@ -1330,9 +1361,10 @@ class DatabaseSyncService:
 
         loc_cur.execute("SELECT * FROM pdf_records")
         all_local = loc_cur.fetchall()
+        # Strictly ignore records where sync_status is 1: when sync_status is 1 don't update or push
         unsynced_local = [
             r for r in all_local
-            if (r.get("sync_status") in (0, None)) or (r.get("generated_barcode") and r["generated_barcode"].strip() not in peer_gen_barcodes)
+            if int(r.get("sync_status") or 0) != 1
         ]
 
         for r in unsynced_local:
@@ -1340,6 +1372,9 @@ class DatabaseSyncService:
             gen_bc = (r.get("generated_barcode") or "").strip()
             if not gen_bc:
                 continue
+
+            r_status = (r.get("status") or "").strip()
+            status_to_push = "pending" if (not r_status or r_status.upper() == "VALID") else r_status
 
             rec_pushed = False
 
@@ -1364,7 +1399,7 @@ class DatabaseSyncService:
                     paper_id,
                     r.get("project_id", 1),
                     r.get("pdf_location", ""),
-                    r.get("status", "VALID"),
+                    status_to_push,
                     r.get("created_at") or datetime.datetime.now()
                 ))
                 rec_pushed = True
