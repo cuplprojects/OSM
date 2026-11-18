@@ -8,7 +8,7 @@ import json
 import logging
 import os
 import sys
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Callable
 
 logger = logging.getLogger("CZUR_DLL_Bridge")
 
@@ -26,6 +26,8 @@ class CZURDLLBridge:
         self.auth_dll = None
         self.scan_dll = None
         self.ocr_dll = None
+        self._action_cb_ref = None
+        self._action_user_cb = None
         
         self._init_dlls()
 
@@ -141,11 +143,57 @@ class CZURDLLBridge:
             params["output_path"] = output_path
         return self._call_json_func("czur_sdk_private_device_capture_json", params)
 
-    def start_video(self, device_id: str, format_name: str = "mjpeg") -> Dict[str, Any]:
-        return self._call_json_func("czur_sdk_private_video_start_json", {"device_id": device_id, "format": format_name})
+    def start_video(self, device_id: str, format_name: str = "mjpeg", stream_id: str = "czur_main_stream") -> Dict[str, Any]:
+        return self._call_json_func(
+            "czur_sdk_private_video_start_json",
+            {"device_id": device_id, "stream_id": stream_id, "format": format_name},
+        )
 
     def stop_video(self, device_id: str) -> Dict[str, Any]:
         return self._call_json_func("czur_sdk_private_video_stop_json", {"device_id": device_id})
+
+    def register_action_event_callback(self, callback: Optional[Callable[[Dict[str, Any]], None]]) -> bool:
+        """Register a native C callback for CZUR hardware button / hardgrab action events."""
+        if not self.provider_dll or not hasattr(self.provider_dll, "czur_sdk_private_device_action_event_set_callback"):
+            return False
+        try:
+            cb_type = ctypes.CFUNCTYPE(None, ctypes.c_char_p, ctypes.c_void_p)
+            fn = self.provider_dll.czur_sdk_private_device_action_event_set_callback
+            fn.argtypes = [cb_type, ctypes.c_void_p]
+            fn.restype = None
+
+            if callback is None:
+                fn(ctypes.cast(None, cb_type), None)
+                self._action_cb_ref = None
+                self._action_user_cb = None
+                return True
+
+            self._action_user_cb = callback
+
+            def _c_handler(json_bytes, _user_data):
+                try:
+                    raw = json_bytes.decode("utf-8", errors="ignore") if json_bytes else "{}"
+                    payload = json.loads(raw) if raw.strip() else {}
+                except Exception:
+                    payload = {"raw": str(json_bytes)}
+                cb = self._action_user_cb
+                if cb:
+                    try:
+                        cb(payload)
+                    except Exception as exc:
+                        logger.error(f"Action event callback handler error: {exc}")
+
+            self._action_cb_ref = cb_type(_c_handler)
+            fn(self._action_cb_ref, None)
+            logger.info("Registered CZUR native hardware action_event callback.")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to register action_event callback: {e}")
+            return False
+
+    def clear_action_event_callback(self) -> None:
+        """Unregister the native CZUR hardware action event callback."""
+        self.register_action_event_callback(None)
 
     def detect_barcode(self, image_path: str) -> Dict[str, Any]:
         return self._call_json_func("czur_sdk_private_recognition_barcode_detect_json", {"image_path": image_path})

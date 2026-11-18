@@ -29,28 +29,43 @@ class FileLoader:
         ext = os.path.splitext(filepath)[1].lower()
         if ext not in VALID_IMAGE_EXTENSIONS:
             return False
+        if os.path.islink(filepath):
+            return False
         if not os.path.isfile(filepath):
             return False
-        # Optional quick size check
+
+        # File write stability & integrity check to avoid reading truncated scans (H7)
         try:
-            return os.path.getsize(filepath) > 100
-        except Exception:
+            size = os.path.getsize(filepath)
+            if size < 100:
+                return False
+            with open(filepath, "rb") as f:
+                header = f.read(16)
+                if len(header) < 16:
+                    return False
+                f.seek(max(0, size - 16))
+                footer = f.read(16)
+                if not footer:
+                    return False
+            return True
+        except (IOError, OSError, PermissionError):
             return False
 
     @staticmethod
     def get_booklet_images(folder_path: str) -> List[str]:
         """
         Returns naturally sorted list of image file paths inside a booklet folder.
+        Symlinks are strictly ignored to prevent directory traversal outside batch folder.
         """
-        if not os.path.isdir(folder_path):
-            logger.warning(f"Invalid directory: {folder_path}")
+        if not os.path.isdir(folder_path) or os.path.islink(folder_path):
+            logger.warning(f"Invalid or symlinked directory: {folder_path}")
             return []
 
         images = []
-        for root, _, files in os.walk(folder_path):
+        for root, _, files in os.walk(folder_path, followlinks=False):
             for file in files:
                 full_path = os.path.join(root, file)
-                if FileLoader.is_valid_image(full_path):
+                if not os.path.islink(full_path) and FileLoader.is_valid_image(full_path):
                     images.append(full_path)
 
         # Natural sort based on filename

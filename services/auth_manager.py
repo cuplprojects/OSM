@@ -4,6 +4,7 @@ Maintains current user session, role verification, and granular permission check
 """
 
 import logging
+import time
 from typing import Dict, Any, List, Optional, Callable, Set
 
 from database.connection import get_db_connection
@@ -17,6 +18,9 @@ class AuthManager:
     def __init__(self):
         self._current_user: Optional[Dict[str, Any]] = None
         self._listeners: List[Callable[[Optional[Dict[str, Any]]], None]] = []
+        self._failed_attempts: Dict[str, List[float]] = {}
+        self._lockout_window: float = 60.0
+        self._max_failed_attempts: int = 5
 
     @classmethod
     def get_instance(cls) -> "AuthManager":
@@ -49,28 +53,42 @@ class AuthManager:
 
     def login(self, email_or_username: str, password: str) -> tuple[bool, str, Optional[Dict[str, Any]]]:
         """
-        Authenticates user against DatabaseManager.
+        Authenticates user against DatabaseManager with rate limiting and sanitized error reporting (H10).
         Returns (success, message, user_dict).
         """
         if not email_or_username or not password:
             return False, "Please enter both Email/Username and Password.", None
 
+        clean_key = email_or_username.strip().lower()
+        now = time.time()
+        # Prune older attempts and check lockout threshold
+        attempts = [t for t in self._failed_attempts.get(clean_key, []) if now - t < self._lockout_window]
+        self._failed_attempts[clean_key] = attempts
+        if len(attempts) >= self._max_failed_attempts:
+            remaining = int(self._lockout_window - (now - attempts[0]))
+            return False, f"Too many failed login attempts. Account temporarily locked for {max(remaining, 1)}s.", None
+
         try:
             db = get_db_connection()
             user = db.authenticate_user(email_or_username, password)
             if not user:
+                self._failed_attempts[clean_key].append(now)
                 return False, "Invalid username or password. Please check your credentials.", None
 
             if not user.get("IsActive", True):
                 return False, "Account is disabled. Please contact your administrator.", None
 
+            # Reset failed attempts counter on successful login
+            self._failed_attempts.pop(clean_key, None)
             self._current_user = user
             logger.info(f"User '{user.get('Name')}' ({user.get('RoleName')}) logged in successfully.")
             self._notify_listeners()
             return True, "Login successful.", user
         except Exception as e:
-            logger.error(f"Login authentication error: {e}")
-            return False, f"Authentication error: {str(e)}", None
+            self._failed_attempts[clean_key].append(now)
+            logger.error(f"Login authentication internal exception: {e}")
+            # Sanitize error output to prevent leaking database exception text to UI
+            return False, "Authentication service error. Please verify database connectivity.", None
 
     def logout(self):
         """Clears current active user session."""
@@ -166,23 +184,26 @@ class AuthManager:
     def is_admin(self) -> bool:
         if not self._current_user:
             return False
-        role = str(self._current_user.get("RoleName", "")).lower()
-        ut = str(self._current_user.get("UserType", "")).lower()
-        return "admin" in role or "admin" in ut
+        role = str(self._current_user.get("RoleName", "")).strip().lower()
+        ut = str(self._current_user.get("UserType", "")).strip().lower()
+        admin_roles = {"admin", "administrator", "system administrator"}
+        return role in admin_roles or ut in admin_roles
 
     def is_operator(self) -> bool:
         if not self._current_user:
             return False
-        role = str(self._current_user.get("RoleName", "")).lower()
-        ut = str(self._current_user.get("UserType", "")).lower()
-        return "operator" in role or "operator" in ut
+        role = str(self._current_user.get("RoleName", "")).strip().lower()
+        ut = str(self._current_user.get("UserType", "")).strip().lower()
+        op_roles = {"operator", "scanner operator"}
+        return role in op_roles or ut in op_roles
 
     def is_coordinator(self) -> bool:
         if not self._current_user:
             return False
-        role = str(self._current_user.get("RoleName", "")).lower()
-        ut = str(self._current_user.get("UserType", "")).lower()
-        return "coord" in role or "coord" in ut
+        role = str(self._current_user.get("RoleName", "")).strip().lower()
+        ut = str(self._current_user.get("UserType", "")).strip().lower()
+        coord_roles = {"coordinator", "exam coordinator"}
+        return role in coord_roles or ut in coord_roles
 
     def get_display_name(self) -> str:
         if not self._current_user:

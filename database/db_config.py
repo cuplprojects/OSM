@@ -9,11 +9,32 @@ logger = logging.getLogger("OSM_DB")
 CONFIG_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(CONFIG_DIR, "db_config.json")
 
+# Automatically load environment variables from project .env if present
+def _load_env_file():
+    env_path = os.path.abspath(os.path.join(CONFIG_DIR, "..", ".env"))
+    if os.path.exists(env_path):
+        try:
+            with open(env_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    k = k.strip()
+                    v = v.strip().strip("'\"")
+                    if k and k not in os.environ:
+                        os.environ[k] = v
+        except Exception as e:
+            logger.debug(f"Could not load .env file: {e}")
+
+_load_env_file()
+
+# Safe defaults without hardcoded secrets (fail closed if not configured)
 DEFAULT_DB_CONFIG: Dict[str, Any] = {
-    "host": os.environ.get("OSM_DB_HOST", "192.168.1.27"),
+    "host": os.environ.get("OSM_DB_HOST", ""),
     "port": int(os.environ.get("OSM_DB_PORT", 3306)),
-    "user": os.environ.get("OSM_DB_USER", "VM5"),
-    "password": os.environ.get("OSM_DB_PASSWORD", "MARKS@123a"),
+    "user": os.environ.get("OSM_DB_USER", ""),
+    "password": os.environ.get("OSM_DB_PASSWORD", ""),
     "database": os.environ.get("OSM_DB_NAME", "osm_desktop"),
     # Duplex Sync Peer Configuration
     "sync_target_database": os.environ.get("OSM_SYNC_TARGET_DB", "osm"),
@@ -30,24 +51,30 @@ DB_CONFIG: Dict[str, Any] = dict(DEFAULT_DB_CONFIG)
 
 SERVER_DB_CONFIG: Dict[str, Any] = {
     # Server / Evaluation Database Connection (where the 'scripts' table resides)
-    "host": os.environ.get("OSM_SERVER_DB_HOST", "192.168.1.27"),
+    "host": os.environ.get("OSM_SERVER_DB_HOST", ""),
     "port": int(os.environ.get("OSM_SERVER_DB_PORT", 3306)),
-    "user": os.environ.get("OSM_SERVER_DB_USER", "VM5"),
-    "password": os.environ.get("OSM_SERVER_DB_PASSWORD", "MARKS@123a"),
+    "user": os.environ.get("OSM_SERVER_DB_USER", ""),
+    "password": os.environ.get("OSM_SERVER_DB_PASSWORD", ""),
     "database": os.environ.get("OSM_SERVER_DB_NAME", "osm"),
 }
 
 
 def _update_server_db_config(cfg: Dict[str, Any]):
-    SERVER_DB_CONFIG["host"] = cfg.get("sync_target_host") or cfg.get("host", "192.168.1.27")
+    SERVER_DB_CONFIG["host"] = cfg.get("sync_target_host") or cfg.get("host", "")
     SERVER_DB_CONFIG["port"] = int(cfg.get("sync_target_port") or cfg.get("port", 3306))
-    SERVER_DB_CONFIG["user"] = cfg.get("sync_target_user") or cfg.get("user", "VM5")
-    SERVER_DB_CONFIG["password"] = cfg.get("sync_target_password") or cfg.get("password", "MARKS@123a")
+    SERVER_DB_CONFIG["user"] = cfg.get("sync_target_user") or cfg.get("user", "")
+    SERVER_DB_CONFIG["password"] = cfg.get("sync_target_password") or cfg.get("password", "")
     SERVER_DB_CONFIG["database"] = cfg.get("sync_target_database") or ("osm" if cfg.get("database") == "osm_desktop" else "osm_desktop")
 
 
+def is_db_configured() -> bool:
+    """Returns True if database connection parameters are configured."""
+    return bool(DB_CONFIG.get("host") and DB_CONFIG.get("user"))
+
+
 def load_db_config() -> Dict[str, Any]:
-    """Loads database connection configuration from disk, environment, or defaults."""
+    """Loads database connection configuration from disk, environment, or safe defaults."""
+    _load_env_file()
     config = dict(DEFAULT_DB_CONFIG)
 
     # 1. Try loading from JSON configuration file
@@ -81,8 +108,8 @@ def load_db_config() -> Dict[str, Any]:
             if saved_host:
                 config["host"] = str(saved_host)
                 config["port"] = int(qsettings.value("port", 3306))
-                config["user"] = str(qsettings.value("user", "VM5"))
-                config["password"] = str(qsettings.value("password", "MARKS@123a"))
+                config["user"] = str(qsettings.value("user", ""))
+                config["password"] = str(qsettings.value("password", ""))
                 config["database"] = str(qsettings.value("database", "osm_desktop"))
                 config["sync_target_database"] = str(qsettings.value("sync_target_database", "osm"))
                 config["auto_sync_enabled"] = bool(qsettings.value("auto_sync_enabled", True))
@@ -109,9 +136,9 @@ def save_db_config(new_config: Dict[str, Any]) -> bool:
             peer_db = "osm" if active_db == "osm_desktop" else "osm_desktop"
 
         clean_config = {
-            "host": str(new_config.get("host", DB_CONFIG.get("host", "192.168.1.27"))).strip(),
+            "host": str(new_config.get("host", DB_CONFIG.get("host", ""))).strip(),
             "port": int(new_config.get("port", DB_CONFIG.get("port", 3306))),
-            "user": str(new_config.get("user", DB_CONFIG.get("user", "VM5"))).strip(),
+            "user": str(new_config.get("user", DB_CONFIG.get("user", ""))).strip(),
             "password": str(new_config.get("password", DB_CONFIG.get("password", ""))),
             "database": active_db,
             "sync_target_database": peer_db,

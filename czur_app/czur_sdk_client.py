@@ -4,8 +4,10 @@ Communicates with CZUR Open SDK daemon (ports 17090 / 17091)
 """
 
 import asyncio
+import gc
 import json
 import logging
+import sys
 import threading
 import time
 from typing import Callable, Dict, Any, List, Optional
@@ -562,22 +564,21 @@ class CZURSDKClient(QObject):
     # Direct Camera Fallback (DirectShow / OpenCV)
     # -------------------------------------------------------------
     def start_cv_camera(self, camera_index: int = 0, width: int = 1920, height: int = 1080):
-        """Start local OpenCV DirectShow camera capture if SDK daemon is not used."""
+        """Start local DirectShow camera capture (with Still-Pin hardware button listener if available)."""
         if self._cv_running:
             self.stop_cv_camera()
             time.sleep(0.1)
         self._cv_running = True
-        self._cv_thread = threading.Thread(target=self._cv_camera_loop, args=(camera_index, width, height), daemon=True)
+        self._cv_thread = threading.Thread(
+            target=self._camera_worker_entry,
+            args=(camera_index, width, height),
+            daemon=True,
+            name="CZUR_Camera_Worker",
+        )
         self._cv_thread.start()
 
     def stop_cv_camera(self):
         self._cv_running = False
-        if self._cv_capture:
-            try:
-                self._cv_capture.release()
-            except Exception:
-                pass
-            self._cv_capture = None
         if self._cv_thread and self._cv_thread.is_alive():
             try:
                 self._cv_thread.join(timeout=0.5)
@@ -585,31 +586,186 @@ class CZURSDKClient(QObject):
                 pass
             self._cv_thread = None
 
+    def _camera_worker_entry(self, camera_index: int, width: int, height: int):
+        """Run OpenCV DirectShow camera loop with rising-edge shutter-pulse button detection."""
+        if self._cv_running:
+            self._cv_camera_loop(camera_index, width, height)
+
+    def _run_pygrabber_dshow(self, camera_index: int, width: int, height: int) -> bool:
+        """
+        Run DirectShow FilterGraph with both Capture Pin (live preview) and Still Pin
+        (CZUR physical USB button) connected so pressing the button never freezes the stream.
+        """
+        import comtypes
+        from comtypes import GUID, client
+        from pygrabber.dshow_graph import FilterGraph, Render, SampleGrabber, SampleGrabberCallback
+        from pygrabber.dshow_ids import MediaSubtypes, MediaTypes, clsids
+        from pygrabber.dshow_core import qedit
+
+        comtypes.CoInitialize()
+        graph = None
+        try:
+            graph = FilterGraph()
+            devices = graph.get_input_devices()
+            if camera_index < 0 or camera_index >= len(devices):
+                return False
+
+            graph.add_video_input_device(camera_index)
+            src = list(graph.filters.values())[0]
+            if len(src.out_pins) < 2:
+                # Camera has no dedicated Still pin -> let standard OpenCV loop handle it
+                return False
+
+            latest_preview: List[Any] = [None]
+            preview_lock = threading.Lock()
+
+            def _on_preview_img(img):
+                with preview_lock:
+                    latest_preview[0] = img
+
+            graph.add_sample_grabber(_on_preview_img)
+            graph.add_null_render()
+            graph.prepare_preview_graph()
+
+            # Connect Still Pin (out_pins[1]) -> StillNull so UVC Still-Pin pulses never stall Capture Pin
+            still_pin = src.out_pins[1]
+
+            class _StillCallback(SampleGrabberCallback):
+                def BufferCB(self_cb, this, SampleTime, pBuffer, BufferLen):
+                    # Consume Still Pin samples silently; usbvideo.sys emits periodic idle
+                    # samples on ET18 Pro even when no physical button is pressed.
+                    return 0
+
+            still_grabber = SampleGrabber(graph.capture_builder)
+            still_null = Render(
+                client.CreateObject(GUID(clsids.CLSID_NullRender), interface=qedit.IBaseFilter),
+                graph.capture_builder,
+            )
+            still_grabber.set_media_type(MediaTypes.Video, MediaSubtypes.RGB24)
+            still_cb = _StillCallback(lambda _img: None)
+            still_grabber.set_callback(still_cb, 1)
+
+            graph.graph_builder.AddFilter(still_grabber.instance, "StillGrabber")
+            graph.graph_builder.AddFilter(still_null.instance, "StillNull")
+            graph.graph_builder.Connect(still_pin, still_grabber.get_in())
+            graph.graph_builder.Connect(still_grabber.get_out(), still_null.get_in())
+            still_grabber.initialize_after_connection()
+
+            graph.run()
+            logger.info(
+                f"DirectShow Capture+Still graph active on camera {camera_index} ({devices[camera_index]})."
+            )
+
+            had_valid_frame = False
+            black_frames = 0
+            in_shutter_pulse = False
+            last_shutter_trigger_ts = 0.0
+            last_restart_ts = 0.0
+
+            while self._cv_running:
+                t_start = time.monotonic()
+                try:
+                    graph.grab_frame()
+                except Exception:
+                    pass
+
+                frame = None
+                with preview_lock:
+                    if latest_preview[0] is not None:
+                        frame = latest_preview[0]
+                        latest_preview[0] = None
+
+                if frame is not None:
+                    is_black = float(np.mean(frame[::8, ::8])) < 0.5
+                    if is_black:
+                        black_frames += 1
+                        now = time.monotonic()
+                        if (
+                            had_valid_frame
+                            and not in_shutter_pulse
+                            and (now - last_shutter_trigger_ts) > 1.5
+                        ):
+                            in_shutter_pulse = True
+                            last_shutter_trigger_ts = now
+                            logger.info("CZUR physical USB button shutter pulse detected!")
+                            try:
+                                self.hardware_button_pressed.emit({"source": "czur_button_pulse"})
+                            except Exception:
+                                pass
+                        if black_frames == 8 and (now - last_restart_ts) > 2.5:
+                            last_restart_ts = now
+                            logger.warning(f"Camera {camera_index} black after button pulse; restarting DirectShow graph...")
+                            try:
+                                graph.stop()
+                                time.sleep(0.15)
+                                graph.run()
+                            except Exception:
+                                pass
+                        # Keep last valid preview visible instead of flashing black screen
+                        if had_valid_frame and black_frames < 20:
+                            time.sleep(0.05)
+                            continue
+                    else:
+                        had_valid_frame = True
+                        black_frames = 0
+                        in_shutter_pulse = False
+
+                    self.last_raw_frame = frame
+                    _, buffer = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+                    h, w = frame.shape[:2]
+                    meta = {
+                        "width": w,
+                        "height": h,
+                        "source": "direct_dshow_still",
+                        "index": camera_index,
+                        "raw_frame": frame,
+                    }
+                    self.frame_received.emit(buffer.tobytes(), meta)
+
+                elapsed = time.monotonic() - t_start
+                sleep_left = 0.065 - elapsed  # ~15 FPS preview to keep UI responsive
+                if sleep_left > 0:
+                    time.sleep(sleep_left)
+
+            return True
+        finally:
+            if graph is not None:
+                try:
+                    graph.stop()
+                except Exception:
+                    pass
+                graph = None
+                gc.collect()
+            try:
+                comtypes.CoUninitialize()
+            except Exception:
+                pass
+
+
+    def _open_dshow_capture(self, camera_index: int, width: int, height: int):
+        """Open and configure a DirectShow VideoCapture instance."""
+        cap = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
+        try:
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+        except Exception:
+            pass
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        try:
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        except Exception:
+            pass
+        return cap
 
     def _cv_camera_loop(self, camera_index: int, width: int, height: int):
         if cv2 is None:
             logger.error("OpenCV is not installed for fallback capture.")
             return
-            
-        logger.info(f"Opening DirectShow camera index {camera_index} (target {width}x{height})")
-        cap = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
-        
-        # Configure MJPG pixel format for CZUR scanner hardware HD streaming
-        try:
-            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
-        except Exception:
-            pass
-            
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-        # Reduce internal buffer lag
-        try:
-            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        except Exception:
-            pass
 
+        logger.info(f"Opening DirectShow camera index {camera_index} (target {width}x{height})")
+        cap = self._open_dshow_capture(camera_index, width, height)
         self._cv_capture = cap
-        
+
         if not cap.isOpened():
             logger.error(f"Failed to open camera index {camera_index}")
             try:
@@ -621,10 +777,55 @@ class CZURSDKClient(QObject):
             return
 
         consecutive_failures = 0
+        black_frame_count = 0
+        valid_streak = 0
+        had_valid_frame = False
+        in_shutter_pulse = False
+        last_shutter_trigger_ts = 0.0
+        last_reopen_ts = 0.0
+
         while self._cv_running and cap.isOpened():
             ret, frame = cap.read()
             if ret and frame is not None:
                 consecutive_failures = 0
+                is_black = bool(np is not None and float(np.mean(frame[::8, ::8])) < 2.0)
+                if is_black:
+                    black_frame_count += 1
+                    valid_streak = 0
+                    now = time.monotonic()
+                    if (
+                        had_valid_frame
+                        and not in_shutter_pulse
+                        and (now - last_shutter_trigger_ts) > 2.0
+                    ):
+                        in_shutter_pulse = True
+                        last_shutter_trigger_ts = now
+                        logger.info("CZUR physical USB button shutter pulse detected (OpenCV)!")
+                        try:
+                            self.hardware_button_pressed.emit({"source": "czur_button_pulse"})
+                        except Exception:
+                            pass
+                    if black_frame_count == 2 and (now - last_reopen_ts) > 2.0:
+                        logger.warning(f"Camera {camera_index} recovering UVC stream after shutter pulse...")
+                        last_reopen_ts = now
+                        try:
+                            cap.release()
+                        except Exception:
+                            pass
+                        time.sleep(0.15)
+                        cap = self._open_dshow_capture(camera_index, width, height)
+                        self._cv_capture = cap
+                        continue
+                    if had_valid_frame and black_frame_count < 20:
+                        time.sleep(0.05)
+                        continue
+                else:
+                    valid_streak += 1
+                    if valid_streak >= 10:
+                        had_valid_frame = True
+                        in_shutter_pulse = False
+                    black_frame_count = 0
+
                 self.last_raw_frame = frame
                 _, buffer = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
                 jpeg_bytes = buffer.tobytes()
@@ -633,13 +834,38 @@ class CZURSDKClient(QObject):
                 self.frame_received.emit(jpeg_bytes, meta)
             else:
                 consecutive_failures += 1
+                valid_streak = 0
+                now = time.monotonic()
+                if (
+                    consecutive_failures == 2
+                    and had_valid_frame
+                    and not in_shutter_pulse
+                    and (now - last_shutter_trigger_ts) > 2.0
+                ):
+                    in_shutter_pulse = True
+                    last_shutter_trigger_ts = now
+                    logger.info("CZUR physical USB button stream interrupt detected (OpenCV)!")
+                    try:
+                        self.hardware_button_pressed.emit({"source": "czur_button_pulse"})
+                    except Exception:
+                        pass
+                if consecutive_failures >= 5 and (now - last_reopen_ts) > 2.5:
+                    logger.warning(f"Camera {camera_index} stalled ({consecutive_failures} read failures); reopening stream...")
+                    last_reopen_ts = now
+                    consecutive_failures = 0
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+                    time.sleep(0.2)
+                    cap = self._open_dshow_capture(camera_index, width, height)
+                    self._cv_capture = cap
                 if consecutive_failures > 50:
-                    logger.warning(f"Camera index {camera_index} failed to provide frames.")
                     time.sleep(0.1)
                 else:
                     time.sleep(0.02)
-            time.sleep(0.005)
-            
+            time.sleep(0.05)
+
         try:
             cap.release()
         except Exception:

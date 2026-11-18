@@ -92,13 +92,19 @@ class GalleryReviewWidget(QWidget):
         # Quick Processing Presets
         top_bar.addWidget(QLabel("Color Mode:"))
         self.color_combo = QComboBox()
-        self.color_combo.addItem("Color Enhanced", ColorMode.COLOR_ENHANCED)
-        self.color_combo.addItem("Original Color", ColorMode.ORIGINAL)
-        self.color_combo.addItem("Document B&W", ColorMode.DOCUMENT_BW)
-        self.color_combo.addItem("Grayscale", ColorMode.GRAYSCALE)
-        self.color_combo.addItem("Stamp Preserve", ColorMode.STAMP_PRESERVE)
+        self.color_combo.addItem("✨ Color Enhanced (Scanner Quality)", ColorMode.COLOR_ENHANCED)
+        self.color_combo.addItem("🎨 Original Color (Raw Feed)", ColorMode.ORIGINAL)
+        self.color_combo.addItem("📄 Document B&W", ColorMode.DOCUMENT_BW)
+        self.color_combo.addItem("🌓 Grayscale", ColorMode.GRAYSCALE)
+        self.color_combo.addItem("🔴 Stamp Preserve", ColorMode.STAMP_PRESERVE)
         self.color_combo.currentIndexChanged.connect(self._on_color_mode_changed)
         top_bar.addWidget(self.color_combo)
+
+        self.btn_enhance_all = QPushButton("✨ Enhance All to Scan Quality")
+        self.btn_enhance_all.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 4px 10px; border-radius: 4px;")
+        self.btn_enhance_all.setToolTip("Batch-enhances all pages with professional paper whitening, shadow removal, and contrast boost")
+        self.btn_enhance_all.clicked.connect(self._reprocess_all_scanner_quality)
+        top_bar.addWidget(self.btn_enhance_all)
 
         # Rotate Buttons
         self.btn_rot_left = QPushButton("↺ Rotate 90°")
@@ -257,6 +263,13 @@ class GalleryReviewWidget(QWidget):
     def _on_ocr_clicked(self):
         if 0 <= self.current_page_idx < len(self.doc_manager.pages):
             self.ocr_requested.emit(self.current_page_idx)
+
+    def _reprocess_all_scanner_quality(self):
+        if not self.doc_manager.pages:
+            return
+        for idx in range(len(self.doc_manager.pages)):
+            self.doc_manager.reprocess_page(idx, ColorMode.COLOR_ENHANCED)
+        self.refresh_gallery(select_last=False)
 
     def _open_scan_folder(self):
         folder = self.doc_manager.workspace_dir

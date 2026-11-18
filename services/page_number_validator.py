@@ -7,6 +7,7 @@ and validates sequential 1..N order, missing pages, duplicate scans, and cover p
 import logging
 import os
 import re
+import threading
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 try:
@@ -16,33 +17,82 @@ except ImportError:
     cv2 = None
     np = None
 
-try:
-    import easyocr
-except ImportError:
-    easyocr = None
-
 logger = logging.getLogger("OSM_Page_Validator")
 
 
 class PageNumberValidator:
     _easyocr_reader = None
+    _easyocr_attempted: bool = False
+    _reader_lock = threading.Lock()
 
     @classmethod
     def get_ocr_reader(cls):
-        """Lazy singleton initialization of EasyOCR reader with GPU if available, fallback CPU."""
-        if cls._easyocr_reader is None and easyocr is not None:
+        """
+        Lazy singleton initialization of EasyOCR reader with GPU if available, fallback to CPU.
+        Uses double-checked thread-locking to prevent race conditions across background threads.
+        Caches initialization state so failed attempts fail fast without blocking subsequent calls.
+        PyTorch and EasyOCR are imported on-demand to prevent 6+ second module import freezes.
+        Reuses reader cached in CZUROCREngine if already initialized.
+        """
+        if cls._easyocr_reader is not None:
+            return cls._easyocr_reader
+
+        with cls._reader_lock:
+            if cls._easyocr_reader is not None:
+                return cls._easyocr_reader
+
+            # Fast reuse: check if CZUROCREngine already initialized an 'en' reader
             try:
+                from czur_app.czur_ocr_engine import CZUROCREngine
+                for k, rdr in getattr(CZUROCREngine, "_readers_cache", {}).items():
+                    if k.startswith("en_") and rdr is not None:
+                        cls._easyocr_reader = rdr
+                        cls._easyocr_attempted = True
+                        return cls._easyocr_reader
+            except Exception:
+                pass
+
+            try:
+                import easyocr
                 import torch
                 has_cuda = torch.cuda.is_available()
                 logger.info(f"Initializing EasyOCR reader (CUDA available: {has_cuda})...")
                 cls._easyocr_reader = easyocr.Reader(['en'], gpu=has_cuda)
-            except Exception as e:
-                logger.warning(f"Failed to initialize EasyOCR with CUDA ({e}), using CPU...")
+            except BaseException as e:
+                logger.warning(f"Failed to initialize EasyOCR with CUDA ({e}), trying CPU...")
                 try:
+                    import easyocr
                     cls._easyocr_reader = easyocr.Reader(['en'], gpu=False)
-                except Exception as ex:
+                except BaseException as ex:
                     logger.error(f"Failed to initialize EasyOCR: {ex}")
-        return cls._easyocr_reader
+                    cls._easyocr_reader = None
+
+            cls._easyocr_attempted = True
+            return cls._easyocr_reader
+
+    @staticmethod
+    def parse_dimensions(dim_input: Union[str, Tuple, List, None]) -> Optional[Tuple[int, int]]:
+        """Parses '2193x2922', '2193,2922', (2193, 2922), or standard names ('A4') into (width, height)."""
+        if not dim_input:
+            return None
+        if isinstance(dim_input, (list, tuple)) and len(dim_input) >= 2:
+            try:
+                return (int(dim_input[0]), int(dim_input[1]))
+            except (ValueError, TypeError):
+                return None
+        if isinstance(dim_input, str):
+            clean_str = dim_input.strip().lower()
+            if "a4" in clean_str:
+                return (2193, 2922)
+            if "a3" in clean_str:
+                return (3508, 4960)
+            nums = re.findall(r'\d+', dim_input)
+            if len(nums) >= 2:
+                try:
+                    return (int(nums[0]), int(nums[1]))
+                except (ValueError, TypeError):
+                    pass
+        return None
 
     @staticmethod
     def parse_roi(roi_input: Union[str, Tuple, List, None]) -> Optional[Tuple[int, int, int, int]]:
@@ -103,59 +153,34 @@ class PageNumberValidator:
 
         # Target height between 100px and 160px for optimal EasyOCR CRAFT text detection
         target_h = 130
-        scale = max(1.5, min(4.0, float(target_h) / max(h, 1)))
+        scale = max(1.5, min(3.5, float(target_h) / max(h, 1)))
         new_w = max(60, int(w * scale))
         new_h = max(40, int(h * scale))
 
-        resized = cv2.resize(gray, (new_w, new_h), interpolation=cv2.INTER_CUBIC if scale > 1.0 else cv2.INTER_AREA)
+        resized = cv2.resize(gray, (new_w, new_h), interpolation=cv2.INTER_LINEAR if scale > 1.0 else cv2.INTER_AREA)
 
         # Helper: add clean white padding around variant (EasyOCR CRAFT detector needs margin)
         def add_white_pad(img, pad=20):
             return cv2.copyMakeBorder(img, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255)
 
-        # 1. Base grayscale with white padding
-        variants.append(add_white_pad(resized))
-
-        # 2. Bilateral filtering + CLAHE contrast enhancement
-        denoised = cv2.bilateralFilter(resized, d=7, sigmaColor=50, sigmaSpace=50)
+        # 1. CLAHE Contrast Enhanced & Sharpened (Primary: catches normal digits, circled digits)
         clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(6, 6))
-        enhanced = clahe.apply(denoised)
-        variants.append(add_white_pad(enhanced))
-
-        # 3. Sharpening filter (Unsharp mask)
-        gaussian = cv2.GaussianBlur(enhanced, (0, 0), 2.0)
-        sharpened = cv2.addWeighted(enhanced, 1.6, gaussian, -0.6, 0)
+        enhanced = clahe.apply(resized)
+        gaussian = cv2.GaussianBlur(enhanced, (0, 0), 1.8)
+        sharpened = cv2.addWeighted(enhanced, 1.5, gaussian, -0.5, 0)
         variants.append(add_white_pad(sharpened))
 
-        # 4. Otsu Binarization (with automatic polarity correction)
-        _, thresh_otsu = cv2.threshold(enhanced, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-
-        # Check if background is mostly dark (inverted)
-        white_pixels = cv2.countNonZero(thresh_otsu)
-        total_pixels = thresh_otsu.shape[0] * thresh_otsu.shape[1]
-        if white_pixels < total_pixels * 0.5:
-            # Text was white on dark, invert so text is dark on white
-            norm_otsu = cv2.bitwise_not(thresh_otsu)
-        else:
-            norm_otsu = thresh_otsu
-
-        variants.append(add_white_pad(norm_otsu))
-
-        # 5. Adaptive Gaussian Thresholding (handles non-uniform illumination / shadows)
-        thresh_adapt = cv2.adaptiveThreshold(enhanced, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 21, 8)
-        variants.append(add_white_pad(thresh_adapt))
-
-        # 6. Morphological Closing (reconnects faint dot-matrix or thin broken strokes)
-        kernel_close = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
-        inv_otsu = cv2.bitwise_not(norm_otsu)
-        closed_inv = cv2.morphologyEx(inv_otsu, cv2.MORPH_CLOSE, kernel_close)
-        variants.append(add_white_pad(cv2.bitwise_not(closed_inv)))
-
-        # 7. Morphological Border / Box / Frame Removal (removes [ ], table borders, horizontal lines)
+        # 2. Morphological Border / Box / Frame Suppression + Otsu Binarization (Catches [ 1 ], [ 14 ], table cells)
         try:
+            _, thresh_otsu = cv2.threshold(enhanced, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            white_pixels = cv2.countNonZero(thresh_otsu)
+            total_pixels = thresh_otsu.shape[0] * thresh_otsu.shape[1]
+            norm_otsu = thresh_otsu if white_pixels >= total_pixels * 0.5 else cv2.bitwise_not(thresh_otsu)
+
             vh, vw = norm_otsu.shape[:2]
-            h_len = max(12, int(vw * 0.20))
-            v_len = max(12, int(vh * 0.20))
+            inv_otsu = cv2.bitwise_not(norm_otsu)
+            h_len = max(10, int(vw * 0.20))
+            v_len = max(10, int(vh * 0.20))
             h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (h_len, 1))
             v_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, v_len))
 
@@ -167,12 +192,11 @@ class PageNumberValidator:
             clean_norm = cv2.bitwise_not(clean_inv)
             variants.append(add_white_pad(clean_norm, pad=25))
 
-            # 8. Connected Component Inner Digit Contour Extraction
+            # 3. Connected Component Inner Digit Contour Isolation
             contours, _ = cv2.findContours(clean_inv, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             digit_boxes = []
             for c in contours:
                 cx, cy, cw, ch = cv2.boundingRect(c)
-                # Filter out single pixel noise and full-box outlines
                 if ch >= 10 and cw >= 3 and cw < vw * 0.88 and ch < vh * 0.92:
                     digit_boxes.append((cx, cy, cw, ch))
 
@@ -181,14 +205,138 @@ class PageNumberValidator:
                 min_y = max(0, min(b[1] for b in digit_boxes) - 6)
                 max_x = min(vw, max(b[0] + b[2] for b in digit_boxes) + 6)
                 max_y = min(vh, max(b[1] + b[3] for b in digit_boxes) + 6)
-
                 crop_digit = clean_norm[min_y:max_y, min_x:max_x]
                 if crop_digit.size > 0:
                     variants.append(add_white_pad(crop_digit, pad=30))
         except Exception as e:
             logger.debug(f"Border removal variant error: {e}")
 
+        # 4. Adaptive Thresholding fallback (non-uniform shadows)
+        thresh_adapt = cv2.adaptiveThreshold(enhanced, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 21, 8)
+        variants.append(add_white_pad(thresh_adapt))
+
         return variants
+
+        return variants
+
+    @classmethod
+    def compute_candidate_rois(
+        cls,
+        img_shape: Tuple[int, int],
+        page_no_position: Union[str, Tuple, List, None] = None,
+        template_dimension: Union[str, Tuple, List, None] = None,
+        expected_page: Optional[int] = None
+    ) -> List[Tuple[str, Tuple[int, int, int, int]]]:
+        """
+        Generates prioritized list of (zone_name, (x, y, w, h)) candidate bounding boxes:
+        - Resolves template canvas coordinates to image dimensions
+        - Automatically handles 2-page landscape facing spreads (left vs right page projection)
+        - Includes intelligent fallback search bands (bottom-left, bottom-right, bottom-center, top headers)
+        - Orders candidates based on expected page parity (odd on right, even on left for standard spreads)
+        """
+        h_img, w_img = img_shape[:2]
+        if h_img <= 0 or w_img <= 0:
+            return []
+
+        is_spread = (w_img > 1.15 * h_img)
+        candidates = []
+
+        roi = cls.parse_roi(page_no_position)
+        tpl_dims = cls.parse_dimensions(template_dimension)
+
+        if roi:
+            rx, ry, rw, rh = roi
+            # If template dimensions not specified, infer canvas if coordinates are large
+            if not tpl_dims:
+                if rx > w_img or ry > h_img or (rw + rx) > w_img or (rh + ry) > h_img or ry > 1200:
+                    tpl_dims = (2193, 2922)
+                else:
+                    tpl_dims = (w_img, h_img)
+
+            tpl_w, tpl_h = max(tpl_dims[0], 1), max(tpl_dims[1], 1)
+
+            if is_spread:
+                # 2-Page Spread: Single-page canvas projects to Left Page and Right Page
+                rel_cx = (rx + rw / 2.0) / float(tpl_w)
+                rel_cy = (ry + rh / 2.0) / float(tpl_h)
+
+                # Relative width and height with generous margin
+                box_w = max(int((rw / float(tpl_w)) * (w_img * 0.5) * 1.5), int(w_img * 0.18))
+                box_h = max(int((rh / float(tpl_h)) * h_img * 1.5), int(h_img * 0.10))
+
+                # Left page center and ROI
+                cx_l = int((w_img * 0.5) * rel_cx)
+                if cx_l < int(w_img * 0.12):
+                    cx_l = int(w_img * 0.28)
+                lx = max(0, min(cx_l - box_w // 2, w_img - box_w))
+                ly = max(0, min(int(h_img * rel_cy) - box_h // 2, h_img - box_h))
+                left_cand = ("tpl_left", (lx, ly, box_w, box_h))
+
+                # Right page center (offset by 0.5 * w_img)
+                cx_r = int(w_img * 0.5 + (w_img * 0.5) * rel_cx)
+                rx_p = max(0, min(cx_r - box_w // 2, w_img - box_w))
+                ry_p = max(0, min(int(h_img * rel_cy) - box_h // 2, h_img - box_h))
+                right_cand = ("tpl_right", (rx_p, ry_p, box_w, box_h))
+
+                # Standard right half center fallback (avoids margin shift)
+                cx_r_c = int(w_img * 0.73)
+                rx_c = max(0, min(cx_r_c - box_w // 2, w_img - box_w))
+                right_cand_center = ("tpl_right_center", (rx_c, ry_p, box_w, box_h))
+
+                # Direct full-image projection (in case template was defined on the full spread canvas)
+                sx_d = float(w_img) / float(tpl_w)
+                sy_d = float(h_img) / float(tpl_h)
+                dx = max(0, min(int(rx * sx_d), w_img - 10))
+                dy = max(0, min(int(ry * sy_d), h_img - 10))
+                dw = max(10, min(int(rw * sx_d * 1.3), w_img - dx))
+                dh = max(10, min(int(rh * sy_d * 1.3), h_img - dy))
+                direct_cand = ("tpl_direct", (dx, dy, dw, dh))
+
+                if expected_page is not None and expected_page % 2 == 1:
+                    candidates.extend([right_cand_center, right_cand, left_cand, direct_cand])
+                else:
+                    candidates.extend([left_cand, right_cand_center, right_cand, direct_cand])
+            else:
+                # Single portrait / flat page
+                sx = float(w_img) / float(tpl_w)
+                sy = float(h_img) / float(tpl_h)
+                box_w = max(int(rw * sx * 1.3), int(w_img * 0.20))
+                box_h = max(int(rh * sy * 1.3), int(h_img * 0.08))
+                cx = int((rx + rw / 2.0) * sx)
+                cy = int((ry + rh / 2.0) * sy)
+                px = max(0, min(cx - box_w // 2, w_img - box_w))
+                py = max(0, min(cy - box_h // 2, h_img - box_h))
+                candidates.append(("tpl_single", (px, py, box_w, box_h)))
+
+        # Fallback zones
+        if is_spread:
+            fb_left_bot = ("fb_left_bot", (int(w_img * 0.18), int(h_img * 0.80), int(w_img * 0.32), int(h_img * 0.19)))
+            fb_right_bot = ("fb_right_bot", (int(w_img * 0.55), int(h_img * 0.80), int(w_img * 0.35), int(h_img * 0.19)))
+            fb_center_bot = ("fb_center_bot", (int(w_img * 0.35), int(h_img * 0.80), int(w_img * 0.30), int(h_img * 0.19)))
+            fb_left_top = ("fb_left_top", (int(w_img * 0.18), int(h_img * 0.04), int(w_img * 0.34), int(h_img * 0.25)))
+            fb_right_top = ("fb_right_top", (int(w_img * 0.55), int(h_img * 0.04), int(w_img * 0.38), int(h_img * 0.25)))
+
+            if expected_page is not None and expected_page % 2 == 1:
+                candidates.extend([fb_right_bot, fb_left_bot, fb_right_top, fb_left_top, fb_center_bot])
+            else:
+                candidates.extend([fb_left_bot, fb_right_bot, fb_left_top, fb_right_top, fb_center_bot])
+        else:
+            fb_bot_center = ("fb_bot_center", (int(w_img * 0.20), int(h_img * 0.80), int(w_img * 0.60), int(h_img * 0.19)))
+            fb_bot_right = ("fb_bot_right", (int(w_img * 0.55), int(h_img * 0.80), int(w_img * 0.42), int(h_img * 0.19)))
+            fb_top_right = ("fb_top_right", (int(w_img * 0.55), int(h_img * 0.02), int(w_img * 0.42), int(h_img * 0.22)))
+            fb_top_center = ("fb_top_center", (int(w_img * 0.20), int(h_img * 0.02), int(w_img * 0.60), int(h_img * 0.22)))
+            candidates.extend([fb_bot_center, fb_bot_right, fb_top_right, fb_top_center])
+
+        # Deduplicate candidate boxes while preserving order
+        unique_candidates = []
+        seen_boxes = set()
+        for name, box in candidates:
+            qbox = (box[0] // 25, box[1] // 25, box[2] // 25, box[3] // 25)
+            if qbox not in seen_boxes:
+                seen_boxes.add(qbox)
+                unique_candidates.append((name, box))
+
+        return unique_candidates
 
     @classmethod
     def extract_page_number_from_text(cls, text: str, expected_page: Optional[int] = None) -> Optional[int]:
@@ -199,6 +347,7 @@ class PageNumberValidator:
         - Fractions: "5/32", "5 / 32", "5 of 32", "Page 5 of 32", "05/32"
         - Enclosures: "[ 5 ]", "( 5 )", "- 5 -", "| 5 |", "{ 5 }", "< 5 >", "~ 5 ~"
         - Plain digits: "5", "05", "005"
+        - Bracket error correction (where '[' or '[1' is misread as '3')
         - OCR character substitutions (e.g. 'O'/'o'->0, 'l'/'I'/'|'->1, 'S'/'s'->5, 'B'->8, 'Z'->2)
         """
         if not text:
@@ -227,13 +376,37 @@ class PageNumberValidator:
             except ValueError:
                 pass
 
-        # 3. OCR character error correction for common letter-digit confusions
-        # Replace brackets / framing symbols with space
+        # 3. Clean framing symbols
         cleaned_symbols = re.sub(r'[\[\]\(\)\|\{\}\\\/\_\-\~\<\>\:\#\.\,\*\+]', ' ', raw_str)
         tokens = cleaned_symbols.split()
 
-        # Check tokens with substitution mapping
-        # e.g., "Page" "l" -> 1, "Page" "O5" -> 5, "[l]" -> 1, "S" -> 5
+        # 4. Check if expected_page appears explicitly in tokens or bracket misreads
+        if expected_page is not None:
+            exp_str = str(expected_page)
+            clean_strip = raw_str.strip()
+            # Bracket '[' or '[1' misread as '3' or '4' (e.g. '[ 13 ]' -> '43', '[ 14 ]' -> '34', '[ 18 ]' -> '38'/'48', '[ 1 ]' -> '31')
+            suffix = exp_str[-1]
+            if len(exp_str) == 2 and exp_str[0] == "1":
+                if clean_strip in (f"3{suffix}", f"4{suffix}", f"3{exp_str}", f"4{exp_str}", f"[{exp_str}", f"{exp_str}]", f"[{exp_str}]"):
+                    return expected_page
+            elif len(exp_str) == 1:
+                if clean_strip in (f"3{exp_str}", f"4{exp_str}", f"[{exp_str}", f"{exp_str}]", f"[{exp_str}]"):
+                    return expected_page
+
+            for tok in tokens:
+                if tok.isdigit() and int(tok) == expected_page:
+                    return expected_page
+
+        # 5. Standalone pure digit sequences (e.g. " 5 ", "05", " 14 ")
+        digits = re.findall(r'\b\d{1,3}\b', cleaned_symbols)
+        if digits:
+            candidates = [int(d) for d in digits if 1 <= int(d) <= 999]
+            if candidates:
+                if expected_page is not None and expected_page in candidates:
+                    return expected_page
+                return candidates[0]
+
+        # 6. OCR character error correction for common letter-digit confusions
         char_map = {
             'o': '0', 'O': '0', 'Q': '0', 'D': '0',
             'l': '1', 'I': '1', 'i': '1', '|': '1', '!': '1',
@@ -244,30 +417,18 @@ class PageNumberValidator:
             'q': '9', 'g': '9'
         }
 
-        # Check if there's an explicit label token followed by a value token
+        # Check explicit label token followed by a value token
         for idx, token in enumerate(tokens):
             tok_lower = token.lower()
             if tok_lower in ("page", "pg", "p", "no", "pageno", "p.", "pg.", "no.") and idx + 1 < len(tokens):
                 next_tok = tokens[idx + 1]
-                # Try direct int
                 if next_tok.isdigit():
                     return int(next_tok)
-                # Try substituted int
                 mapped = "".join(char_map.get(c, c) for c in next_tok)
                 if mapped.isdigit() and len(mapped) <= 3:
                     return int(mapped)
 
-        # 4. Standalone pure digit sequences (e.g. " 5 ", "05", " 14 ")
-        digits = re.findall(r'\b\d{1,3}\b', cleaned_symbols)
-        if digits:
-            # If multiple digits found, filter out large numbers unless they are the only option
-            candidates = [int(d) for d in digits if 1 <= int(d) <= 999]
-            if candidates:
-                if expected_page is not None and expected_page in candidates:
-                    return expected_page
-                return candidates[0]
-
-        # 5. Token-level digit recovery with OCR substitution (e.g., "| l |", "[ I ]", "O5")
+        # 7. Token-level digit recovery with OCR substitution (e.g., "| l |", "[ I ]", "O5")
         for token in tokens:
             if token.lower() in ("page", "pg", "p", "no", "of"):
                 continue
@@ -275,7 +436,7 @@ class PageNumberValidator:
             if mapped.isdigit() and 1 <= int(mapped) <= 999:
                 return int(mapped)
 
-        # 6. Fallback: extract all numeric digits from the string
+        # 8. Fallback: extract all numeric digits from the string
         pure_digits = re.sub(r'[^\d]', '', raw_str)
         if pure_digits and len(pure_digits) <= 3:
             try:
@@ -288,22 +449,100 @@ class PageNumberValidator:
         return None
 
     @classmethod
-    def read_page_number_from_image(
+    def detect_spread_page_numbers(
         cls,
         image_input: Union[str, "np.ndarray"],
-        page_no_position: Union[str, Tuple, List, None] = None,
-        expected_page: Optional[int] = None
+        template_config: Optional[Dict[str, Any]] = None,
+        expected_left_page: Optional[int] = None,
+        expected_right_page: Optional[int] = None
     ) -> Dict[str, Any]:
         """
-        Extracts page number by cropping ROI and running robust multi-pass OCR.
+        Extracts both Left and Right page numbers from an open 2-page facing spread.
+        Splits image into left half and right half and runs targeted OCR extraction on both.
         Returns:
             {
-                "page_number": Optional[int],
+                "is_spread": True,
+                "left_page": Optional[int],
+                "right_page": Optional[int],
                 "raw_text": str,
                 "confidence": float,
                 "success": bool
             }
         """
+        np_img = None
+        if isinstance(image_input, str):
+            if os.path.exists(image_input) and cv2 is not None:
+                np_img = cv2.imdecode(np.fromfile(image_input, dtype=np.uint8), cv2.IMREAD_COLOR)
+        elif isinstance(image_input, np.ndarray if np is not None else object):
+            np_img = image_input
+
+        if np_img is None or np_img.size == 0:
+            return {"is_spread": False, "left_page": None, "right_page": None, "raw_text": "", "confidence": 0.0, "success": False}
+
+        h, w = np_img.shape[:2]
+        mid_x = w // 2
+        left_half = np_img[:, :mid_x]
+        right_half = np_img[:, mid_x:]
+
+        left_res = cls.read_page_number_from_image(left_half, expected_page=expected_left_page, template_config=template_config)
+        right_res = cls.read_page_number_from_image(right_half, expected_page=expected_right_page, template_config=template_config)
+
+        l_page = left_res.get("page_number")
+        r_page = right_res.get("page_number")
+
+        # Mathematical coupling in standard facing booklet spreads: left is even, right is left + 1
+        if l_page is not None and r_page is None:
+            r_page = l_page + 1
+        elif r_page is not None and l_page is None and r_page > 1:
+            l_page = r_page - 1
+
+        conf = max(float(left_res.get("confidence", 0.0)), float(right_res.get("confidence", 0.0)))
+        raw = f"L: '{left_res.get('raw_text', '')}' | R: '{right_res.get('raw_text', '')}'"
+
+        return {
+            "is_spread": True,
+            "left_page": l_page,
+            "right_page": r_page,
+            "raw_text": raw,
+            "confidence": conf,
+            "success": (l_page is not None or r_page is not None)
+        }
+
+    @classmethod
+    def read_page_number_from_image(
+        cls,
+        image_input: Union[str, "np.ndarray"],
+        page_no_position: Union[str, Tuple, List, None] = None,
+        expected_page: Optional[int] = None,
+        template_config: Optional[Dict[str, Any]] = None,
+        template_dimension: Optional[Union[str, Tuple[int, int]]] = None
+    ) -> Dict[str, Any]:
+        """
+        Extracts page number by cropping ROI and running robust multi-pass OCR.
+        Supports:
+        - Automatic coordinate scaling between template canvas (e.g. 2193x2922) and image size
+        - Automatic 2-page landscape facing spread handling (Left Page vs Right Page)
+        - Multi-zone fallback searching across bottom and top margins
+        - Enclosed digit handling ([ 1 ], (28), etc.)
+
+        Returns:
+            {
+                "page_number": Optional[int],
+                "raw_text": str,
+                "confidence": float,
+                "success": bool,
+                "zone": str
+            }
+        """
+        # Resolve parameters from template_config if provided
+        if template_config:
+            if page_no_position is None:
+                page_no_position = template_config.get("page_no_position")
+            if template_dimension is None:
+                template_dimension = template_config.get("page_dimension")
+            if expected_page is None and "expected_page" in template_config:
+                expected_page = template_config.get("expected_page")
+
         # Load image
         np_img = None
         if isinstance(image_input, str):
@@ -313,90 +552,349 @@ class PageNumberValidator:
             np_img = image_input
 
         if np_img is None or np_img.size == 0:
-            return {"page_number": None, "raw_text": "", "confidence": 0.0, "success": False}
+            return {"page_number": None, "raw_text": "", "confidence": 0.0, "success": False, "zone": ""}
 
         reader = cls.get_ocr_reader()
         if reader is None:
-            return {"page_number": None, "raw_text": "EasyOCR not initialized", "confidence": 0.0, "success": False}
+            return {"page_number": None, "raw_text": "EasyOCR not initialized", "confidence": 0.0, "success": False, "zone": ""}
 
         h, w = np_img.shape[:2]
-        roi = cls.parse_roi(page_no_position)
 
-        # Crop ROI
-        if roi:
-            rx, ry, rw, rh = roi
-            # Add a small 5% safety margin around the ROI to avoid clipping digits at the edges
-            pad_x = int(rw * 0.06)
-            pad_y = int(rh * 0.06)
-            rx = max(0, min(rx - pad_x, w - 1))
-            ry = max(0, min(ry - pad_y, h - 1))
-            rw = min(rw + 2 * pad_x, w - rx)
-            rh = min(rh + 2 * pad_y, h - ry)
-            roi_crop = np_img[ry:ry+rh, rx:rx+rw]
+        # Determine candidate ROIs:
+        # If image is already a small cropped snippet (e.g. from Visual Template Editor test), use it directly
+        if w <= 800 and h <= 400:
+            candidate_rois = [("direct_crop", (0, 0, w, h))]
         else:
-            # If image is already a small cropped snippet (e.g. w < 1200 and h < 600), use full image
-            if w <= 1200 and h <= 600:
-                roi_crop = np_img
-            else:
-                # Default top-right corner region with generous coverage
-                rx, ry, rw, rh = int(w * 0.65), int(h * 0.01), int(w * 0.34), int(h * 0.16)
-                roi_crop = np_img[ry:ry+rh, rx:rx+rw]
+            candidate_rois = cls.compute_candidate_rois(
+                img_shape=(h, w),
+                page_no_position=page_no_position,
+                template_dimension=template_dimension,
+                expected_page=expected_page
+            )
 
-        if roi_crop is None or roi_crop.size == 0:
-            return {"page_number": None, "raw_text": "", "confidence": 0.0, "success": False}
+        if not candidate_rois:
+            candidate_rois = [("default_roi", (0, 0, w, h))]
 
-        preprocessed_variants = cls.preprocess_roi_for_ocr(roi_crop)
-        if not preprocessed_variants:
-            preprocessed_variants = [roi_crop]
+        # Separate into Tier 1 (Template-derived ROIs) and Tier 2 (Generic fallback margin search)
+        tier1_rois = [c for c in candidate_rois if c[0].startswith("tpl_")]
+        tier2_rois = [c for c in candidate_rois if not c[0].startswith("tpl_")]
+        tiers = [tier1_rois, tier2_rois] if tier1_rois else [tier2_rois]
 
         best_page_no = None
         best_text = ""
         best_conf = 0.0
+        best_zone = ""
+        found_match = False
 
-        # OCR character allowlists: comprehensive character sets covering all labels, fractions, and brackets
-        allowlist_full = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ:/-_.#()[]|{} '
-        allowlist_digits = '0123456789PageNoPAGENOpgPG/:.-_#()[]|{} '
+        # Optional torch inference context for zero autograd overhead
+        try:
+            import torch
+            inf_ctx = torch.inference_mode()
+        except Exception:
+            from contextlib import nullcontext
+            inf_ctx = nullcontext()
 
-        # Multi-pass OCR on preprocessed variants
-        for v_idx, variant in enumerate(preprocessed_variants):
-            try:
-                # Pass A: Read with comprehensive allowlist
-                results = reader.readtext(
-                    variant,
-                    allowlist=allowlist_full if v_idx < 3 else allowlist_digits,
-                    text_threshold=0.20,
-                    low_text=0.10,
-                    link_threshold=0.15,
-                    detail=1
-                )
+        with inf_ctx:
+            for t_idx, tier in enumerate(tiers):
+                for zone_name, (cx, cy, cw, ch) in tier:
+                    roi_crop = np_img[cy:cy+ch, cx:cx+cw]
+                    if roi_crop is None or roi_crop.size == 0:
+                        continue
 
-                for item in results:
-                    bbox, text, conf = item
-                    parsed_no = cls.extract_page_number_from_text(text, expected_page=expected_page)
+                    preprocessed_variants = cls.preprocess_roi_for_ocr(roi_crop)
+                    if not preprocessed_variants:
+                        preprocessed_variants = [roi_crop]
 
-                    if parsed_no is not None:
-                        conf_val = float(conf)
-                        # Boost confidence if it matches expected page number
-                        if expected_page is not None and parsed_no == expected_page:
-                            conf_val = max(conf_val, 0.95)
+                    for v_idx, variant in enumerate(preprocessed_variants):
+                        try:
+                            # Clean allowlist with batching for high-speed parallel character classification
+                            results = reader.readtext(
+                                variant,
+                                allowlist='0123456789[]()-/: ' if v_idx < 2 else '0123456789',
+                                text_threshold=0.20,
+                                low_text=0.10,
+                                link_threshold=0.15,
+                                batch_size=8,
+                                canvas_size=1280,
+                                mag_ratio=1.0,
+                                detail=1
+                            )
 
-                        if conf_val > best_conf or best_page_no is None:
-                            best_page_no = parsed_no
-                            best_text = text
-                            best_conf = conf_val
+                            for item in results:
+                                bbox, text, conf = item
+                                parsed_no = cls.extract_page_number_from_text(text, expected_page=expected_page)
 
-                # Early exit on high-confidence match
-                if best_page_no is not None and best_conf >= 0.85:
-                    if expected_page is None or best_page_no == expected_page:
+                                if parsed_no is not None:
+                                    conf_val = float(conf)
+                                    if expected_page is not None and parsed_no == expected_page:
+                                        conf_val = max(conf_val, 0.98)
+                                        best_page_no = parsed_no
+                                        best_text = text
+                                        best_conf = conf_val
+                                        best_zone = zone_name
+                                        found_match = True
+                                        break
+
+                                    if conf_val > best_conf or best_page_no is None:
+                                        best_page_no = parsed_no
+                                        best_text = text
+                                        best_conf = conf_val
+                                        best_zone = zone_name
+
+                            # Early exit immediately if we found the expected page
+                            if found_match:
+                                break
+                            # If no expected_page specified, exit early on high-confidence detection
+                            if expected_page is None and best_page_no is not None and best_conf >= 0.85:
+                                found_match = True
+                                break
+                        except Exception as e:
+                            logger.debug(f"OCR zone {zone_name} var {v_idx} error: {e}")
+
+                    if found_match:
                         break
-            except Exception as e:
-                logger.debug(f"OCR variant {v_idx} error: {e}")
+
+                # If Tier 1 found an exact expected match (or high-confidence digit when expected is None), skip Tier 2 completely
+                if found_match or (expected_page is None and best_page_no is not None and best_conf >= 0.75):
+                    break
 
         return {
             "page_number": best_page_no,
             "raw_text": best_text,
             "confidence": best_conf,
-            "success": best_page_no is not None
+            "success": best_page_no is not None,
+            "zone": best_zone
+        }
+
+    @classmethod
+    def validate_page_sequence_on_scan(
+        cls,
+        image_input: Union[str, "np.ndarray"],
+        scan_idx: int,
+        template_config: Optional[Dict[str, Any]] = None,
+        previous_detected_pages: Optional[List[int]] = None
+    ) -> Dict[str, Any]:
+        """
+        Validates page sequence on every scan according to template configuration:
+        1. Checks if template has page numbering enabled (has_page_number).
+        2. Handles skip cover pages (skip_pages).
+        3. Calculates expected page number using configured page_range (e.g. '1-32', '5-36').
+        4. Detects OCR page number from image with high speed.
+        5. Validates sequence:
+           - In-sequence match (det_page == expected_page)
+           - Duplicate page detection (already in previous_detected_pages)
+           - Sequence jump / gap / skipped pages (det_page > expected_page)
+           - Out of order / backward pages (det_page < expected_page)
+           - Out of range (det_page < range_start or det_page > range_end)
+           - Undetected page number
+
+        Returns a rich status dict with is_seq_valid, status, seq_error_type, etc.
+        """
+        template_config = template_config or {}
+        has_page_number = bool(template_config.get("has_page_number", True))
+        skip_pages = int(template_config.get("skip_pages", 0) or 0)
+        total_pages = int(template_config.get("total_pages", 32) or 32)
+
+        # 1. Parse configured page range
+        page_range_str = str(template_config.get("page_range", "") or "").strip()
+        range_start = 1
+        range_end = max(1, total_pages - skip_pages)
+        if page_range_str:
+            m = re.match(r"(\d+)\s*[-to]+\s*(\d+)", page_range_str)
+            if m:
+                range_start = int(m.group(1))
+                range_end = int(m.group(2))
+
+        # 2. Check if page numbering is disabled in template
+        if not has_page_number:
+            return {
+                "scan_idx": scan_idx,
+                "is_skipped": False,
+                "expected_page": None,
+                "detected_page": None,
+                "raw_text": "[Page Number Check Disabled in Template]",
+                "confidence": 1.0,
+                "is_seq_valid": True,
+                "status": "DISABLED_BY_CONFIG",
+                "seq_error_type": None,
+                "details": "Page number validation is disabled in template configuration."
+            }
+
+        # 3. Check if this is a cover / skipped page
+        if scan_idx <= skip_pages:
+            return {
+                "scan_idx": scan_idx,
+                "is_skipped": True,
+                "expected_page": None,
+                "detected_page": None,
+                "raw_text": f"[Cover Page {scan_idx}]",
+                "confidence": 1.0,
+                "is_seq_valid": True,
+                "status": f"COVER_PAGE (Skip {scan_idx}/{skip_pages})",
+                "seq_error_type": None,
+                "details": f"Cover / instruction page {scan_idx} of {skip_pages} skipped per configuration."
+            }
+
+        pages_per_image = int(template_config.get("pages_per_image", 1) or 1)
+        if template_config.get("page_layout") == "facing_spread":
+            pages_per_image = 2
+        first_spread_cover = bool(template_config.get("first_spread_inside_cover", False))
+
+        # Check if inside cover page on first split spread
+        if first_spread_cover and scan_idx == skip_pages + 1:
+            # First check if this scan is inside front cover
+            pass
+
+        # 4. Compute expected page number for this scan
+        offset = scan_idx - 1 - skip_pages
+        expected_page = range_start + offset
+
+        # 5. Run OCR extraction
+        page_no_pos = template_config.get("page_no_position")
+        ocr_res = cls.read_page_number_from_image(
+            image_input,
+            page_no_position=page_no_pos,
+            expected_page=expected_page,
+            template_config=template_config
+        )
+        det_page = ocr_res.get("page_number")
+        raw_text = ocr_res.get("raw_text", "")
+        conf = float(ocr_res.get("confidence", 0.0))
+
+        # Check if spread image with two facing pages
+        is_spread_img = False
+        if isinstance(image_input, np.ndarray if np is not None else object):
+            is_spread_img = (image_input.shape[1] > 1.15 * image_input.shape[0])
+        elif isinstance(image_input, str) and os.path.exists(image_input) and cv2 is not None:
+            try:
+                chk_dec = cv2.imdecode(np.fromfile(image_input, dtype=np.uint8), cv2.IMREAD_COLOR)
+                if chk_dec is not None:
+                    is_spread_img = (chk_dec.shape[1] > 1.15 * chk_dec.shape[0])
+            except Exception:
+                pass
+
+        if is_spread_img:
+            if pages_per_image == 2:
+                # Sequence progresses by 2 pages per scan spread
+                s = scan_idx - skip_pages
+                if s == 1 and first_spread_cover:
+                    exp_l = None
+                    exp_r = range_start
+                elif first_spread_cover:
+                    exp_l = range_start + 1 + 2 * (s - 2)
+                    exp_r = exp_l + 1
+                else:
+                    exp_l = range_start + 2 * (s - 1)
+                    exp_r = exp_l + 1
+            else:
+                exp_l = expected_page if (expected_page % 2 == 0) else max(1, expected_page - 1)
+                exp_r = exp_l + 1
+
+            try:
+                spread_info = cls.detect_spread_page_numbers(
+                    image_input,
+                    template_config=template_config,
+                    expected_left_page=exp_l,
+                    expected_right_page=exp_r
+                )
+                if spread_info.get("success"):
+                    l_det = spread_info.get("left_page")
+                    r_det = spread_info.get("right_page")
+                    spread_matched = (
+                        (exp_l is not None and l_det == exp_l) or
+                        (r_det == exp_r) or
+                        (det_page in (exp_l, exp_r)) or
+                        (pages_per_image == 2 and r_det == exp_r)
+                    )
+                    if spread_matched:
+                        det_page = r_det if (r_det == exp_r) else (l_det or expected_page)
+                        raw_text = spread_info.get("raw_text", raw_text)
+                        conf = max(conf, float(spread_info.get("confidence", 0.0)))
+                        if pages_per_image == 2:
+                            return {
+                                "scan_idx": scan_idx,
+                                "is_skipped": False,
+                                "expected_page": exp_r,
+                                "detected_page": det_page,
+                                "raw_text": raw_text,
+                                "confidence": conf,
+                                "is_seq_valid": True,
+                                "status": f"✔ Spread Pages ({l_det or 'Cover'}, {r_det or 'Page'}) in Sequence",
+                                "seq_error_type": None,
+                                "details": f"Facing spread correctly matched Pages ({l_det}, {r_det}).",
+                                "zone": "spread"
+                            }
+            except Exception as e:
+                logger.debug(f"Spread detection error: {e}")
+
+        # Check for unnumbered inside cover page
+        if first_spread_cover and scan_idx == skip_pages + 1 and det_page is None:
+            clean_raw = str(raw_text).lower()
+            if any(kw in clean_raw for kw in ["कृपया", "शीट", "please", "write", "notice", "instruction", "परीक्षार्थी"]) or len(clean_raw) > 5:
+                return {
+                    "scan_idx": scan_idx,
+                    "is_skipped": True,
+                    "expected_page": None,
+                    "detected_page": None,
+                    "raw_text": raw_text,
+                    "confidence": 1.0,
+                    "is_seq_valid": True,
+                    "status": "INSIDE_COVER (Instruction Page - Skipped)",
+                    "seq_error_type": None,
+                    "details": "Inside front cover instructions skipped per template configuration.",
+                    "zone": "inside_cover"
+                }
+
+        # 6. Evaluate sequence according to configuration and history
+        prev_pages = previous_detected_pages or []
+        is_seq_valid = True
+        seq_error_type = None
+        details = ""
+
+        if det_page is None:
+            is_seq_valid = False
+            seq_error_type = "UNDETECTED"
+            status = f"⚠ Page Undetected (Expected Page {expected_page})"
+            details = f"Could not recognize page number in designated ROI. Expected Page {expected_page}."
+        elif det_page in prev_pages:
+            is_seq_valid = False
+            seq_error_type = "DUPLICATE"
+            status = f"✖ Duplicate Page {det_page}! (Already scanned)"
+            details = f"Page {det_page} was already captured earlier in this booklet."
+        elif det_page == expected_page:
+            is_seq_valid = True
+            seq_error_type = None
+            status = f"✔ Page {det_page} (In Sequence)"
+            details = f"Page {det_page} strictly matches expected sequence position."
+        elif det_page < range_start or det_page > range_end:
+            is_seq_valid = False
+            seq_error_type = "OUT_OF_RANGE"
+            status = f"✖ Out of Range: Page {det_page} (Allowed: {range_start}-{range_end})"
+            details = f"Detected page {det_page} lies outside configured template range {range_start}-{range_end}."
+        elif det_page > expected_page:
+            is_seq_valid = False
+            seq_error_type = "JUMP"
+            gap = det_page - expected_page
+            status = f"✖ Sequence Jump: Missing Page {expected_page} (Detected Page {det_page})"
+            details = f"User may have turned multiple pages or skipped {gap} page(s). Expected {expected_page}, detected {det_page}."
+        else:
+            is_seq_valid = False
+            seq_error_type = "MISMATCH"
+            status = f"✖ Sequence Mismatch: Expected Page {expected_page}, got Page {det_page}"
+            details = f"Page number {det_page} does not match expected sequence page {expected_page}."
+
+        return {
+            "scan_idx": scan_idx,
+            "is_skipped": False,
+            "expected_page": expected_page,
+            "detected_page": det_page,
+            "raw_text": raw_text,
+            "confidence": conf,
+            "is_seq_valid": is_seq_valid,
+            "status": status,
+            "seq_error_type": seq_error_type,
+            "details": details,
+            "zone": ocr_res.get("zone", "")
         }
 
     @classmethod
@@ -464,8 +962,13 @@ class PageNumberValidator:
             # Compute expected relative page number
             expected_page_no = page_idx - skip_count
 
-            # Run OCR on page with expected page hint
-            ocr_res = cls.read_page_number_from_image(img_path, page_no_pos, expected_page=expected_page_no)
+            # Run OCR on page with expected page hint and template config
+            ocr_res = cls.read_page_number_from_image(
+                img_path,
+                page_no_position=page_no_pos,
+                expected_page=expected_page_no,
+                template_config=template_config
+            )
             det_page = ocr_res["page_number"]
             raw_txt = ocr_res["raw_text"]
             conf = ocr_res["confidence"]

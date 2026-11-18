@@ -88,6 +88,7 @@ class TemplateDrawingCanvas(QWidget):
         self.roi_barcode: Optional[Tuple[int, int, int, int]] = (1200, 120, 600, 220)
         self.roi_blur: Optional[Tuple[int, int, int, int]] = (200, 400, 800, 350)
         self.has_barcode: bool = True
+        self.has_page_number: bool = True
 
         # Interaction State
         self.is_drawing = False
@@ -208,6 +209,10 @@ class TemplateDrawingCanvas(QWidget):
         self.current_mode = mode
         self.update()
 
+    def set_has_page_number(self, val: bool):
+        self.has_page_number = val
+        self.update()
+
     def set_has_barcode(self, val: bool):
         self.has_barcode = val
         self.update()
@@ -264,7 +269,7 @@ class TemplateDrawingCanvas(QWidget):
     def _get_active_roi(self) -> Optional[Tuple[int, int, int, int]]:
         if self.current_mode == self.MODE_PAGE_CROP:
             return self.roi_page_crop
-        elif self.current_mode == self.MODE_PAGE_NO:
+        elif self.current_mode == self.MODE_PAGE_NO and self.has_page_number:
             return self.roi_page_no
         elif self.current_mode == self.MODE_BARCODE and self.has_barcode:
             return self.roi_barcode
@@ -429,12 +434,30 @@ class TemplateDrawingCanvas(QWidget):
         )
 
         # 2. Draw Page Number OCR ROI (Sky Blue)
-        self._draw_roi_box(
-            painter, self.roi_page_no,
-            color=QColor("#0284c7"),
-            label="[5b] Page No OCR ROI",
-            is_active=(self.current_mode == self.MODE_PAGE_NO)
-        )
+        if self.has_page_number:
+            self._draw_roi_box(
+                painter, self.roi_page_no,
+                color=QColor("#0284c7"),
+                label="[5b] Page No OCR ROI",
+                is_active=(self.current_mode == self.MODE_PAGE_NO)
+            )
+            # If facing spread (2 pages per image), draw projected Right Page ROI in Emerald Green
+            if getattr(self, "is_facing_spread", False) and self.roi_page_no:
+                rx, ry, rw, rh = self.roi_page_no
+                cx_l = rx + rw // 2
+                rel_cx = cx_l / float(max(self.img_w, 1))
+                if rel_cx < 0.5:
+                    r_cx = int(self.img_w * 0.5 + cx_l)
+                else:
+                    r_cx = int(self.img_w * 0.73)
+                r_x = max(0, min(r_cx - rw // 2, self.img_w - rw))
+                self._draw_roi_box(
+                    painter, (r_x, ry, rw, rh),
+                    color=QColor("#34d399"),
+                    label="[5b] Projected Right Page # ROI",
+                    is_active=False,
+                    dashed=True
+                )
 
         # 3. Draw Barcode ROI (Amber)
         if self.has_barcode:
@@ -713,7 +736,13 @@ class VisualTemplateEditorDialog(QDialog):
         self.txt_crop_margin.textChanged.connect(self._on_txt_crop_changed)
         form_layout.addRow("Crop Margin (5a):", self.txt_crop_margin)
 
-        # 5b. Page Number ROI
+        # 5b. Page Number Available Checkbox & ROI
+        self.chk_has_page_no = QCheckBox("Page Number Available on Booklet Pages")
+        self.chk_has_page_no.setChecked(True)
+        self.chk_has_page_no.setStyleSheet("font-weight: 600; padding: 2px 0;")
+        self.chk_has_page_no.toggled.connect(self._toggle_page_no_availability)
+        form_layout.addRow("Page No (5b):", self.chk_has_page_no)
+
         self.txt_page_no_pos = QLineEdit("1850,150,350,160")
         self.txt_page_no_pos.setMinimumHeight(32)
         self.txt_page_no_pos.setToolTip("Page Number OCR ROI (x,y,w,h)")
@@ -752,6 +781,38 @@ class VisualTemplateEditorDialog(QDialog):
         pages_box.addWidget(self.btn_auto_default)
 
         form_layout.addRow("Total Pages (5c):*", pages_box)
+
+        # Page Capture Format (Single Page vs Two Pages in One Image)
+        capture_fmt_box = QVBoxLayout()
+        capture_fmt_box.setSpacing(4)
+
+        self.combo_pages_per_image = QComboBox()
+        self.combo_pages_per_image.setMinimumHeight(32)
+        self.combo_pages_per_image.addItem("📄 Single Page (1 Page per Image / Flat)", 1)
+        self.combo_pages_per_image.addItem("📖 Two Pages in One Image (Facing Spread / Booklet)", 2)
+        self.combo_pages_per_image.currentIndexChanged.connect(self._on_pages_per_image_changed)
+        capture_fmt_box.addWidget(self.combo_pages_per_image)
+
+        # Sub-options for Two Pages in One Image
+        self.two_page_options_widget = QWidget()
+        two_page_opt_layout = QVBoxLayout(self.two_page_options_widget)
+        two_page_opt_layout.setContentsMargins(4, 2, 4, 2)
+        two_page_opt_layout.setSpacing(4)
+
+        self.chk_auto_split_pages = QCheckBox("✂ Auto-Split Spread into 2 Individual Pages in PDF")
+        self.chk_auto_split_pages.setChecked(True)
+        self.chk_auto_split_pages.setToolTip("Automatically splits open booklet spreads down the center spine into Left and Right pages.")
+        two_page_opt_layout.addWidget(self.chk_auto_split_pages)
+
+        self.chk_first_spread_inside_cover = QCheckBox("📑 First Opening: Inside Cover on Left (No #) + Page 1 on Right")
+        self.chk_first_spread_inside_cover.setChecked(True)
+        self.chk_first_spread_inside_cover.setToolTip("Handles booklets where the inside front cover has instructions/notice and Page 1 begins on the right.")
+        two_page_opt_layout.addWidget(self.chk_first_spread_inside_cover)
+
+        capture_fmt_box.addWidget(self.two_page_options_widget)
+        self.two_page_options_widget.setVisible(False)
+
+        form_layout.addRow("Page Capture Format:*", capture_fmt_box)
 
         # 5h. Number of pages to skip (where page number is not printed)
         self.spin_skip_pages = QSpinBox()
@@ -976,6 +1037,7 @@ class VisualTemplateEditorDialog(QDialog):
             "page_range": "1-30",
             "page_dimension": "A4:100,100,2200,3000",
             "page_no_position": "1850,150,350,160",
+            "has_page_number": True,
             "has_barcode": True,
             "barcode_dimensions": "1200,120,600,220",
             "blur_area": "200,400,800,350",
@@ -1000,6 +1062,19 @@ class VisualTemplateEditorDialog(QDialog):
         self.txt_tpl_name.setText(name)
         self.spin_total_pages.setValue(int(self.template_data.get("total_pages", 32)))
         self.spin_skip_pages.setValue(int(self.template_data.get("skip_pages", 0)))
+
+        # Page capture layout (Single Page vs Two Pages in One Image)
+        pages_per_img = int(self.template_data.get("pages_per_image", 1) or 1)
+        if self.template_data.get("auto_split_facing") or self.template_data.get("page_layout") == "facing_spread":
+            pages_per_img = 2
+        idx_layout = self.combo_pages_per_image.findData(pages_per_img)
+        if idx_layout >= 0:
+            self.combo_pages_per_image.blockSignals(True)
+            self.combo_pages_per_image.setCurrentIndex(idx_layout)
+            self.combo_pages_per_image.blockSignals(False)
+        self.two_page_options_widget.setVisible(pages_per_img == 2)
+        self.chk_auto_split_pages.setChecked(bool(self.template_data.get("auto_split_facing", True) if pages_per_img == 2 else False))
+        self.chk_first_spread_inside_cover.setChecked(bool(self.template_data.get("first_spread_inside_cover", True) if pages_per_img == 2 else False))
         
         # Range parsing e.g. "1-30"
         p_range = str(self.template_data.get("page_range", "1-32"))
@@ -1037,6 +1112,10 @@ class VisualTemplateEditorDialog(QDialog):
             blur_roi = BarcodeReader.parse_roi(blur_val)
             if blur_roi:
                 self.canvas.roi_blur = blur_roi
+
+        has_pno = bool(self.template_data.get("has_page_number", True))
+        self.chk_has_page_no.setChecked(has_pno)
+        self._toggle_page_no_availability(has_pno)
 
         has_bc = bool(self.template_data.get("has_barcode", True))
         self.chk_has_barcode.setChecked(has_bc)
@@ -1114,6 +1193,17 @@ class VisualTemplateEditorDialog(QDialog):
     def _set_canvas_mode(self, mode: str):
         self.canvas.set_mode(mode)
 
+    def _toggle_page_no_availability(self, checked: bool):
+        self.canvas.set_has_page_number(checked)
+        self.txt_page_no_pos.setEnabled(checked)
+        self.rad_page_no.setEnabled(checked)
+        self.btn_test_ocr.setEnabled(checked)
+        if not checked and self.canvas.current_mode == TemplateDrawingCanvas.MODE_PAGE_NO:
+            if self.chk_has_barcode.isChecked():
+                self.rad_barcode.setChecked(True)
+            else:
+                self.rad_page_crop.setChecked(True)
+
     def _toggle_barcode_availability(self, checked: bool):
         self.canvas.set_has_barcode(checked)
         self.txt_barcode_pos.setEnabled(checked)
@@ -1126,6 +1216,10 @@ class VisualTemplateEditorDialog(QDialog):
         # Automatically update end range suggestion
         end_val = max(1, total - skip)
         self.spin_range_end.setValue(end_val)
+
+    def _on_pages_per_image_changed(self, index: int):
+        is_two = (self.combo_pages_per_image.currentData() == 2)
+        self.two_page_options_widget.setVisible(is_two)
 
     def _on_booklet_preset_selected(self, index: int):
         if index <= 0:
@@ -1156,6 +1250,7 @@ class VisualTemplateEditorDialog(QDialog):
         self.txt_crop_margin.setText("100,100,2200,3000")
         self.txt_page_no_pos.setText("1850,150,350,160")
         self.txt_barcode_pos.setText("1200,120,600,220")
+        self.chk_has_page_no.setChecked(True)
         self.chk_has_barcode.setChecked(True)
 
         self.spin_blur_pages.setValue(skip)
@@ -1350,6 +1445,10 @@ class VisualTemplateEditorDialog(QDialog):
     # -------------------------------------------------------------
     def _test_ocr_page_number(self):
         """Runs OCR on the selected Page Number ROI to test extraction in real-time."""
+        if not self.chk_has_page_no.isChecked():
+            QMessageBox.information(self, "OCR Test", "Page number is marked as not available for this template.")
+            return
+
         if self.canvas.cv_image is None or not self.canvas.roi_page_no:
             QMessageBox.information(self, "OCR Test", "Please load an image and draw a Page Number ROI first.")
             return
@@ -1434,6 +1533,9 @@ class VisualTemplateEditorDialog(QDialog):
         if page_crop:
             page_dim = f"{page_dim}:{page_crop}"
 
+        pages_per_img = self.combo_pages_per_image.currentData() or 1
+        is_two = (pages_per_img == 2)
+
         db = get_db_connection()
         template_payload = {
             "template_name": name,
@@ -1441,7 +1543,8 @@ class VisualTemplateEditorDialog(QDialog):
             "skip_pages": skip_p,
             "page_range": page_range_str,
             "page_dimension": page_dim,
-            "page_no_position": self.txt_page_no_pos.text().strip(),
+            "page_no_position": self.txt_page_no_pos.text().strip() if self.chk_has_page_no.isChecked() else "",
+            "has_page_number": self.chk_has_page_no.isChecked(),
             "has_barcode": self.chk_has_barcode.isChecked(),
             "barcode_dimensions": self.txt_barcode_pos.text().strip() if self.chk_has_barcode.isChecked() else "",
             "barcode_position": "Top-Right" if self.chk_has_barcode.isChecked() else "None",
@@ -1452,7 +1555,10 @@ class VisualTemplateEditorDialog(QDialog):
             "quality": self.spin_tpl_quality.value(),
             "brightness": self.spin_tpl_brightness.value(),
             "brightness_pages": self._get_effective_brightness_pages(),
-            "has_page_number": True
+            "pages_per_image": pages_per_img,
+            "page_layout": "facing_spread" if is_two else "single",
+            "auto_split_facing": self.chk_auto_split_pages.isChecked() if is_two else False,
+            "first_spread_inside_cover": self.chk_first_spread_inside_cover.isChecked() if is_two else False
         }
 
         existing_id = self.template_data.get("template_id")

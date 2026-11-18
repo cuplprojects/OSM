@@ -9,12 +9,20 @@ Provides:
 - PDF Audit Records & Traceability
 """
 
+import datetime
 import os
 import re
 import subprocess
 import sys
 import threading
-from typing import Dict, Any, List, Optional, Union
+from typing import Dict, Any, List, Optional, Union, Tuple
+
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    cv2 = None
+    np = None
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread
 from PyQt6.QtGui import QIcon, QColor, QFont, QPixmap, QImage
@@ -34,6 +42,7 @@ from services.page_number_validator import PageNumberValidator
 from services.watcher import HotFolderWatcher
 from services.auth_manager import auth_manager
 from utils.pdf_generator import PDFGenerator
+from czur_app.czur_image_processor import CZURImageProcessor
 from .visual_template_editor import VisualTemplateEditorDialog
 from .barcode_config_dialog import BarcodeConfigDialog
 
@@ -358,14 +367,24 @@ class PDFProcessingLoaderDialog(QDialog):
 class LiveScanPageWorker(QThread):
     page_analyzed = pyqtSignal(dict)
 
-    def __init__(self, row: int, scan_idx: int, image_path: str, template_config: dict, skip_count: int, total_exp: int):
+    def __init__(
+        self,
+        row: int,
+        scan_idx: int,
+        image_path: str,
+        template_config: dict,
+        skip_count: int,
+        total_exp: int,
+        previous_detected_pages: Optional[List[int]] = None
+    ):
         super().__init__()
         self.row = row
         self.scan_idx = scan_idx
         self.image_path = image_path
-        self.template_config = template_config
+        self.template_config = template_config or {}
         self.skip_count = skip_count
         self.total_exp = total_exp
+        self.previous_detected_pages = list(previous_detected_pages or [])
 
     def run(self):
         candidate_bc = None
@@ -377,43 +396,97 @@ class LiveScanPageWorker(QThread):
             except Exception:
                 pass
 
-        det_page = None
-        raw_text = ""
-        conf = 0.0
-        status = "VALID"
-
-        if self.scan_idx <= self.skip_count:
-            status = "COVER_PAGE"
-            raw_text = "[Cover / Index Page]"
-        else:
-            exp_p = self.scan_idx - self.skip_count
-            try:
-                ocr_res = PageNumberValidator.read_page_number_from_image(
-                    self.image_path,
-                    page_no_position=self.template_config.get("page_no_position"),
-                    expected_page=exp_p
-                )
-                det_page = ocr_res.get("page_number")
-                raw_text = ocr_res.get("raw_text", "")
-                conf = ocr_res.get("confidence", 0.0)
-                if det_page == exp_p:
-                    status = f"✔ Page {det_page}"
-                elif det_page is not None:
-                    status = f"✖ Expected {exp_p}, got {det_page}"
-                else:
-                    status = "⚠ Undetected"
-            except Exception as e:
-                status = f"Error: {e}"
+        try:
+            seq_res = PageNumberValidator.validate_page_sequence_on_scan(
+                image_input=self.image_path,
+                scan_idx=self.scan_idx,
+                template_config=self.template_config,
+                previous_detected_pages=self.previous_detected_pages
+            )
+        except Exception as e:
+            seq_res = {
+                "scan_idx": self.scan_idx,
+                "is_skipped": False,
+                "expected_page": self.scan_idx - self.skip_count,
+                "detected_page": None,
+                "raw_text": f"Error: {e}",
+                "confidence": 0.0,
+                "is_seq_valid": False,
+                "status": f"Error: {e}",
+                "seq_error_type": "ERROR",
+                "details": str(e)
+            }
 
         self.page_analyzed.emit({
             "row": self.row,
             "scan_idx": self.scan_idx,
-            "det_page": det_page,
-            "raw_text": raw_text,
-            "conf": conf,
-            "status": status,
+            "det_page": seq_res.get("detected_page"),
+            "exp_page": seq_res.get("expected_page"),
+            "raw_text": seq_res.get("raw_text", ""),
+            "conf": seq_res.get("confidence", 0.0),
+            "status": seq_res.get("status", ""),
+            "is_seq_valid": seq_res.get("is_seq_valid", True),
+            "seq_error_type": seq_res.get("seq_error_type"),
+            "details": seq_res.get("details", ""),
+            "is_skipped": seq_res.get("is_skipped", False),
             "candidate_bc": candidate_bc,
-            "total_exp": self.total_exp
+            "total_exp": self.total_exp,
+            "image_path": self.image_path
+        })
+
+
+class LivePdfWorker(QThread):
+    """
+    Background worker thread that compiles or appends scanned pages into the live draft PDF
+    without blocking the camera preview or scanning UI.
+    """
+    pdf_completed = pyqtSignal(dict)
+
+    def __init__(
+        self,
+        image_paths: List[str],
+        output_pdf_path: str,
+        row: int,
+        scan_idx: int,
+        template_config: Optional[dict] = None,
+        barcode_config: Optional[dict] = None,
+        skip_brightness_paths: Optional[set] = None
+    ):
+        super().__init__()
+        self.image_paths = list(image_paths)
+        self.output_pdf_path = output_pdf_path
+        self.row = row
+        self.scan_idx = scan_idx
+        self.template_config = template_config
+        self.barcode_config = barcode_config
+        self.skip_brightness_paths = skip_brightness_paths
+
+    def run(self):
+        err = ""
+        success = False
+        try:
+            from utils.pdf_generator import PDFGenerator
+            success = PDFGenerator.assemble_pdf_from_images(
+                image_paths=self.image_paths,
+                output_pdf_path=self.output_pdf_path,
+                barcode_value=None,
+                stamp_barcode=False,
+                inbuilt_barcode=None,
+                template_config=self.template_config,
+                barcode_config=self.barcode_config,
+                skip_brightness_paths=self.skip_brightness_paths,
+                preprocessed=True
+            )
+        except Exception as e:
+            success = False
+            err = str(e)
+
+        self.pdf_completed.emit({
+            "success": success,
+            "row": self.row,
+            "scan_idx": self.scan_idx,
+            "pages_so_far": len(self.image_paths),
+            "error": err
         })
 
 
@@ -598,6 +671,11 @@ class OSMScannerView(QWidget):
     Provides complete project configuration, visual template creation,
     barcode stamping, batch digestion, live booklet assistant, and PDF audit records.
     """
+    live_session_started = pyqtSignal(dict)
+    live_session_stopped = pyqtSignal()
+    live_session_page_added = pyqtSignal(dict)
+    live_session_page_analyzed = pyqtSignal(dict)
+    live_session_finalized = pyqtSignal(dict)
     def __init__(self, doc_manager=None, parent=None):
         super().__init__(parent)
         self.doc_manager = doc_manager
@@ -608,6 +686,8 @@ class OSMScannerView(QWidget):
         # Live Booklet State
         self.live_booklet_images: List[str] = []
         self.live_candidate_barcode: Optional[str] = None
+        self.live_detected_pages: List[int] = []
+        self.live_sequence_errors: List[dict] = []
 
         # Live Scan Session State
         self._live_session_active: bool = False
@@ -1124,13 +1204,47 @@ class OSMScannerView(QWidget):
         card_settings_layout.addRow("Output Folder (3, 4):*", out_row)
 
         # OCR Checkboxes
-        self.chk_enable_ocr_val = QCheckBox("🔍 Enable OCR Page Number Validation & Sequence Check")
+        self.chk_enable_ocr_val = QCheckBox("🔍 Enable Sequence OCR (Page Number Verification)")
         self.chk_enable_ocr_val.setChecked(True)
+        self.chk_enable_ocr_val.setToolTip("Uncheck to turn Sequence OCR OFF for continuous, uninterrupted scanning without page number checks.")
+        self.chk_enable_ocr_val.toggled.connect(self._on_ocr_val_toggled)
         card_settings_layout.addRow("", self.chk_enable_ocr_val)
 
         self.chk_enable_manual_correction = QCheckBox("✏ Enable Manual Correction for Failed OCR")
         self.chk_enable_manual_correction.setChecked(True)
         card_settings_layout.addRow("", self.chk_enable_manual_correction)
+
+        # Page Capture Format (Single Page vs Two Pages in One Image)
+        layout_box = QVBoxLayout()
+        layout_box.setSpacing(4)
+
+        self.combo_page_layout = QComboBox()
+        self.combo_page_layout.setMinimumHeight(32)
+        self.combo_page_layout.addItem("📄 Single Page (1 Page per Scan / Image)", "single")
+        self.combo_page_layout.addItem("📖 Two Pages in One Image (Facing Pages Spread / Booklet)", "facing_spread")
+        self.combo_page_layout.currentIndexChanged.connect(self._on_page_layout_changed)
+        layout_box.addWidget(self.combo_page_layout)
+
+        # Facing Spread Options Container
+        self.facing_options_container = QWidget()
+        facing_opt_layout = QVBoxLayout(self.facing_options_container)
+        facing_opt_layout.setContentsMargins(4, 2, 4, 2)
+        facing_opt_layout.setSpacing(4)
+
+        self.chk_auto_split_facing = QCheckBox("✂ Auto-Split Spread into 2 Individual Pages in Output PDF")
+        self.chk_auto_split_facing.setChecked(True)
+        self.chk_auto_split_facing.setToolTip("Automatically splits open booklet spreads into Left Page and Right Page so each page is individually validated and added to the PDF.")
+        facing_opt_layout.addWidget(self.chk_auto_split_facing)
+
+        self.chk_first_spread_cover = QCheckBox("📑 First Opening: Inside Cover on Left (No #) + Page 1 on Right")
+        self.chk_first_spread_cover.setChecked(True)
+        self.chk_first_spread_cover.setToolTip("Enables automatic handling for answer booklets where the first spread has student instructions on the left and Page 1 on the right.")
+        facing_opt_layout.addWidget(self.chk_first_spread_cover)
+
+        layout_box.addWidget(self.facing_options_container)
+        self.facing_options_container.setVisible(False)
+
+        card_settings_layout.addRow("Page Capture Format:*", layout_box)
 
         # Info Callout Banner
         info_banner = QLabel("ℹ Selected barcode will be incorporated onto every page of the output PDF. Template crop margin and confidential blur mask will be applied automatically during PDF creation.")
@@ -1179,8 +1293,14 @@ class OSMScannerView(QWidget):
         self.btn_save_config.setObjectName("infoButton")
         self.btn_save_config.clicked.connect(self._save_project_configuration)
 
+        self.btn_start_project_scan = QPushButton("📸 Start Scanning (PDF On-The-Go)")
+        self.btn_start_project_scan.setObjectName("primaryButton")
+        self.btn_start_project_scan.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_start_project_scan.setToolTip("Save configuration and start scanning immediately, creating PDF on the go")
+        self.btn_start_project_scan.clicked.connect(self._on_start_scanning_from_config)
+
         self.btn_gen_pdf_direct = QPushButton("🚀 [4] Create PDF && Save in Output Folder")
-        self.btn_gen_pdf_direct.setObjectName("primaryButton")
+        self.btn_gen_pdf_direct.setObjectName("accentButton")
         self.btn_gen_pdf_direct.clicked.connect(self._generate_pdf_direct)
 
         self.btn_batch_mode = QPushButton("📂 Batch Ingestion & Hot Folder")
@@ -1189,6 +1309,7 @@ class OSMScannerView(QWidget):
         btn_bar.addWidget(btn_back_bottom)
         btn_bar.addStretch()
         btn_bar.addWidget(self.btn_save_config)
+        btn_bar.addWidget(self.btn_start_project_scan)
         btn_bar.addWidget(self.btn_batch_mode)
         btn_bar.addWidget(self.btn_gen_pdf_direct)
         layout.addLayout(btn_bar)
@@ -1431,6 +1552,7 @@ class OSMScannerView(QWidget):
         self.table_live_pages.setAlternatingRowColors(True)
         self.table_live_pages.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table_live_pages.verticalHeader().setDefaultSectionSize(40)
+        self.table_live_pages.doubleClicked.connect(self._on_live_table_row_double_clicked)
         layout.addWidget(self.table_live_pages)
 
     # -------------------------------------------------------------
@@ -1699,7 +1821,10 @@ class OSMScannerView(QWidget):
             self.table_templates.setItem(row, 2, QTableWidgetItem(str(t.get("page_range", ""))))
             self.table_templates.setItem(row, 3, QTableWidgetItem(str(t.get("skip_pages", 0))))
             self.table_templates.setItem(row, 4, QTableWidgetItem(f"{t.get('dpi', 300)} DPI / {t.get('quality', 90)}%"))
-            self.table_templates.setItem(row, 5, QTableWidgetItem(str(t.get("page_no_position", ""))))
+            has_pno = bool(t.get("has_page_number", True))
+            pno_pos = str(t.get("page_no_position", "") or "")
+            pno_display = pno_pos if has_pno else "❌ Not Available"
+            self.table_templates.setItem(row, 5, QTableWidgetItem(pno_display))
             self.table_templates.setItem(row, 6, QTableWidgetItem(str(t.get("blur_area") or "-")))
 
             # Inline Action Buttons in table
@@ -1725,6 +1850,8 @@ class OSMScannerView(QWidget):
             self.table_templates.setCellWidget(row, 7, action_widget)
 
         self.combo_template.blockSignals(False)
+        if self.combo_template.currentIndex() >= 0:
+            self._on_template_selection_changed(self.combo_template.currentIndex())
 
         # Populate Booklet Pages selector
         if hasattr(self, "combo_page_count_selector"):
@@ -2087,35 +2214,62 @@ class OSMScannerView(QWidget):
             self._is_syncing_page_count = False
             self._on_template_selection_changed(best_tpl_idx)
 
-    def _on_template_selection_changed(self, idx: int):
-        """Automatically updates scan parameters (DPI, Quality, Brightness) and default folders from selected template."""
-        tpl_id = self.combo_template.currentData()
-        if not tpl_id:
-            return
-        tpl = self.db.get_template_by_id(tpl_id)
+    def _apply_template_to_ui(self, tpl: Dict[str, Any]):
+        """Applies configuration fields from a template dict to the UI controls."""
         if not tpl:
             return
 
-        # 1. Auto-apply DPI, Quality, and Brightness from template
         tpl_dpi = int(tpl.get("dpi") or 300)
         tpl_qual = int(tpl.get("quality") or 90)
         tpl_bright = int(tpl.get("brightness") or 0)
 
-        idx_dpi = self.combo_config_dpi.findData(tpl_dpi)
-        if idx_dpi >= 0:
-            self.combo_config_dpi.blockSignals(True)
-            self.combo_config_dpi.setCurrentIndex(idx_dpi)
-            self.combo_config_dpi.blockSignals(False)
+        if hasattr(self, "combo_config_dpi"):
+            idx_dpi = self.combo_config_dpi.findData(tpl_dpi)
+            if idx_dpi >= 0:
+                self.combo_config_dpi.blockSignals(True)
+                self.combo_config_dpi.setCurrentIndex(idx_dpi)
+                self.combo_config_dpi.blockSignals(False)
 
-        self.spin_config_quality.blockSignals(True)
-        self.spin_config_quality.setValue(tpl_qual)
-        self.spin_config_quality.blockSignals(False)
+        if hasattr(self, "spin_config_quality"):
+            self.spin_config_quality.blockSignals(True)
+            self.spin_config_quality.setValue(tpl_qual)
+            self.spin_config_quality.blockSignals(False)
 
-        self.spin_config_brightness.blockSignals(True)
-        self.spin_config_brightness.setValue(tpl_bright)
-        self.spin_config_brightness.blockSignals(False)
+        if hasattr(self, "spin_config_brightness"):
+            self.spin_config_brightness.blockSignals(True)
+            self.spin_config_brightness.setValue(tpl_bright)
+            self.spin_config_brightness.blockSignals(False)
 
-        # 2. Sync to MainWindow if available
+        has_pno_raw = tpl.get("has_page_number", 1)
+        has_pno = False if (has_pno_raw is False or has_pno_raw == 0 or str(has_pno_raw).strip() == "0") else True
+        if hasattr(self, "chk_enable_ocr_val"):
+            self.chk_enable_ocr_val.blockSignals(True)
+            self.chk_enable_ocr_val.setChecked(has_pno)
+            self.chk_enable_ocr_val.blockSignals(False)
+
+        pages_per_img = int(tpl.get("pages_per_image", 1) or 1)
+        if tpl.get("auto_split_facing") or tpl.get("page_layout") == "facing_spread":
+            pages_per_img = 2
+        is_facing = (pages_per_img == 2)
+        if hasattr(self, "combo_page_layout"):
+            idx_layout = self.combo_page_layout.findData("facing_spread" if is_facing else "single")
+            if idx_layout >= 0:
+                self.combo_page_layout.blockSignals(True)
+                self.combo_page_layout.setCurrentIndex(idx_layout)
+                self.combo_page_layout.blockSignals(False)
+        if hasattr(self, "facing_options_container"):
+            self.facing_options_container.setVisible(is_facing)
+        auto_split = bool(tpl.get("auto_split_facing", True) if is_facing else False)
+        if hasattr(self, "chk_auto_split_facing"):
+            self.chk_auto_split_facing.blockSignals(True)
+            self.chk_auto_split_facing.setChecked(auto_split)
+            self.chk_auto_split_facing.blockSignals(False)
+        first_spread_cover = bool(tpl.get("first_spread_inside_cover", True) if is_facing else False)
+        if hasattr(self, "chk_first_spread_cover"):
+            self.chk_first_spread_cover.blockSignals(True)
+            self.chk_first_spread_cover.setChecked(first_spread_cover)
+            self.chk_first_spread_cover.blockSignals(False)
+
         win = self.window()
         if not win or not hasattr(win, "_on_dpi_changed"):
             p = self.parent()
@@ -2154,7 +2308,6 @@ class OSMScannerView(QWidget):
                 win.doc_manager.quality = tpl_qual
                 win.doc_manager.brightness = tpl_bright
 
-        # 3. Synchronize Booklet Page Count selector if present
         if hasattr(self, "combo_page_count_selector") and not getattr(self, "_is_syncing_page_count", False):
             self._is_syncing_page_count = True
             tot_p = int(tpl.get("total_pages", 32))
@@ -2162,6 +2315,21 @@ class OSMScannerView(QWidget):
             if idx_p >= 0:
                 self.combo_page_count_selector.setCurrentIndex(idx_p)
             self._is_syncing_page_count = False
+
+    def _on_template_selection_changed(self, idx: int):
+        """Automatically updates scan parameters (DPI, Quality, Brightness) and default folders from selected template."""
+        tpl_id = self.combo_template.currentData()
+        if not tpl_id:
+            return
+        tpl = self.db.get_template_by_id(tpl_id)
+        if not tpl:
+            return
+
+        tpl_dpi = int(tpl.get("dpi") or 300)
+        tpl_qual = int(tpl.get("quality") or 90)
+        tpl_bright = int(tpl.get("brightness") or 0)
+
+        self._apply_template_to_ui(tpl)
 
         # 4. Auto-set default barcode rule if none selected
         if self.combo_barcode.currentIndex() < 0 and self.combo_barcode.count() > 0:
@@ -2191,6 +2359,41 @@ class OSMScannerView(QWidget):
         self._load_saved_project_configuration()
         self._update_live_config_banner()
 
+    def _on_page_layout_changed(self, index: int):
+        is_facing = (self.combo_page_layout.currentData() == "facing_spread") if hasattr(self, "combo_page_layout") else False
+        if hasattr(self, "facing_options_container"):
+            self.facing_options_container.setVisible(is_facing)
+        # Synchronize with MainWindow camera scan mode
+        win = self.window()
+        if not win or not hasattr(win, "combo_scan_mode"):
+            p = self.parent()
+            while p:
+                if hasattr(p, "combo_scan_mode"):
+                    win = p
+                    break
+                p = p.parent()
+        if win and hasattr(win, "combo_scan_mode"):
+            target_mode = "book" if is_facing else "single"
+            idx_m = win.combo_scan_mode.findData(target_mode)
+            if idx_m >= 0 and win.combo_scan_mode.currentIndex() != idx_m:
+                win.combo_scan_mode.blockSignals(True)
+                win.combo_scan_mode.setCurrentIndex(idx_m)
+                win.combo_scan_mode.blockSignals(False)
+
+    def _on_ocr_val_toggled(self, is_enabled: bool):
+        """Notifies MainWindow and refreshes banners when Sequence OCR is toggled."""
+        win = self.window()
+        if not win or not hasattr(win, "_update_ocr_toggle_ui"):
+            p = self.parent()
+            while p:
+                if hasattr(p, "_update_ocr_toggle_ui"):
+                    win = p
+                    break
+                p = p.parent()
+        if win and hasattr(win, "_update_ocr_toggle_ui"):
+            win._update_ocr_toggle_ui(is_enabled)
+        self._update_live_config_banner()
+
     def _save_project_configuration(self):
         curr_p_id = self.combo_project_select.currentData() or 1
         tpl_id = self.combo_template.currentData()
@@ -2205,6 +2408,7 @@ class OSMScannerView(QWidget):
 
         norm_out = self.db.format_relative_db_path(out_dir) if out_dir else f"OSM/{curr_p_id}/{proj_paper_id}/copies"
 
+        is_facing = (self.combo_page_layout.currentData() == "facing_spread") if hasattr(self, "combo_page_layout") else False
         self.db.save_project_configuration({
             "project_id": curr_p_id,
             "template_id": tpl_id,
@@ -2215,6 +2419,10 @@ class OSMScannerView(QWidget):
             "output_folder": norm_out,
             "enable_ocr_validation": self.chk_enable_ocr_val.isChecked(),
             "enable_manual_correction": self.chk_enable_manual_correction.isChecked(),
+            "pages_per_image": 2 if is_facing else 1,
+            "page_layout": "facing_spread" if is_facing else "single",
+            "auto_split_facing": self.chk_auto_split_facing.isChecked() if (is_facing and hasattr(self, "chk_auto_split_facing")) else False,
+            "first_spread_inside_cover": self.chk_first_spread_cover.isChecked() if (is_facing and hasattr(self, "chk_first_spread_cover")) else False,
         })
 
         # Sync batch tab folders and text
@@ -2352,23 +2560,31 @@ class OSMScannerView(QWidget):
                 target_line_edit.setText(norm_folder)
 
     def _get_active_template_config(self) -> Dict[str, Any]:
-        tpl_id = self.combo_template.currentData()
-        if tpl_id:
-            tpl = self.db.get_template_by_id(tpl_id)
-            if tpl:
-                return tpl
-        return {
-            "template_name": "Standard 32-Page Booklet",
-            "total_pages": 32,
-            "skip_pages": 1,
-            "page_no_position": "1850,150,300,150",
-            "barcode_dimensions": "1200,100,600,200",
-            "page_dimension": "A4",
-            "has_barcode": True,
-            "has_page_number": True,
-            "blur_area": "FULL",
-            "blur_pages_count": 1
-        }
+        tpl_id = self.combo_template.currentData() if hasattr(self, "combo_template") else None
+        tpl = self.db.get_template_by_id(tpl_id) if tpl_id else None
+        if not tpl:
+            tpl = {
+                "template_name": "Standard 32-Page Booklet",
+                "total_pages": 32,
+                "skip_pages": 1,
+                "page_no_position": "1850,150,300,150",
+                "barcode_dimensions": "1200,100,600,200",
+                "page_dimension": "A4",
+                "has_barcode": True,
+                "has_page_number": True,
+                "blur_area": "FULL",
+                "blur_pages_count": 1
+            }
+
+        # Augment with current live UI overrides
+        if hasattr(self, "combo_page_layout"):
+            is_two = (self.combo_page_layout.currentData() == "facing_spread")
+            tpl["pages_per_image"] = 2 if is_two else 1
+            tpl["page_layout"] = "facing_spread" if is_two else "single"
+            tpl["auto_split_facing"] = self.chk_auto_split_facing.isChecked() if (is_two and hasattr(self, "chk_auto_split_facing")) else False
+            tpl["first_spread_inside_cover"] = self.chk_first_spread_cover.isChecked() if (is_two and hasattr(self, "chk_first_spread_cover")) else False
+
+        return tpl
 
 
     def _get_active_barcode_config(self) -> Dict[str, Any]:
@@ -2743,57 +2959,59 @@ class OSMScannerView(QWidget):
             self.btn_stop_scan_session.setVisible(False)
             self.btn_live_configure.setEnabled(True)
 
+    def _on_start_scanning_from_config(self):
+        """Saves current configuration, verifies it, and initiates on-the-go scanning session."""
+        self._save_project_configuration()
+        if not self._check_scan_configuration():
+            return
+        self.switch_to_page(self.tab_live)
+        self._start_live_scan_session()
+
+    def validate_active_configuration(self) -> Tuple[bool, str]:
+        """
+        Validates all required project configuration fields without popup side-effects.
+        Returns (is_valid, error_message).
+        """
+        proj_id = self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else None
+        if not proj_id:
+            return False, "No project selected. Please configure a project first."
+
+        tpl_id = self.combo_template.currentData() if hasattr(self, "combo_template") else None
+        if not tpl_id:
+            return False, "No visual template selected. Please select a booklet template."
+
+        tpl = self._get_active_template_config()
+        if not tpl:
+            return False, "Unable to load active template configuration."
+
+        is_valid, err_msg = PDFGenerator.validate_template_configuration(tpl, strict_page_count=False)
+        if not is_valid:
+            return False, f"Template configuration issue: {err_msg}"
+
+        bc_id = self.combo_barcode.currentData() if hasattr(self, "combo_barcode") else None
+        if not bc_id:
+            return False, "No barcode rule selected. Please configure a barcode stamping rule."
+
+        out_dir = self.txt_config_output_folder.text().strip() if hasattr(self, "txt_config_output_folder") else ""
+        if not out_dir:
+            return False, "No output folder configured. Please specify an output folder."
+
+        return True, ""
+
     def _check_scan_configuration(self) -> bool:
         """
         Validates all required project configuration fields before allowing
         a live scan session to begin. Returns True if all fields are valid.
         Navigates user to config tab and shows a detailed warning if not.
         """
-        proj_id = self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else None
-        if not proj_id:
-            QMessageBox.warning(
-                self, "Configuration Required",
-                "🛎 No project selected.\n\nPlease go to Project Dashboard, configure a project, and save the configuration before scanning."
-            )
-            self._nav_to_project_dashboard()
-            return False
-
-        tpl_id = self.combo_template.currentData() if hasattr(self, "combo_template") else None
-        if not tpl_id:
-            QMessageBox.warning(
-                self, "Configuration Required",
-                "🛎 No template selected.\n\nPlease select or create a Visual Template in the configuration."
-            )
-            self._nav_to_project_dashboard()
-            return False
-
-        tpl = self._get_active_template_config()
-        is_valid, err_msg = PDFGenerator.validate_template_configuration(tpl, strict_page_count=False)
+        is_valid, err_msg = self.validate_active_configuration()
         if not is_valid:
-            QMessageBox.critical(
-                self, "Template Configuration Error",
-                f"The selected template has configuration issues:\n\n{err_msg}\n\nPlease edit the template before scanning."
-            )
-            return False
-
-        bc_id = self.combo_barcode.currentData() if hasattr(self, "combo_barcode") else None
-        if not bc_id:
             QMessageBox.warning(
                 self, "Configuration Required",
-                "🛎 No barcode rule selected.\n\nPlease set up a barcode stamping rule in the configuration."
+                f"⚙️ Project Configuration Required:\n\n{err_msg}\n\nPlease configure project settings before scanning."
             )
             self._nav_to_project_dashboard()
             return False
-
-        out_dir = self.txt_config_output_folder.text().strip() if hasattr(self, "txt_config_output_folder") else ""
-        if not out_dir:
-            QMessageBox.warning(
-                self, "Configuration Required",
-                "🛎 No output folder configured.\n\nPlease set an Output Folder in the project configuration."
-            )
-            self._nav_to_project_dashboard()
-            return False
-
         return True
 
     def _start_live_scan_session(self):
@@ -2807,7 +3025,10 @@ class OSMScannerView(QWidget):
         # Determine output PDF path for this session
         out_dir = self.txt_config_output_folder.text().strip()
         proj_id = str(self.combo_project_select.currentData() or "1")
-        paper_id = str(self.combo_paper_code.currentData() or "1") if hasattr(self, "combo_paper_code") else "1"
+        proj_name = self.combo_project_select.currentText() or proj_id
+        paper_id_raw = self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else None
+        paper_id = str(paper_id_raw or "1")
+        p_paper_id = self.db._resolve_project_paper_id(paper_id, project_id=proj_id) if hasattr(self.db, "_resolve_project_paper_id") else paper_id
         bc_cfg = self._get_active_barcode_config()
         pfx = bc_cfg.get("Prefix", "EXAM2026")
 
@@ -2816,11 +3037,11 @@ class OSMScannerView(QWidget):
         session_filename = f"{pfx}_LIVE_{session_ts}.pdf"
 
         norm_out = out_dir.replace("\\", "/").rstrip("/")
-        expected_suffix = f"/{proj_id}/{paper_id}/copies"
+        expected_suffix = f"/{proj_id}/{p_paper_id}/copies"
         if norm_out.endswith(expected_suffix) or norm_out.endswith("/copies"):
             proj_dir = norm_out
         else:
-            proj_dir = os.path.join(out_dir, proj_id, paper_id, "copies").replace("\\", "/")
+            proj_dir = os.path.join(out_dir, str(proj_id), str(p_paper_id), "copies").replace("\\", "/")
 
         try:
             os.makedirs(proj_dir, exist_ok=True)
@@ -2859,6 +3080,24 @@ class OSMScannerView(QWidget):
         # Update banner to session-active state
         self._update_live_config_banner()
 
+        # Emit session started signal
+        self.live_session_started.emit({
+            "project_id": proj_id,
+            "project_name": proj_name,
+            "paper_id": str(p_paper_id),
+            "paper_name": self.combo_paper_code.currentText() if hasattr(self, "combo_paper_code") else str(p_paper_id),
+            "total_pages": total_exp,
+            "pdf_path": self._live_session_pdf_path,
+            "pdf_filename": session_filename
+        })
+
+        # Auto-switch to camera preview tab in MainWindow if available
+        win = self.window()
+        if hasattr(win, "tabs"):
+            target_cam = getattr(win, "camera_tab_wrapper", None) or getattr(win, "camera_view", None)
+            if target_cam:
+                win.tabs.setCurrentWidget(target_cam)
+
     def _stop_live_scan_session(self):
         """Stops the live scan session without finalizing or discarding scanned pages."""
         reply = QMessageBox.question(
@@ -2872,26 +3111,51 @@ class OSMScannerView(QWidget):
         self._live_session_active = False
         self.lbl_live_status.setText("⏸ <b>Session Stopped</b> — Click 'Finalize & Save PDF' to complete")
         self._update_live_config_banner()
+        self.live_session_stopped.emit()
 
     def on_live_scan_page_added(self, image_path: str):
         """
         Called by the camera/scanner integration every time a new page image
-        is captured. Only processes pages when a scan session is active.
-        Each page is immediately queued for on-the-go PDF generation.
+        is captured.
+        - If a live project session is active: validates configuration on the scan
+          and appends the page to the on-the-go PDF.
+        - If no session is active: returns immediately so standard scanning can proceed without interruption.
         """
-        # Gate: require an active scan session
+        # Gate: only process if an on-the-go project session is active
         if not getattr(self, "_live_session_active", False):
-            reply = QMessageBox.question(
-                self, "No Active Session",
-                "No scanning session is active.\n\nWould you like to start a new session now? This will verify your project configuration first.",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            return
+
+        # Check configuration on the scanning
+        is_valid, err_msg = self.validate_active_configuration()
+        if not is_valid:
+            self.lbl_live_status.setText(f"⚠️ <b>Configuration Error:</b> {err_msg}")
+            QMessageBox.warning(
+                self, "Scan Configuration Error",
+                f"Configuration check failed during scan:\n{err_msg}\n\nPDF was not updated for this page."
             )
-            if reply == QMessageBox.StandardButton.Yes:
-                self._start_live_scan_session()
-                if not getattr(self, "_live_session_active", False):
-                    return  # Session start failed
-            else:
-                return
+            return
+
+        # Automatic 2-page facing spread detection & splitting
+        if getattr(self, "chk_auto_split_facing", None) and self.chk_auto_split_facing.isChecked():
+            if cv2 is not None and os.path.exists(image_path):
+                try:
+                    img = cv2.imdecode(np.fromfile(image_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+                    if img is not None:
+                        h_p, w_p = img.shape[:2]
+                        if w_p > 1.15 * h_p:
+                            # Spread detected: split into individual Left Page and Right Page
+                            left_img, right_img = CZURImageProcessor.split_facing_pages(img)
+                            base, ext = os.path.splitext(image_path)
+                            left_path = f"{base}_pL{ext}"
+                            right_path = f"{base}_pR{ext}"
+                            cv2.imwrite(left_path, left_img)
+                            cv2.imwrite(right_path, right_img)
+                            # Ingest Left Page then Right Page sequentially
+                            self.on_live_scan_page_added(left_path)
+                            self.on_live_scan_page_added(right_path)
+                            return
+                except Exception as e:
+                    logger.warning(f"Auto-split facing spread check error: {e}")
 
         self.live_booklet_images.append(image_path)
         scan_idx = len(self.live_booklet_images)
@@ -2910,8 +3174,8 @@ class OSMScannerView(QWidget):
         st_item.setForeground(QColor("#38bdf8"))
         self.table_live_pages.setItem(row, 4, st_item)
 
-        pdf_item = QTableWidgetItem("⏳ Queued")
-        pdf_item.setForeground(QColor("#64748b"))
+        pdf_item = QTableWidgetItem("✍ Writing...")
+        pdf_item.setForeground(QColor("#f59e0b"))
         self.table_live_pages.setItem(row, 5, pdf_item)
 
         self.lbl_live_counter.setText(f"<b>Progress:</b> {scan_idx} / {total_exp} Pages")
@@ -2919,8 +3183,84 @@ class OSMScannerView(QWidget):
         # Update banner progress
         self._update_live_config_banner()
 
-        # Launch non-blocking background analysis thread
-        worker = LiveScanPageWorker(row, scan_idx, image_path, tpl, skip_count, total_exp)
+        # Build PDF on the go asynchronously in background (zero UI freeze)
+        self._append_page_to_live_pdf(image_path, row, scan_idx)
+
+        # Notify listeners
+        self.live_session_page_added.emit({
+            "page_idx": scan_idx,
+            "total_pages": total_exp,
+            "image_path": image_path,
+            "pdf_path": getattr(self, "_live_session_pdf_path", "")
+        })
+
+        # Check if Sequence OCR is enabled
+        enable_ocr = True
+        if hasattr(self, "chk_enable_ocr_val"):
+            enable_ocr = self.chk_enable_ocr_val.isChecked()
+
+        if not enable_ocr:
+            # Check barcode on scan #1 if barcode is configured
+            candidate_bc = None
+            if scan_idx == 1 and bool(tpl.get("has_barcode", True)):
+                try:
+                    bc_res = BarcodeReader.read_barcode_from_image(image_path, roi=tpl.get("barcode_dimensions"))
+                    if bc_res.get("success"):
+                        candidate_bc = bc_res.get("barcode")
+                        self.live_candidate_barcode = candidate_bc
+                        self.lbl_live_status.setText(f"🟢 <b>Active Booklet:</b> {self.live_candidate_barcode}")
+                except Exception:
+                    pass
+
+            # Sequence OCR is turned OFF: bypass OCR analysis completely
+            data = {
+                "row": row,
+                "scan_idx": scan_idx,
+                "det_page": scan_idx,
+                "exp_page": scan_idx,
+                "raw_text": "[Sequence OCR: OFF]",
+                "conf": 1.0,
+                "status": f"✔ Page {scan_idx} (Sequence OCR Off)",
+                "is_seq_valid": True,
+                "seq_error_type": None,
+                "details": "Sequence OCR is disabled. Page saved sequentially.",
+                "is_skipped": False,
+                "candidate_bc": candidate_bc,
+                "total_exp": total_exp,
+                "image_path": image_path
+            }
+            if row < self.table_live_pages.rowCount():
+                self.table_live_pages.setItem(row, 1, QTableWidgetItem(str(scan_idx)))
+                self.table_live_pages.setItem(row, 2, QTableWidgetItem("[Sequence OCR Off]"))
+                self.table_live_pages.setItem(row, 3, QTableWidgetItem("-"))
+                st_item = QTableWidgetItem(f"✔ Page {scan_idx} (OCR Off)")
+                st_item.setForeground(QColor("#22c55e"))
+                self.table_live_pages.setItem(row, 4, st_item)
+
+            self.lbl_live_status.setText(
+                f"<span style='color: #22c55e;'>✔ Page {scan_idx} Saved:</span> Sequence OCR Off"
+            )
+            if not hasattr(self, "_live_page_data"):
+                self._live_page_data = {}
+            self._live_page_data[scan_idx] = data
+            self.live_session_page_analyzed.emit(data)
+
+            if scan_idx >= total_exp and getattr(self, "_live_session_active", False):
+                self.lbl_live_status.setText(f"✅ <b>All {total_exp} pages scanned!</b> Finalizing PDF...")
+                QTimer.singleShot(800, self._auto_finalize_live_pdf)
+            return
+
+        # Launch non-blocking background analysis thread with sequence history
+        prev_pages = list(getattr(self, "live_detected_pages", []))
+        worker = LiveScanPageWorker(
+            row=row,
+            scan_idx=scan_idx,
+            image_path=image_path,
+            template_config=tpl,
+            skip_count=skip_count,
+            total_exp=total_exp,
+            previous_detected_pages=prev_pages
+        )
         worker.page_analyzed.connect(self._on_live_page_analyzed)
         if not hasattr(self, '_active_live_workers'):
             self._active_live_workers = []
@@ -2930,17 +3270,38 @@ class OSMScannerView(QWidget):
 
     def _on_live_page_analyzed(self, data: dict):
         row = data["row"]
-        det_page = data["det_page"]
-        raw_text = data["raw_text"]
-        conf = data["conf"]
-        status = data["status"]
-        candidate_bc = data["candidate_bc"]
-        scan_idx = data["scan_idx"]
-        total_exp = data["total_exp"]
+        det_page = data.get("det_page")
+        raw_text = data.get("raw_text", "")
+        conf = data.get("conf", 0.0)
+        status = data.get("status", "")
+        is_seq_valid = data.get("is_seq_valid", True)
+        seq_error_type = data.get("seq_error_type")
+        candidate_bc = data.get("candidate_bc")
+        scan_idx = data.get("scan_idx", 1)
+        total_exp = data.get("total_exp", 32)
+        is_skipped = data.get("is_skipped", False)
 
         if candidate_bc:
             self.live_candidate_barcode = candidate_bc
             self.lbl_live_status.setText(f"🟢 <b>Active Booklet:</b> {self.live_candidate_barcode}")
+
+        # Track detected page numbers and sequence warnings
+        if det_page is not None and not is_skipped:
+            if not hasattr(self, "live_detected_pages"):
+                self.live_detected_pages = []
+            self.live_detected_pages.append(det_page)
+
+        if not is_seq_valid and seq_error_type:
+            if not hasattr(self, "live_sequence_errors"):
+                self.live_sequence_errors = []
+            self.live_sequence_errors.append(data)
+            self.lbl_live_status.setText(
+                f"<span style='color: #ef4444; font-weight: bold;'>⚠️ Page {scan_idx} Sequence Error:</span> {status}"
+            )
+        else:
+            self.lbl_live_status.setText(
+                f"<span style='color: #22c55e;'>✔ Page {scan_idx} Verified:</span> {status}"
+            )
 
         if row < self.table_live_pages.rowCount():
             self.table_live_pages.setItem(row, 1, QTableWidgetItem(str(det_page) if det_page else "-"))
@@ -2948,14 +3309,24 @@ class OSMScannerView(QWidget):
             self.table_live_pages.setItem(row, 3, QTableWidgetItem(f"{conf:.2f}" if conf > 0 else "-"))
 
             st_item = QTableWidgetItem(status)
-            st_item.setForeground(QColor("#22c55e") if "✔" in status or status == "COVER_PAGE" else QColor("#ef4444"))
+            if is_seq_valid:
+                st_item.setForeground(QColor("#22c55e"))
+            elif seq_error_type == "UNDETECTED":
+                st_item.setForeground(QColor("#f59e0b"))
+            else:
+                st_item.setForeground(QColor("#ef4444"))
+                f = st_item.font()
+                f.setBold(True)
+                st_item.setFont(f)
             self.table_live_pages.setItem(row, 4, st_item)
 
-        # Append this page to the on-the-go PDF
-        if getattr(self, "_live_session_active", False) or getattr(self, "_live_session_pdf_path", None):
-            image_path = self.live_booklet_images[scan_idx - 1] if scan_idx <= len(self.live_booklet_images) else None
-            if image_path:
-                self._append_page_to_live_pdf(image_path, row, scan_idx)
+        # Cache page analysis data for interactive correction dialog
+        if not hasattr(self, "_live_page_data"):
+            self._live_page_data = {}
+        self._live_page_data[scan_idx] = data
+
+        # Notify MainWindow and other listeners of sequence analysis result
+        self.live_session_page_analyzed.emit(data)
 
         if scan_idx >= total_exp and getattr(self, "_live_session_active", False):
             # Auto-notify that all pages are in; prompt finalize
@@ -2963,11 +3334,396 @@ class OSMScannerView(QWidget):
             # Auto-finalize after a short delay
             QTimer.singleShot(800, self._auto_finalize_live_pdf)
 
-    def _append_page_to_live_pdf(self, image_path: str, row: int, scan_idx: int):
+    def _on_live_table_row_double_clicked(self, index):
+        """Allows double-clicking any row in the live table to open the correction dialog."""
+        row = index.row()
+        scan_idx = row + 1
+        if hasattr(self, "_live_page_data") and scan_idx in self._live_page_data:
+            data = self._live_page_data[scan_idx]
+            self.show_sequence_correction_dialog(data, parent=self.window() or self)
+        elif 0 <= row < len(self.live_booklet_images):
+            tpl = self._get_active_template_config()
+            data = {
+                "row": row,
+                "scan_idx": scan_idx,
+                "total_exp": int(tpl.get("total_pages", 32)),
+                "exp_page": scan_idx,
+                "det_page": self.live_detected_pages[row] if hasattr(self, "live_detected_pages") and row < len(self.live_detected_pages) else None,
+                "raw_text": "",
+                "conf": 0.0,
+                "status": "Review page",
+                "seq_error_type": "REVIEW",
+                "image_path": self.live_booklet_images[row]
+            }
+            self.show_sequence_correction_dialog(data, parent=self.window() or self)
+
+    def show_sequence_correction_dialog(self, data: dict, parent: Optional[QWidget] = None):
+        """Displays interactive sequence correction dialog with document image for manual verification."""
+        if getattr(self, "_correction_dialog_active", False):
+            return
+        self._correction_dialog_active = True
+        try:
+            from czur_app.ui.sequence_correction_dialog import SequenceCorrectionDialog
+
+            tpl = self._get_active_template_config()
+            pno_roi = tpl.get("page_no_position")
+
+            dialog_parent = parent or self.window() or self
+            dlg = SequenceCorrectionDialog(
+                image_path=data.get("image_path", ""),
+                scan_idx=data.get("scan_idx", 1),
+                total_exp=data.get("total_exp", 32),
+                expected_page=data.get("exp_page"),
+                detected_page=data.get("det_page"),
+                raw_text=data.get("raw_text", ""),
+                confidence=data.get("conf", 0.0),
+                status=data.get("status", ""),
+                seq_error_type=data.get("seq_error_type", "ERROR"),
+                page_no_roi=pno_roi,
+                parent=dialog_parent
+            )
+            res = dlg.exec()
+            if res == QDialog.DialogCode.Accepted:
+                scan_idx = data.get("scan_idx", 1)
+                if dlg.result_action == "CORRECT":
+                    self.apply_manual_page_correction(scan_idx, dlg.corrected_page_number)
+                elif dlg.result_action == "SPLIT":
+                    self.split_and_apply_two_pages(scan_idx, dlg.split_left_page, dlg.split_right_page)
+                elif dlg.result_action == "CORRECT_SPREAD":
+                    self.apply_manual_spread_correction(scan_idx, dlg.split_left_page, dlg.split_right_page)
+                elif dlg.result_action == "RESCAN":
+                    self.discard_and_rescan_page(scan_idx)
+                elif dlg.result_action == "IGNORE":
+                    self.accept_page_warning(scan_idx)
+        finally:
+            self._correction_dialog_active = False
+
+    def apply_manual_page_correction(self, scan_idx: int, corrected_page: int):
+        """Applies manual page number override to live session, clearing sequence error."""
+        row = scan_idx - 1
+        if not hasattr(self, "live_detected_pages"):
+            self.live_detected_pages = []
+        while len(self.live_detected_pages) < scan_idx:
+            self.live_detected_pages.append(None)
+        self.live_detected_pages[row] = corrected_page
+
+        # Clear error from history
+        if hasattr(self, "live_sequence_errors"):
+            self.live_sequence_errors = [e for e in self.live_sequence_errors if e.get("scan_idx") != scan_idx]
+
+        # Update table row
+        if row < self.table_live_pages.rowCount():
+            self.table_live_pages.setItem(row, 1, QTableWidgetItem(f"{corrected_page} (Corrected)"))
+            st_item = QTableWidgetItem(f"✔ Corrected: Page {corrected_page}")
+            st_item.setForeground(QColor("#22c55e"))
+            f = st_item.font()
+            f.setBold(True)
+            st_item.setFont(f)
+            self.table_live_pages.setItem(row, 4, st_item)
+
+        self.lbl_live_status.setText(f"<span style='color: #22c55e; font-weight: bold;'>✔ Page {scan_idx} manually corrected to Page {corrected_page}</span>")
+
+        # Emit updated analysis event to synchronize MainWindow banner & status
+        tpl = self._get_active_template_config()
+        total_exp = int(tpl.get("total_pages", 32))
+        data_update = {
+            "row": row,
+            "scan_idx": scan_idx,
+            "det_page": corrected_page,
+            "exp_page": corrected_page,
+            "raw_text": f"Manual Override: {corrected_page}",
+            "conf": 1.0,
+            "status": f"✔ Manually corrected to Page {corrected_page}",
+            "is_seq_valid": True,
+            "seq_error_type": None,
+            "total_exp": total_exp,
+            "image_path": self.live_booklet_images[row] if row < len(self.live_booklet_images) else ""
+        }
+        if hasattr(self, "_live_page_data"):
+            self._live_page_data[scan_idx] = data_update
+        self.live_session_page_analyzed.emit(data_update)
+
+    def split_and_apply_two_pages(self, scan_idx: int, left_page: int, right_page: int):
+        """Splits the double-page spread at scan_idx into Left and Right pages and updates booklet."""
+        row = scan_idx - 1
+        if not (0 <= row < len(self.live_booklet_images)):
+            return
+
+        orig_path = self.live_booklet_images[row]
+        if not (cv2 is not None and os.path.exists(orig_path)):
+            return
+
+        try:
+            img = cv2.imdecode(np.fromfile(orig_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if img is None:
+                return
+
+            left_img, right_img = CZURImageProcessor.split_facing_pages(img)
+            base, ext = os.path.splitext(orig_path)
+            left_path = f"{base}_pL{ext}"
+            right_path = f"{base}_pR{ext}"
+            cv2.imwrite(left_path, left_img)
+            cv2.imwrite(right_path, right_img)
+
+            # Replace row with Left Page, insert Right Page after it
+            self.live_booklet_images[row] = left_path
+            self.live_booklet_images.insert(row + 1, right_path)
+
+            if hasattr(self, "_live_session_pdf_images"):
+                if row < len(self._live_session_pdf_images):
+                    self._live_session_pdf_images[row] = left_path
+                    self._live_session_pdf_images.insert(row + 1, right_path)
+
+            if not hasattr(self, "live_detected_pages"):
+                self.live_detected_pages = []
+            while len(self.live_detected_pages) < scan_idx:
+                self.live_detected_pages.append(None)
+            self.live_detected_pages[row] = left_page
+            self.live_detected_pages.insert(row + 1, right_page)
+
+            # Clear errors for this scan
+            if hasattr(self, "live_sequence_errors"):
+                self.live_sequence_errors = [e for e in self.live_sequence_errors if e.get("scan_idx") != scan_idx]
+
+            # Update table: Left page at row, insert new row for Right page
+            self.table_live_pages.setItem(row, 0, QTableWidgetItem(f"Page {row + 1}"))
+            if left_page == 0:
+                self.table_live_pages.setItem(row, 1, QTableWidgetItem("Cover (Inside)"))
+                self.table_live_pages.setItem(row, 2, QTableWidgetItem("Inside Cover (Notice / Unnumbered)"))
+                st_l = QTableWidgetItem("✔ Inside Cover (Skipped)")
+                st_l.setForeground(QColor("#38bdf8"))
+                self.table_live_pages.setItem(row, 4, st_l)
+            else:
+                self.table_live_pages.setItem(row, 1, QTableWidgetItem(f"{left_page} (Split L)"))
+                self.table_live_pages.setItem(row, 2, QTableWidgetItem(f"Facing Spread Left -> Page {left_page}"))
+                st_l = QTableWidgetItem(f"✔ Page {left_page} (Split)")
+                st_l.setForeground(QColor("#22c55e"))
+                self.table_live_pages.setItem(row, 4, st_l)
+
+            # Insert new row for Right Page
+            self.table_live_pages.insertRow(row + 1)
+            self.table_live_pages.setItem(row + 1, 0, QTableWidgetItem(f"Page {row + 2}"))
+            self.table_live_pages.setItem(row + 1, 1, QTableWidgetItem(f"{right_page} (Split R)"))
+            self.table_live_pages.setItem(row + 1, 2, QTableWidgetItem(f"Facing Spread Right -> Page {right_page}"))
+            self.table_live_pages.setItem(row + 1, 3, QTableWidgetItem("-"))
+            st_r = QTableWidgetItem(f"✔ Page {right_page} (Split)")
+            st_r.setForeground(QColor("#22c55e"))
+            self.table_live_pages.setItem(row + 1, 4, st_r)
+            self.table_live_pages.setItem(row + 1, 5, QTableWidgetItem("✔ Included"))
+
+            # Re-index remaining rows
+            for r in range(self.table_live_pages.rowCount()):
+                self.table_live_pages.setItem(r, 0, QTableWidgetItem(f"Page {r + 1}"))
+
+            tpl = self._get_active_template_config()
+            total_exp = int(tpl.get("total_pages", 32))
+            cur_count = len(self.live_booklet_images)
+            self.lbl_live_counter.setText(f"<b>Progress:</b> {cur_count} / {total_exp} Pages")
+            if left_page == 0:
+                self.lbl_live_status.setText(f"<span style='color: #22c55e; font-weight: bold;'>✔ Spread split into Inside Cover and Page {right_page}!</span>")
+            else:
+                self.lbl_live_status.setText(f"<span style='color: #22c55e; font-weight: bold;'>✔ Spread split into Page {left_page} and Page {right_page}!</span>")
+
+            # Asynchronously rebuild draft on-the-go PDF with both pages
+            session_path = getattr(self, "_live_session_pdf_path", None)
+            pdf_imgs = getattr(self, "_live_session_pdf_images", None) or self.live_booklet_images
+            if session_path and pdf_imgs:
+                try:
+                    bc_cfg = self._get_active_barcode_config()
+                    skip_bright = (
+                        {p.processed_path for p in self.doc_manager.pages if getattr(p, "template_brightness_applied", False)}
+                        if getattr(self, "doc_manager", None) else set()
+                    )
+                    pdf_worker = LivePdfWorker(
+                        image_paths=list(pdf_imgs),
+                        output_pdf_path=session_path,
+                        row=row + 1,
+                        scan_idx=cur_count,
+                        template_config=tpl,
+                        barcode_config=bc_cfg,
+                        skip_brightness_paths=skip_bright
+                    )
+                    pdf_worker.pdf_completed.connect(self._on_live_pdf_completed)
+                    if not hasattr(self, '_active_pdf_workers'):
+                        self._active_pdf_workers = []
+                    self._active_pdf_workers.append(pdf_worker)
+                    pdf_worker.finished.connect(
+                        lambda: self._active_pdf_workers.remove(pdf_worker) if pdf_worker in self._active_pdf_workers else None
+                    )
+                    pdf_worker.start()
+                except Exception as e:
+                    logger.warning(f"Draft PDF rebuild error on split: {e}")
+
+            # Emit updated analysis event
+            data_update = {
+                "row": row,
+                "scan_idx": scan_idx,
+                "det_page": left_page,
+                "exp_page": left_page,
+                "status": f"✔ Split into Pages {left_page} & {right_page}",
+                "is_seq_valid": True,
+                "seq_error_type": None,
+                "total_exp": total_exp,
+                "image_path": left_path
+            }
+            if hasattr(self, "_live_page_data"):
+                self._live_page_data[scan_idx] = data_update
+            self.live_session_page_analyzed.emit(data_update)
+
+        except Exception as e:
+            logger.exception("Failed to split double-page spread")
+
+    def apply_manual_spread_correction(self, scan_idx: int, left_page: int, right_page: int):
+        """Records dual page numbers on a spread image without splitting physical file."""
+        row = scan_idx - 1
+        if not hasattr(self, "live_detected_pages"):
+            self.live_detected_pages = []
+        while len(self.live_detected_pages) < scan_idx:
+            self.live_detected_pages.append(None)
+        self.live_detected_pages[row] = right_page
+
+        # Clear errors for this scan
+        if hasattr(self, "live_sequence_errors"):
+            self.live_sequence_errors = [e for e in self.live_sequence_errors if e.get("scan_idx") != scan_idx]
+
+        if row < self.table_live_pages.rowCount():
+            self.table_live_pages.setItem(row, 1, QTableWidgetItem(f"{left_page} & {right_page} (Spread)"))
+            st_item = QTableWidgetItem(f"✔ Spread: Pages {left_page} & {right_page}")
+            st_item.setForeground(QColor("#22c55e"))
+            f = st_item.font()
+            f.setBold(True)
+            st_item.setFont(f)
+            self.table_live_pages.setItem(row, 4, st_item)
+
+        self.lbl_live_status.setText(f"<span style='color: #22c55e; font-weight: bold;'>✔ Scan #{scan_idx} verified as Spread Pages {left_page} & {right_page}</span>")
+
+        tpl = self._get_active_template_config()
+        total_exp = int(tpl.get("total_pages", 32))
+        data_update = {
+            "row": row,
+            "scan_idx": scan_idx,
+            "det_page": right_page,
+            "exp_page": right_page,
+            "raw_text": f"Spread Pages: {left_page} & {right_page}",
+            "conf": 1.0,
+            "status": f"✔ Verified as Spread Pages {left_page} & {right_page}",
+            "is_seq_valid": True,
+            "seq_error_type": None,
+            "total_exp": total_exp,
+            "image_path": self.live_booklet_images[row] if row < len(self.live_booklet_images) else ""
+        }
+        if hasattr(self, "_live_page_data"):
+            self._live_page_data[scan_idx] = data_update
+        self.live_session_page_analyzed.emit(data_update)
+
+    def discard_and_rescan_page(self, scan_idx: int):
+        """Discards the specified scanned page and rebuilds the draft on-the-go PDF so operator can rescan."""
+        row = scan_idx - 1
+        if 0 <= row < len(self.live_booklet_images):
+            self.live_booklet_images.pop(row)
+
+        if hasattr(self, "_live_session_pdf_images") and 0 <= row < len(self._live_session_pdf_images):
+            self._live_session_pdf_images.pop(row)
+
+        if hasattr(self, "live_detected_pages") and 0 <= row < len(self.live_detected_pages):
+            self.live_detected_pages.pop(row)
+
+        if hasattr(self, "live_sequence_errors"):
+            self.live_sequence_errors = [e for e in self.live_sequence_errors if e.get("scan_idx") != scan_idx]
+
+        if hasattr(self, "_live_page_data") and scan_idx in self._live_page_data:
+            del self._live_page_data[scan_idx]
+
+        # Remove row from live table and re-index remaining rows if any
+        if row < self.table_live_pages.rowCount():
+            self.table_live_pages.removeRow(row)
+
+        for r in range(self.table_live_pages.rowCount()):
+            self.table_live_pages.setItem(r, 0, QTableWidgetItem(f"Page {r + 1}"))
+
+        # If doc_manager has this page in project gallery, remove it as well
+        if hasattr(self, "doc_manager") and self.doc_manager:
+            if row < len(self.doc_manager.pages):
+                self.doc_manager.delete_page(row)
+
+        tpl = self._get_active_template_config()
+        total_exp = int(tpl.get("total_pages", 32))
+        cur_count = len(self.live_booklet_images)
+        self.lbl_live_counter.setText(f"<b>Progress:</b> {cur_count} / {total_exp} Pages")
+        self.lbl_live_status.setText(f"<span style='color: #f59e0b; font-weight: bold;'>🔄 Page {scan_idx} discarded. Place correct page and scan.</span>")
+
+        # Asynchronously regenerate the draft on-the-go PDF without the discarded page
+        session_path = getattr(self, "_live_session_pdf_path", None)
+        if session_path and hasattr(self, "_live_session_pdf_images") and self._live_session_pdf_images:
+            try:
+                bc_cfg = self._get_active_barcode_config()
+                skip_bright = (
+                    {p.processed_path for p in self.doc_manager.pages if getattr(p, "template_brightness_applied", False)}
+                    if getattr(self, "doc_manager", None) else set()
+                )
+                pdf_worker = LivePdfWorker(
+                    image_paths=list(self._live_session_pdf_images),
+                    output_pdf_path=session_path,
+                    row=cur_count - 1,
+                    scan_idx=cur_count,
+                    template_config=tpl,
+                    barcode_config=bc_cfg,
+                    skip_brightness_paths=skip_bright
+                )
+                pdf_worker.pdf_completed.connect(self._on_live_pdf_completed)
+                if not hasattr(self, '_active_pdf_workers'):
+                    self._active_pdf_workers = []
+                self._active_pdf_workers.append(pdf_worker)
+                pdf_worker.finished.connect(
+                    lambda: self._active_pdf_workers.remove(pdf_worker) if pdf_worker in self._active_pdf_workers else None
+                )
+                pdf_worker.start()
+            except Exception as e:
+                self.lbl_live_pdf_status.setText(f"⚠ PDF re-slice error: {e}")
+
+        # Notify MainWindow
+        win = self.window()
+        if hasattr(win, "lbl_banner_detail"):
+            win.lbl_banner_detail.setText(
+                f"<span style='color: #f59e0b; font-weight: bold;'>🔄 Page {scan_idx} Discarded:</span> "
+                f"Please place the correct page on the scanner ({cur_count}/{total_exp} scanned)."
+            )
+            if hasattr(win, "btn_banner_correct"):
+                win.btn_banner_correct.setVisible(False)
+            win.status_bar.showMessage(f"🔄 Page {scan_idx} discarded for rescan. Please capture the correct page.", 6000)
+        if hasattr(win, "gallery_view"):
+            win.gallery_view.refresh_gallery(select_last=True)
+
+    def accept_page_warning(self, scan_idx: int):
+        """Operator explicitly overrides and accepts warning without altering page image or PDF."""
+        row = scan_idx - 1
+        if hasattr(self, "live_sequence_errors"):
+            self.live_sequence_errors = [e for e in self.live_sequence_errors if e.get("scan_idx") != scan_idx]
+
+        if row < self.table_live_pages.rowCount():
+            st_item = QTableWidgetItem("⚠ Accepted (Warning Overridden)")
+            st_item.setForeground(QColor("#f59e0b"))
+            self.table_live_pages.setItem(row, 4, st_item)
+
+        self.lbl_live_status.setText(f"<span style='color: #f59e0b;'>⚠ Page {scan_idx} sequence warning accepted by operator</span>")
+
+        win = self.window()
+        if hasattr(win, "lbl_banner_detail"):
+            tpl = self._get_active_template_config()
+            total_exp = int(tpl.get("total_pages", 32))
+            win.lbl_banner_detail.setText(
+                f"<b>PDF On-The-Go:</b> {scan_idx} / {total_exp} pages scanned  •  "
+                f"<span style='color: #f59e0b;'>Page {scan_idx} Warning Accepted</span>"
+            )
+            if hasattr(win, "btn_banner_correct"):
+                win.btn_banner_correct.setVisible(False)
+            win.status_bar.showMessage(f"⚠ Page {scan_idx} warning accepted. Ready for next scan.", 4000)
+
+    def _append_page_to_live_pdf(self, image_path: str, row: int, scan_idx: int, sync: bool = False):
         """
         Appends the newly scanned image to the accumulated image list and
-        regenerates the in-progress PDF with all pages so far.
-        Updates the PDF Status column in the live table for this row.
+        asynchronously regenerates the in-progress draft PDF in a background thread.
+        Never blocks the camera feed or the scan shutter.
         """
         session_path = getattr(self, "_live_session_pdf_path", None)
         if not session_path:
@@ -2995,40 +3751,66 @@ class OSMScannerView(QWidget):
         try:
             tpl = self._get_active_template_config()
             bc_cfg = self._get_active_barcode_config()
-
-            # Build a draft (unstamped) PDF of all pages captured so far
-            success = PDFGenerator.assemble_pdf_from_images(
-                image_paths=self._live_session_pdf_images,
-                output_pdf_path=session_path,
-                barcode_value=None,       # No barcode stamp on draft; applied at finalize
-                stamp_barcode=False,
-                inbuilt_barcode=None,
-                template_config=tpl,
-                barcode_config=bc_cfg
+            skip_bright = (
+                {p.processed_path for p in self.doc_manager.pages if getattr(p, "template_brightness_applied", False)}
+                if getattr(self, "doc_manager", None) else set()
             )
 
-            if row < self.table_live_pages.rowCount():
-                if success:
-                    ok_item = QTableWidgetItem(f"🟢 Written (p{scan_idx})")
-                    ok_item.setForeground(QColor("#22c55e"))
-                    self.table_live_pages.setItem(row, 5, ok_item)
-                    self.lbl_live_pdf_status.setText(
-                        f"🟢 PDF updated — {pages_so_far} page(s) written to draft PDF"
-                    )
-                else:
-                    err_item = QTableWidgetItem("⚠ Write failed")
-                    err_item.setForeground(QColor("#ef4444"))
-                    self.table_live_pages.setItem(row, 5, err_item)
-                    self.lbl_live_pdf_status.setText(
-                        f"⚠ Failed to write page {scan_idx} to PDF. Check output folder permissions."
-                    )
+            # Launch LivePdfWorker
+            pdf_worker = LivePdfWorker(
+                image_paths=self._live_session_pdf_images,
+                output_pdf_path=session_path,
+                row=row,
+                scan_idx=scan_idx,
+                template_config=tpl,
+                barcode_config=bc_cfg,
+                skip_brightness_paths=skip_bright
+            )
+            pdf_worker.pdf_completed.connect(self._on_live_pdf_completed)
+            if not hasattr(self, '_active_pdf_workers'):
+                self._active_pdf_workers = []
+            self._active_pdf_workers.append(pdf_worker)
+            pdf_worker.finished.connect(
+                lambda: self._active_pdf_workers.remove(pdf_worker) if pdf_worker in self._active_pdf_workers else None
+            )
+            pdf_worker.start()
+
+            # If synchronous execution requested or running in headless test, wait for completion
+            if sync or getattr(self, "_sync_pdf_mode", False) or not self.isVisible():
+                pdf_worker.wait()
         except Exception as e:
             if row < self.table_live_pages.rowCount():
-                err_item = QTableWidgetItem(f"⚠ Error")
+                err_item = QTableWidgetItem("⚠ Error")
                 err_item.setForeground(QColor("#ef4444"))
                 err_item.setToolTip(str(e))
                 self.table_live_pages.setItem(row, 5, err_item)
-            self.lbl_live_pdf_status.setText(f"⚠ PDF write error: {e}")
+            self.lbl_live_pdf_status.setText(f"⚠ PDF worker error: {e}")
+
+    def _on_live_pdf_completed(self, data: dict):
+        """Callback from background LivePdfWorker when draft PDF compilation completes."""
+        row = data.get("row", 0)
+        scan_idx = data.get("scan_idx", 0)
+        pages_so_far = data.get("pages_so_far", 0)
+        success = data.get("success", False)
+        err = data.get("error", "")
+
+        if row < self.table_live_pages.rowCount():
+            if success:
+                ok_item = QTableWidgetItem(f"🟢 Written (p{scan_idx})")
+                ok_item.setForeground(QColor("#22c55e"))
+                self.table_live_pages.setItem(row, 5, ok_item)
+                self.lbl_live_pdf_status.setText(
+                    f"🟢 PDF updated — {pages_so_far} page(s) written to draft PDF"
+                )
+            else:
+                err_item = QTableWidgetItem("⚠ Write failed")
+                err_item.setForeground(QColor("#ef4444"))
+                if err:
+                    err_item.setToolTip(err)
+                self.table_live_pages.setItem(row, 5, err_item)
+                self.lbl_live_pdf_status.setText(
+                    f"⚠ Failed to write page {scan_idx} to PDF: {err or 'Check folder permissions'}"
+                )
 
     def _auto_finalize_live_pdf(self):
         """Called automatically when all expected pages are scanned. Prompts the user to finalize."""
@@ -3036,24 +3818,42 @@ class OSMScannerView(QWidget):
             return
         tpl = self._get_active_template_config()
         total_exp = int(tpl.get("total_pages", 32))
+        seq_errors = getattr(self, "live_sequence_errors", [])
+        if seq_errors:
+            err_items = "\n".join(f"  • Scan {e.get('scan_idx')}: {e.get('status')}" for e in seq_errors[:5])
+            if len(seq_errors) > 5:
+                err_items += f"\n  • ... and {len(seq_errors) - 5} more warning(s)"
+            prompt_msg = (
+                f"All {total_exp} pages have been scanned into draft PDF, but page sequence warnings were detected:\n\n"
+                f"{err_items}\n\n"
+                "Do you want to finalize this PDF now, or review/rescan pages first?"
+            )
+            title = "⚠️ Sequence Warnings Detected"
+        else:
+            prompt_msg = (
+                f"All {total_exp} pages have been scanned and sequence is verified according to configuration!\n\n"
+                "Finalize now? This will:\n"
+                "  • Stamp the tracking barcode onto every page\n"
+                "  • Validate the complete booklet\n"
+                "  • Save the final PDF and log to audit records\n\n"
+                "Click Yes to finalize, or No to review first."
+            )
+            title = "📑 All Pages Scanned (Sequence Verified)"
+
         reply = QMessageBox.question(
             self,
-            "📑 All Pages Scanned",
-            f"All {total_exp} pages have been scanned and the draft PDF has been built on the go!\n\n"
-            "Finalize now? This will:\n"
-            "  • Stamp the tracking barcode onto every page\n"
-            "  • Validate the complete booklet\n"
-            "  • Save the final PDF and log to audit records\n\n"
-            "Click Yes to finalize, or No to scan more pages first.",
+            title,
+            prompt_msg,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
         if reply == QMessageBox.StandardButton.Yes:
             self._compile_live_booklet(auto_finalize=True)
 
-    def _compile_live_booklet(self, auto_finalize: bool = False):
+    def _compile_live_booklet(self, auto_finalize: bool = False, show_dialog: bool = True):
         """Finalizes the live booklet: stamps barcode, validates, saves final PDF, logs to DB."""
         if not self.live_booklet_images:
-            QMessageBox.warning(self, "No Pages", "No scanned pages in current booklet.")
+            if show_dialog:
+                QMessageBox.warning(self, "No Pages", "No scanned pages in current booklet.")
             return
 
         out_dir = self.txt_config_output_folder.text().strip()
@@ -3068,8 +3868,9 @@ class OSMScannerView(QWidget):
         # Validate template configuration against live booklet images
         is_tpl_valid, tpl_err = PDFGenerator.validate_template_configuration(tpl, self.live_booklet_images, strict_page_count=True)
         if not is_tpl_valid:
-            QMessageBox.critical(self, "Template Configuration Error", f"Cannot create PDF for booklet:\n\n{tpl_err}")
-            return
+            if show_dialog:
+                QMessageBox.critical(self, "Template Configuration Error", f"Cannot create PDF for booklet:\n\n{tpl_err}")
+            return False
 
         booklet_id = self.live_candidate_barcode or f"BOOKLET_{len(self.live_booklet_images)}P"
         final_bc = BarcodeReader.format_tracking_barcode(pfx, booklet_id)
@@ -3097,6 +3898,11 @@ class OSMScannerView(QWidget):
         self.lbl_live_pdf_status.setText(f"⏳ Finalizing PDF — stamping barcode '{final_bc}' onto all pages...")
         self.live_pdf_status_bar.setVisible(True)
 
+        skip_bright = (
+            {p.processed_path for p in self.doc_manager.pages if getattr(p, "template_brightness_applied", False)}
+            if getattr(self, "doc_manager", None) else set()
+        )
+
         success = PDFGenerator.assemble_pdf_from_images(
             image_paths=images_to_finalize,
             output_pdf_path=out_pdf_path,
@@ -3104,7 +3910,8 @@ class OSMScannerView(QWidget):
             stamp_barcode=True,
             inbuilt_barcode=self.live_candidate_barcode,
             template_config=tpl,
-            barcode_config=bc_cfg
+            barcode_config=bc_cfg,
+            skip_brightness_paths=skip_bright
         )
 
         # Remove draft PDF if finalized to a different path
@@ -3116,6 +3923,12 @@ class OSMScannerView(QWidget):
                 pass
 
         if success:
+            seq_errors = getattr(self, "live_sequence_errors", [])
+            if seq_errors:
+                seq_remarks = f"Sequence Warnings: {len(seq_errors)} error(s) ({', '.join(str(e.get('scan_idx')) for e in seq_errors[:3])})"
+            else:
+                seq_remarks = "Sequence: Verified OK per template configuration"
+
             self.db.insert_pdf_record(
                 pdf_name=f"{final_bc}.pdf",
                 pdf_location=os.path.abspath(out_pdf_path),
@@ -3126,36 +3939,88 @@ class OSMScannerView(QWidget):
                 project_id=proj_id,
                 projectpaperid=paper_id_raw,
                 paper_id=paper_id_raw,
-                project_paper_id=paper_id_raw
+                project_paper_id=paper_id_raw,
+                remarks=seq_remarks
             )
             self._refresh_records()
             self.lbl_live_pdf_status.setText(f"✅ PDF finalized and saved: {out_pdf_path}")
-            QMessageBox.information(
-                self, "PDF Created",
-                f"✅ Booklet PDF successfully finalized!\n\n"
-                f"File: {out_pdf_path}\n"
-                f"Pages: {len(images_to_finalize)}\n"
-                f"Barcode: {final_bc}\n\n"
-                "The record has been logged to PDF Audit Records."
-            )
-            self._reset_live_booklet()
+            self.live_session_finalized.emit({
+                "pdf_path": os.path.abspath(out_pdf_path),
+                "barcode": final_bc,
+                "pages": len(images_to_finalize)
+            })
+            if show_dialog:
+                QMessageBox.information(
+                    self, "PDF Created",
+                    f"✅ Booklet PDF successfully finalized!\n\n"
+                    f"File: {out_pdf_path}\n"
+                    f"Pages: {len(images_to_finalize)}\n"
+                    f"Barcode: {final_bc}\n"
+                    f"Sequence Status: {seq_remarks}\n\n"
+                    "The record has been logged to PDF Audit Records."
+                )
+            self._reset_live_booklet(keep_session_active=True)
         else:
             self.lbl_live_pdf_status.setText("⚠ PDF finalization failed. Check output folder and try again.")
             QMessageBox.critical(self, "Error", "Failed to assemble live booklet PDF.")
 
-    def _reset_live_booklet(self):
-        """Resets all live booklet and scan session state."""
+    def _reset_live_booklet(self, keep_session_active: bool = False):
+        """Resets current booklet table/images; optionally keeps the On-The-Go PDF session open for the next booklet."""
+        # Gracefully wait for any running background worker threads to complete
+        if hasattr(self, '_active_live_workers'):
+            for w in list(self._active_live_workers):
+                try:
+                    if w.isRunning():
+                        w.wait(2000)
+                except Exception:
+                    pass
+            self._active_live_workers.clear()
+
+        if hasattr(self, '_active_pdf_workers'):
+            for pw in list(self._active_pdf_workers):
+                try:
+                    if pw.isRunning():
+                        pw.wait(2000)
+                except Exception:
+                    pass
+            self._active_pdf_workers.clear()
+
         self.live_booklet_images.clear()
         self.live_candidate_barcode = None
+        self.live_detected_pages = []
+        self.live_sequence_errors = []
         self.table_live_pages.setRowCount(0)
-
-        # Clear session state
-        self._live_session_active = False
-        self._live_session_pdf_path = None
         self._live_session_pdf_images = []
 
         tpl = self._get_active_template_config()
-        self.lbl_live_counter.setText(f"<b>Progress:</b> 0 / {tpl.get('total_pages', 32)} Pages")
+        total_exp = int(tpl.get("total_pages", 32))
+        self.lbl_live_counter.setText(f"<b>Progress:</b> 0 / {total_exp} Pages")
+
+        if keep_session_active:
+            self._live_session_active = True
+            proj_id = str(self.combo_project_select.currentData() or "1")
+            paper_id = str((self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else None) or "1")
+            p_paper_id = self.db._resolve_project_paper_id(paper_id, project_id=proj_id)
+            out_dir = self.txt_config_output_folder.text().strip()
+            norm_out = out_dir.replace("\\", "/").rstrip("/")
+            expected_suffix = f"/{proj_id}/{p_paper_id}/copies"
+            if norm_out.endswith(expected_suffix) or norm_out.endswith("/copies"):
+                proj_dir = norm_out
+            else:
+                proj_dir = os.path.join(out_dir, str(proj_id), str(p_paper_id), "copies").replace("\\", "/")
+            ts_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            self._live_session_pdf_path = os.path.join(proj_dir, f"LIVE_{ts_str}.pdf").replace("\\", "/")
+            self.lbl_live_status.setText("🟢 <b>Session Active</b> — Ready for next booklet (On-The-Go PDF)")
+            self.live_pdf_status_bar.setVisible(True)
+            self.lbl_live_pdf_status.setText("⏳ Ready for next booklet — scan page 1 to build PDF on the go...")
+            self.lbl_live_pdf_path.setText(self._live_session_pdf_path)
+            self.btn_compile_live.setEnabled(True)
+            self._update_live_config_banner()
+            return
+
+        # Clear session state completely
+        self._live_session_active = False
+        self._live_session_pdf_path = None
         self.lbl_live_status.setText("<b>Booklet Status:</b> Idle — configure project and start a new session")
 
         # Hide PDF status bar
@@ -3166,6 +4031,7 @@ class OSMScannerView(QWidget):
 
         # Refresh configuration banner
         self._update_live_config_banner()
+        self.live_session_stopped.emit()
 
     # -------------------------------------------------------------
     # Records & Traceability

@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="55%" stop-color="#132a4f"/>
+      <stop offset="100%" stop-color="#0369a1"/>
+    </linearGradient>
+    <linearGradient id="docGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e2e8f0"/>
+    </linearGradient>
+    <linearGradient id="beamGlow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#0ea5e9" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="beamCore" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.2"/>
+      <stop offset="15%" stop-color="#7dd3fc" stop-opacity="1"/>
+      <stop offset="50%" stop-color="#f0f9ff" stop-opacity="1"/>
+      <stop offset="85%" stop-color="#7dd3fc" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.2"/>
+    </linearGradient>
+  </defs>
+
+  <!-- App Tile Background -->
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#bgGrad)"/>
+  <rect x="12" y="12" width="232" height="232" rx="52" fill="none" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="4"/>
+
+  <!-- Scan Frame Corner Brackets -->
+  <g fill="none" stroke="#38bdf8" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 44 76 L 44 48 C 44 44 47 41 51 41 L 79 41"/>
+    <path d="M 177 41 L 205 41 C 209 41 212 44 212 48 L 212 76"/>
+    <path d="M 44 180 L 44 208 C 44 212 47 215 51 215 L 79 215"/>
+    <path d="M 177 215 L 205 215 C 209 215 212 212 212 208 L 212 180"/>
+  </g>
+
+  <!-- Exam Booklet / Document Sheet Shadow -->
+  <rect x="74" y="58" width="114" height="146" rx="12" fill="#020617" fill-opacity="0.45"/>
+
+  <!-- Exam Booklet / Document Sheet -->
+  <rect x="70" y="52" width="116" height="148" rx="12" fill="url(#docGrad)"/>
+
+  <!-- Header Accent & Barcode Strip on Document -->
+  <rect x="86" y="70" width="44" height="10" rx="5" fill="#0284c7"/>
+  <g fill="#0f172a" fill-opacity="0.85">
+    <rect x="142" y="68" width="4" height="16" rx="1"/>
+    <rect x="149" y="68" width="2.5" height="16" rx="0.5"/>
+    <rect x="154" y="68" width="5" height="16" rx="1"/>
+    <rect x="162" y="68" width="3" height="16" rx="0.5"/>
+    <rect x="167" y="68" width="4" height="16" rx="1"/>
+  </g>
+
+  <!-- Document Lines -->
+  <rect x="86" y="98" width="84" height="9" rx="4.5" fill="#94a3b8"/>
+  <rect x="86" y="117" width="66" height="9" rx="4.5" fill="#cbd5e1"/>
+  <rect x="86" y="156" width="84" height="9" rx="4.5" fill="#94a3b8"/>
+  <rect x="86" y="175" width="52" height="9" rx="4.5" fill="#cbd5e1"/>
+
+  <!-- Glowing Scanner Laser Sweep -->
+  <rect x="34" y="118" width="188" height="44" rx="8" fill="url(#beamGlow)"/>
+  <rect x="28" y="136" width="200" height="8" rx="4" fill="url(#beamCore)"/>
+</svg>
+

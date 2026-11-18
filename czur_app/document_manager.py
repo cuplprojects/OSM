@@ -56,6 +56,7 @@ class ScannedPage:
         self.dpi = 300
         self.quality = 90
         self.brightness = 0
+        self.template_brightness_applied = False
         self.ocr_data: Optional[Dict[str, Any]] = None
         self.created_at = datetime.datetime.now().isoformat()
         self.is_selected = False
@@ -117,7 +118,8 @@ class DocumentManager:
         orientation: str = "auto",
         brightness: Optional[int] = None,
         dpi: Optional[int] = None,
-        quality: Optional[int] = None
+        quality: Optional[int] = None,
+        target_page_num: Optional[int] = None
     ) -> List[ScannedPage]:
         """
         Processes and saves a new scan into the project session.
@@ -141,6 +143,8 @@ class DocumentManager:
         eff_dpi = self.dpi if dpi is None else dpi
         eff_quality = self.quality if quality is None else quality
 
+        base_page_num = target_page_num if target_page_num is not None else (len(self.pages) + 1)
+
         if split_double_pages:
             # Split book into Left and Right pages
             left_raw, right_raw = CZURImageProcessor.split_facing_pages(raw_img)
@@ -149,7 +153,8 @@ class DocumentManager:
             left_page = self._save_single_page(
                 left_raw, f"{timestamp}_left", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
                 template_config=template_config, auto_rotate_template=auto_rotate_template,
-                orientation=orientation, brightness=eff_brightness, dpi=eff_dpi, quality=eff_quality
+                orientation=orientation, brightness=brightness, dpi=dpi, quality=quality,
+                target_page_num=base_page_num
             )
             created_pages.append(left_page)
             
@@ -157,14 +162,16 @@ class DocumentManager:
             right_page = self._save_single_page(
                 right_raw, f"{timestamp}_right", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
                 template_config=template_config, auto_rotate_template=auto_rotate_template,
-                orientation=orientation, brightness=eff_brightness, dpi=eff_dpi, quality=eff_quality
+                orientation=orientation, brightness=brightness, dpi=dpi, quality=quality,
+                target_page_num=base_page_num + 1
             )
             created_pages.append(right_page)
         else:
             page = self._save_single_page(
                 raw_img, timestamp, color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
                 template_config=template_config, auto_rotate_template=auto_rotate_template,
-                orientation=orientation, brightness=eff_brightness, dpi=eff_dpi, quality=eff_quality
+                orientation=orientation, brightness=brightness, dpi=dpi, quality=quality,
+                target_page_num=base_page_num
             )
             created_pages.append(page)
 
@@ -184,11 +191,33 @@ class DocumentManager:
         orientation: str = "auto",
         brightness: Optional[int] = None,
         dpi: Optional[int] = None,
-        quality: Optional[int] = None
+        quality: Optional[int] = None,
+        target_page_num: Optional[int] = None
     ) -> ScannedPage:
+        logical_page = target_page_num if target_page_num is not None else (len(self.pages) + 1)
         eff_brightness = self.brightness if brightness is None else brightness
         eff_dpi = self.dpi if dpi is None else dpi
         eff_quality = self.quality if quality is None else quality
+        tpl_brightness_applied = False
+
+        if template_config:
+            if dpi is None and template_config.get("dpi"):
+                try:
+                    eff_dpi = int(template_config.get("dpi") or eff_dpi)
+                except (ValueError, TypeError):
+                    pass
+            if quality is None and template_config.get("quality"):
+                try:
+                    eff_quality = int(template_config.get("quality") or eff_quality)
+                except (ValueError, TypeError):
+                    pass
+            tpl_bright = int(template_config.get("brightness", 0) or 0)
+            tpl_bpages = str(template_config.get("brightness_pages") or "ALL")
+            if brightness is None and tpl_bright != 0:
+                from utils.pdf_generator import PDFGenerator
+                if PDFGenerator.is_page_in_target_range(logical_page, tpl_bpages):
+                    eff_brightness = tpl_bright
+                    tpl_brightness_applied = True
 
         # Pre-align raw image to chosen scan orientation (Portrait / Landscape)
         if orientation and orientation != "auto":
@@ -223,11 +252,11 @@ class DocumentManager:
         _, proc_buf = cv2.imencode('.jpg', proc_img, [int(cv2.IMWRITE_JPEG_QUALITY), eff_quality])
         proc_buf.tofile(proc_path)
 
-        # Generate Thumbnail
+        # Generate Thumbnail (Optimized with fast linear interpolation)
         h, w = proc_img.shape[:2]
         thumb_h = 240
         thumb_w = int(w * (thumb_h / float(h)))
-        thumb_img = cv2.resize(proc_img, (thumb_w, thumb_h), interpolation=cv2.INTER_AREA)
+        thumb_img = cv2.resize(proc_img, (thumb_w, thumb_h), interpolation=cv2.INTER_LINEAR)
         _, thumb_buf = cv2.imencode('.jpg', thumb_img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
         thumb_buf.tofile(thumb_path)
 
@@ -239,6 +268,7 @@ class DocumentManager:
         page.dpi = eff_dpi
         page.quality = eff_quality
         page.brightness = eff_brightness
+        page.template_brightness_applied = tpl_brightness_applied
         self.pages.append(page)
         return page
 

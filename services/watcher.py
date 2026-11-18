@@ -86,6 +86,12 @@ class HotFolderWatcher:
             time.sleep(self.poll_interval)
 
     def _check_hot_folder(self):
+        # Prune in-memory state of folders that no longer exist on disk
+        dead_folders = [f for f in self._processed_folders if not os.path.exists(f)]
+        for df in dead_folders:
+            self._processed_folders.remove(df)
+            self._folder_snapshots.pop(df, None)
+
         booklets = FileLoader.scan_batch_directory(self.input_folder)
         current_time = time.time()
 
@@ -122,19 +128,23 @@ class HotFolderWatcher:
                 self._process_booklet(folder_path, b["booklet_name"])
 
     def _process_booklet(self, folder_path: str, booklet_name: str):
-        self._processed_folders.add(folder_path)
         logger.info(f"Processing detected booklet folder: {folder_path}")
 
-        success, msg, val_rep, pdf_rep = PDFGenerator.generate_pdf_per_folder_with_page_validation(
-            input_folder=folder_path,
-            output_folder=self.output_folder,
-            project_name=self.project_name,
-            barcode_prefix=self.barcode_prefix,
-            template_config=self.template_config,
-            validate_page_numbers=True,
-            project_id=self.project_id,
-            paper_id=self.paper_id
-        )
+        try:
+            success, msg, val_rep, pdf_rep = PDFGenerator.generate_pdf_per_folder_with_page_validation(
+                input_folder=folder_path,
+                output_folder=self.output_folder,
+                project_name=self.project_name,
+                barcode_prefix=self.barcode_prefix,
+                template_config=self.template_config,
+                validate_page_numbers=True,
+                project_id=self.project_id,
+                paper_id=self.paper_id
+            )
+        except Exception as proc_ex:
+            logger.error(f"Unexpected error compiling booklet {booklet_name}: {proc_ex}")
+            # Do NOT mark processed on failure so scanner watcher can retry safely (H6)
+            return
 
         result_event = {
             "booklet_name": booklet_name,
@@ -145,14 +155,19 @@ class HotFolderWatcher:
             "pdf_report": pdf_rep
         }
 
-        if not success:
+        if success:
+            # Mark processed ONLY after full PDF generation and DB recording succeeds (H6)
+            self._processed_folders.add(folder_path)
+        else:
             logger.warning(f"Booklet {booklet_name} failed validation. Moving to exceptions...")
             target_exc = os.path.join(self.exceptions_folder, booklet_name)
+            # Preserve existing exception folders by appending timestamp rather than deleting (H9)
+            if os.path.exists(target_exc):
+                target_exc = os.path.join(self.exceptions_folder, f"{booklet_name}_{int(time.time())}")
             try:
-                if os.path.exists(target_exc):
-                    shutil.rmtree(target_exc)
                 shutil.move(folder_path, target_exc)
                 result_event["exception_path"] = target_exc
+                self._processed_folders.add(folder_path)
             except Exception as e:
                 logger.error(f"Failed to move to exception folder: {e}")
 

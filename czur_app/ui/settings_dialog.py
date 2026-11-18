@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
 from ..theme import theme_manager
 from ..czur_sdk_client import CZURSDKClient
 from ..document_manager import DocumentManager
+from ..usb_button_service import USBButtonManager
 from services.machine_service import machine_service
 
 
@@ -285,6 +286,80 @@ class SettingsDialog(QDialog):
 
         scan_layout.addWidget(grp_trigger)
 
+        # USB Press-and-Scan Button / Foot Pedal Configuration
+        grp_usb_btn = QGroupBox("🔘 USB Press-and-Scan Button / Foot Pedal")
+        usb_btn_layout = QVBoxLayout(grp_usb_btn)
+        usb_btn_layout.setSpacing(8)
+
+        saved_usb_enabled = bool(int(self._settings.value("usb_button_enabled", 1)))
+        self.chk_usb_btn_enabled = QCheckBox("Enable USB Press-and-Scan Button / Foot Pedal")
+        self.chk_usb_btn_enabled.setChecked(saved_usb_enabled)
+        usb_btn_layout.addWidget(self.chk_usb_btn_enabled)
+
+        h_usb_key = QHBoxLayout()
+        h_usb_key.addWidget(QLabel("Trigger Key / Signal:"))
+        self.combo_usb_btn_key = QComboBox()
+        self.combo_usb_btn_key.setEditable(True)
+        for k in [
+            "F12", "Space", "Return", "PgDown", "PgUp", "Print",
+            "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11",
+            "Volume Up", "Volume Down", "Media Play",
+        ]:
+            self.combo_usb_btn_key.addItem(k)
+        saved_key = str(self._settings.value("usb_button_key", "F12") or "F12")
+        if self.combo_usb_btn_key.findText(saved_key) == -1:
+            self.combo_usb_btn_key.addItem(saved_key)
+        self.combo_usb_btn_key.setCurrentText(saved_key)
+        h_usb_key.addWidget(self.combo_usb_btn_key, 1)
+
+        self.btn_detect_usb_btn = QPushButton("🎯 Press USB Button to Detect")
+        self.btn_detect_usb_btn.setObjectName("infoButton")
+        self.btn_detect_usb_btn.clicked.connect(self._toggle_usb_button_learn)
+        h_usb_key.addWidget(self.btn_detect_usb_btn)
+        usb_btn_layout.addLayout(h_usb_key)
+
+        saved_dev_id = str(self._settings.value("usb_button_device_id", "") or "")
+        saved_hid_hex = str(self._settings.value("usb_button_hid_hex", "") or "")
+        self._pending_usb_device_id = saved_dev_id
+        self._pending_usb_hid_hex = saved_hid_hex
+
+        h_usb_dev = QHBoxLayout()
+        self.lbl_usb_btn_status = QLabel(
+            f"Bound USB Device: {saved_dev_id[:55]}..." if len(saved_dev_id) > 55
+            else (f"Bound USB Device: {saved_dev_id}" if saved_dev_id else "Bound USB Device: Any matching USB button / CZUR hardware button")
+        )
+        self.lbl_usb_btn_status.setObjectName("subtleLabel")
+        h_usb_dev.addWidget(self.lbl_usb_btn_status, 1)
+
+        btn_clear_usb_dev = QPushButton("Reset Binding")
+        btn_clear_usb_dev.clicked.connect(self._clear_usb_button_binding)
+        h_usb_dev.addWidget(btn_clear_usb_dev)
+        usb_btn_layout.addLayout(h_usb_dev)
+
+        saved_def_keys = bool(int(self._settings.value("usb_button_default_keys", 1)))
+        self.chk_usb_btn_default_keys = QCheckBox("Also allow standard scan keys (Space / Enter / F12 / Print)")
+        self.chk_usb_btn_default_keys.setChecked(saved_def_keys)
+        usb_btn_layout.addWidget(self.chk_usb_btn_default_keys)
+
+        h_usb_opts = QHBoxLayout()
+        saved_global = bool(int(self._settings.value("usb_button_global", 0)))
+        self.chk_usb_btn_global = QCheckBox("Global Trigger (works even when app is in background)")
+        self.chk_usb_btn_global.setChecked(saved_global)
+        h_usb_opts.addWidget(self.chk_usb_btn_global, 1)
+
+        h_usb_opts.addWidget(QLabel("Debounce (ms):"))
+        self.spin_usb_btn_cooldown = QSpinBox()
+        self.spin_usb_btn_cooldown.setRange(150, 3000)
+        self.spin_usb_btn_cooldown.setSingleStep(50)
+        self.spin_usb_btn_cooldown.setValue(int(self._settings.value("usb_button_cooldown_ms", 800)))
+        h_usb_opts.addWidget(self.spin_usb_btn_cooldown)
+        usb_btn_layout.addLayout(h_usb_opts)
+
+        scan_layout.addWidget(grp_usb_btn)
+
+        self._learn_usb_mgr = None
+        self._is_learning_usb_btn = False
+
         grp_camera = QGroupBox("Camera Fallback & DirectShow")
         cam_layout = QVBoxLayout(grp_camera)
         h_cam = QHBoxLayout()
@@ -448,12 +523,61 @@ class SettingsDialog(QDialog):
 
         self.sdk_client.authenticate(token, _on_auth)
 
+    def _toggle_usb_button_learn(self):
+        if self._is_learning_usb_btn:
+            self._stop_usb_button_learn()
+            return
+
+        self._is_learning_usb_btn = True
+        self.btn_detect_usb_btn.setText("⏳ Press your USB button now...")
+        self.lbl_usb_btn_status.setText("Listening for physical USB button / foot pedal press...")
+
+        if self._learn_usb_mgr is None:
+            self._learn_usb_mgr = USBButtonManager(self)
+            self._learn_usb_mgr.button_learned.connect(self._on_usb_button_learned)
+        self._learn_usb_mgr.start()
+        self._learn_usb_mgr.start_learning()
+
+    def _stop_usb_button_learn(self):
+        self._is_learning_usb_btn = False
+        self.btn_detect_usb_btn.setText("🎯 Press USB Button to Detect")
+        if self._learn_usb_mgr is not None:
+            self._learn_usb_mgr.stop_learning()
+            self._learn_usb_mgr.stop()
+
+    def _on_usb_button_learned(self, info: dict):
+        key_name = info.get("key_name", "F12")
+        dev_id = info.get("device_id", "") or ""
+        hid_hex = info.get("hid_hex", "") or ""
+
+        if self.combo_usb_btn_key.findText(key_name) == -1:
+            self.combo_usb_btn_key.addItem(key_name)
+        self.combo_usb_btn_key.setCurrentText(key_name)
+        self._pending_usb_device_id = dev_id
+        self._pending_usb_hid_hex = hid_hex
+
+        dev_disp = dev_id[:55] + "..." if len(dev_id) > 55 else (dev_id or "Standard HID / Keyboard")
+        self.lbl_usb_btn_status.setText(f"✓ Detected '{key_name}' on {dev_disp}")
+        self._stop_usb_button_learn()
+
+    def _clear_usb_button_binding(self):
+        self._stop_usb_button_learn()
+        self._pending_usb_device_id = ""
+        self._pending_usb_hid_hex = ""
+        self.combo_usb_btn_key.setCurrentText("F12")
+        self.lbl_usb_btn_status.setText("Bound USB Device: Any matching USB button / CZUR hardware button")
+
+    def reject(self):
+        self._stop_usb_button_learn()
+        super().reject()
+
     def _on_theme_selection_changed(self, index: int):
         theme_val = self.combo_theme.itemData(index)
         if theme_val:
             theme_manager.apply_theme(theme_val)
 
     def _save_settings(self):
+        self._stop_usb_button_learn()
         self.sdk_client.host = self.host_input.text().strip()
         self.sdk_client.cmd_port = self.cmd_port_input.value()
         self.sdk_client.video_port = self.video_port_input.value()
@@ -485,6 +609,15 @@ class SettingsDialog(QDialog):
         self._settings.setValue("auto_rotate_template", 1 if self.chk_auto_rotate_template.isChecked() else 0)
         self._settings.setValue("scan_orientation", self.combo_orientation.currentData())
         self._settings.setValue("play_scan_beep", 1 if self.chk_play_beep.isChecked() else 0)
+
+        # Save USB Press-and-Scan Button / Foot Pedal configuration
+        self._settings.setValue("usb_button_enabled", 1 if self.chk_usb_btn_enabled.isChecked() else 0)
+        self._settings.setValue("usb_button_key", self.combo_usb_btn_key.currentText().strip() or "F12")
+        self._settings.setValue("usb_button_default_keys", 1 if self.chk_usb_btn_default_keys.isChecked() else 0)
+        self._settings.setValue("usb_button_global", 1 if self.chk_usb_btn_global.isChecked() else 0)
+        self._settings.setValue("usb_button_cooldown_ms", int(self.spin_usb_btn_cooldown.value()))
+        self._settings.setValue("usb_button_device_id", self._pending_usb_device_id)
+        self._settings.setValue("usb_button_hid_hex", self._pending_usb_hid_hex)
         self._settings.sync()
 
         # Update doc_manager with settings

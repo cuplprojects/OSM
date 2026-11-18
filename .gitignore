@@ -62,6 +62,9 @@ coverage.xml
 *.sqlite3
 *.db
 !schema.sql
+database/db_config.json
+*db_config.json
+*.json.secret
 
 # ==============================================================================
 # IDEs & Editors

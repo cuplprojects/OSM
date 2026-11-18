@@ -434,17 +434,18 @@ class DatabaseSyncWidget(QWidget):
         form_layout.addRow(self._make_field_label("Port:"), self.spin_port)
 
         # 3. Username
-        self.txt_user = QLineEdit(str(curr_cfg.get("user", "VM5")))
+        self.txt_user = QLineEdit(str(curr_cfg.get("user", "")))
         self.txt_user.setFixedHeight(36)
-        self.txt_user.setPlaceholderText("e.g. VM5 or root")
+        self.txt_user.setPlaceholderText("Database user (e.g. root)")
         form_layout.addRow(self._make_field_label("Username:"), self.txt_user)
 
         # 4. Password with toggle
         pw_box = QHBoxLayout()
         pw_box.setSpacing(6)
-        self.txt_password = QLineEdit(str(curr_cfg.get("password", "MARKS@123a")))
+        self.txt_password = QLineEdit(str(curr_cfg.get("password", "")))
         self.txt_password.setFixedHeight(36)
         self.txt_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.txt_password.setPlaceholderText("Database password")
         self.btn_toggle_pw = QPushButton()
         self.btn_toggle_pw.setIcon(_svg_icon(SVG_EYE_ON, 16))
         self.btn_toggle_pw.setFixedSize(36, 36)
@@ -1113,10 +1114,15 @@ class DatabaseSyncWidget(QWidget):
             )
         else:
             self._log(f"✖ Duplex Sync Error: {result.message}")
+            details_str = ""
+            if result.errors:
+                details_str = "\n\nWarning Details:\n" + "\n".join(f"• {e}" for e in result.errors[:5])
+                if len(result.errors) > 5:
+                    details_str += f"\n• ... and {len(result.errors) - 5} more."
             QMessageBox.warning(
                 self,
                 "Synchronization Warning",
-                f"Duplex synchronization encountered an issue:\n\n{result.message}"
+                f"Duplex synchronization encountered an issue:\n\n{result.message}{details_str}"
             )
 
     def _test_active_connection(self):
@@ -1315,10 +1321,10 @@ class DatabaseSyncWidget(QWidget):
 
     def _reset_form_to_active(self):
         curr_cfg = get_db_config()
-        self.txt_host.setText(str(curr_cfg.get("host", "192.168.1.27")))
+        self.txt_host.setText(str(curr_cfg.get("host", "")))
         self.spin_port.setValue(int(curr_cfg.get("port", 3306)))
-        self.txt_user.setText(str(curr_cfg.get("user", "VM5")))
-        self.txt_password.setText(str(curr_cfg.get("password", "MARKS@123a")))
+        self.txt_user.setText(str(curr_cfg.get("user", "")))
+        self.txt_password.setText(str(curr_cfg.get("password", "")))
         curr_db = str(curr_cfg.get("database", "osm_desktop"))
         self.combo_database.setCurrentText(curr_db)
         curr_peer = str(curr_cfg.get("sync_target_database", "osm"))

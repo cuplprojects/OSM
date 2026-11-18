@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
 
 from services.auth_manager import auth_manager
 from database.connection import get_db_connection
+from ..app_icon import get_app_icon
 from ..theme import theme_manager
 
 SVG_EYE_ON = """<svg viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -45,10 +46,18 @@ class LoginDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Sign In - OSM Scanner Studio")
+        self.setWindowIcon(get_app_icon())
         self.setFixedSize(480, 580)
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.CustomizeWindowHint | Qt.WindowType.WindowTitleHint | Qt.WindowType.WindowCloseButtonHint)
 
         self.settings = QSettings("OSMScannerStudio", "Auth")
+        self._is_first_run = False
+        try:
+            db = get_db_connection()
+            self._is_first_run = not db.has_users()
+        except Exception:
+            self._is_first_run = False
+
         self._setup_ui()
         self._load_remembered_credentials()
 
@@ -89,51 +98,36 @@ class LoginDialog(QDialog):
         card_layout.addLayout(header_box)
         card_layout.addSpacing(6)
 
-        # Quick Demo Account Chips
-        quick_box = QVBoxLayout()
-        quick_box.setSpacing(6)
-        quick_title = QLabel("Quick Login Demo Accounts:")
-        quick_title.setObjectName("subtleLabel")
-        quick_title.setStyleSheet("font-size: 11px; color: #64748b; font-weight: 600;")
-        quick_box.addWidget(quick_title)
-
-        chip_row = QHBoxLayout()
-        chip_row.setSpacing(8)
-
-        self.btn_quick_admin = QPushButton("👑 Admin")
-        self.btn_quick_admin.setStyleSheet("background-color: #0369a1; color: white; padding: 4px 10px; font-size: 11px; border-radius: 4px;")
-        self.btn_quick_admin.clicked.connect(lambda: self._fill_credentials("admin@osm.com", "Admin@123"))
-        chip_row.addWidget(self.btn_quick_admin)
-
-        self.btn_quick_operator = QPushButton("🛡️ Operator")
-        self.btn_quick_operator.setStyleSheet("background-color: #047857; color: white; padding: 4px 10px; font-size: 11px; border-radius: 4px;")
-        self.btn_quick_operator.clicked.connect(lambda: self._fill_credentials("operator@osm.com", "Operator@123"))
-        chip_row.addWidget(self.btn_quick_operator)
-
-        quick_box.addLayout(chip_row)
-        card_layout.addLayout(quick_box)
+        if self._is_first_run:
+            first_run_box = QVBoxLayout()
+            first_run_box.setSpacing(4)
+            fr_lbl = QLabel("👑 <b>First-Run Setup: Initial Administrator</b>")
+            fr_lbl.setStyleSheet("font-size: 12px; color: #38bdf8; font-weight: bold; background: rgba(56, 189, 248, 0.12); padding: 6px 10px; border-radius: 6px;")
+            fr_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            first_run_box.addWidget(fr_lbl)
+            card_layout.addLayout(first_run_box)
 
         # Input Form
         form_layout = QVBoxLayout()
         form_layout.setSpacing(10)
 
         # Email / Username
-        lbl_user = QLabel("Email or Username:")
+        lbl_user = QLabel("Administrator Email:" if self._is_first_run else "Email or Username:")
         lbl_user.setStyleSheet("font-weight: 600; font-size: 12px;")
         form_layout.addWidget(lbl_user)
 
         self.txt_username = QLineEdit()
-        self.txt_username.setPlaceholderText("e.g. admin@osm.com")
+        self.txt_username.setPlaceholderText("e.g. admin@institution.edu" if self._is_first_run else "e.g. your_email@domain.com")
         self.txt_username.setMinimumHeight(38)
         form_layout.addWidget(self.txt_username)
 
         # Password
-        lbl_pass = QLabel("Password:")
+        lbl_pass = QLabel("Administrator Password (min 8 chars):" if self._is_first_run else "Password:")
         lbl_pass.setStyleSheet("font-weight: 600; font-size: 12px;")
         form_layout.addWidget(lbl_pass)
 
         self.txt_password = QLineEdit()
-        self.txt_password.setPlaceholderText("Enter your password...")
+        self.txt_password.setPlaceholderText("Enter a strong password..." if self._is_first_run else "Enter your password...")
         self.txt_password.setEchoMode(QLineEdit.EchoMode.Password)
         self.txt_password.setMinimumHeight(38)
         self.txt_password.returnPressed.connect(self._do_login)
@@ -152,7 +146,7 @@ class LoginDialog(QDialog):
 
         # Remember Me Checkbox
         self.chk_remember = QCheckBox("Remember my credentials on this PC")
-        self.chk_remember.setChecked(True)
+        self.chk_remember.setChecked(False if self._is_first_run else True)
         self.chk_remember.setStyleSheet("font-size: 12px;")
         card_layout.addWidget(self.chk_remember)
 
@@ -164,8 +158,9 @@ class LoginDialog(QDialog):
         self.lbl_error.setVisible(False)
         card_layout.addWidget(self.lbl_error)
 
-        # Login Action Button
-        self.btn_login = QPushButton("🚀 Sign In to Studio")
+        # Login / Setup Action Button
+        btn_text = "🛡️ Create Administrator & Sign In" if self._is_first_run else "🚀 Sign In to Studio"
+        self.btn_login = QPushButton(btn_text)
         self.btn_login.setObjectName("primaryButton")
         self.btn_login.setFixedHeight(42)
         self.btn_login.setStyleSheet("font-size: 14px; font-weight: bold; border-radius: 6px;")
@@ -182,33 +177,51 @@ class LoginDialog(QDialog):
             self.txt_password.setEchoMode(QLineEdit.EchoMode.Password)
             self.eye_action.setIcon(_make_svg_icon(SVG_EYE_ON, 18))
 
-    def _fill_credentials(self, username: str, password: str):
-        self.txt_username.setText(username)
-        self.txt_password.setText(password)
-        self.lbl_error.setVisible(False)
-
     def _toggle_theme(self):
         theme_manager.toggle_theme()
         self.btn_theme_toggle.setText("☀️ Light" if theme_manager.is_dark else "🌙 Dark")
 
     def _load_remembered_credentials(self):
         remember = self.settings.value("remember", False, type=bool)
-        if remember:
+        if remember and not self._is_first_run:
             saved_user = self.settings.value("username", "", type=str)
             self.txt_username.setText(saved_user)
             self.chk_remember.setChecked(True)
             if saved_user:
                 self.txt_password.setFocus()
-        else:
-            self._fill_credentials("admin@osm.com", "Admin@123")
 
     def _do_login(self):
         username = self.txt_username.text().strip()
         password = self.txt_password.text()
 
         self.btn_login.setEnabled(False)
-        self.btn_login.setText("⏳ Authenticating...")
+        self.btn_login.setText("⏳ Processing...")
         self.lbl_error.setVisible(False)
+
+        # Handle first-run administrator account initialization
+        if self._is_first_run:
+            if not username or not password:
+                self.btn_login.setEnabled(True)
+                self.btn_login.setText("🛡️ Create Administrator & Sign In")
+                self.lbl_error.setText("✖ Please provide an administrator email and password.")
+                self.lbl_error.setVisible(True)
+                return
+            if len(password) < 8:
+                self.btn_login.setEnabled(True)
+                self.btn_login.setText("🛡️ Create Administrator & Sign In")
+                self.lbl_error.setText("✖ Administrator password must be at least 8 characters.")
+                self.lbl_error.setVisible(True)
+                return
+            try:
+                db = get_db_connection()
+                db.create_initial_admin(name="System Administrator", email=username, password=password)
+                self._is_first_run = False
+            except Exception as e:
+                self.btn_login.setEnabled(True)
+                self.btn_login.setText("🛡️ Create Administrator & Sign In")
+                self.lbl_error.setText(f"✖ Setup error: {e}")
+                self.lbl_error.setVisible(True)
+                return
 
         # Process authentication
         success, msg, user = auth_manager.login(username, password)
@@ -225,6 +238,6 @@ class LoginDialog(QDialog):
             self.accept()
         else:
             self.btn_login.setEnabled(True)
-            self.btn_login.setText("🚀 Sign In to Studio")
+            self.btn_login.setText("🛡️ Create Administrator & Sign In" if self._is_first_run else "🚀 Sign In to Studio")
             self.lbl_error.setText(f"✖ {msg}")
             self.lbl_error.setVisible(True)

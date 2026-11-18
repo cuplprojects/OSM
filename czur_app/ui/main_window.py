@@ -28,7 +28,9 @@ except ImportError:
     cv2 = None
     np = None
 
+from ..app_icon import get_app_icon, set_windows_app_id
 from ..theme import theme_manager
+from ..usb_button_service import USBButtonManager
 from ..czur_sdk_client import CZURSDKClient
 from ..czur_dll_bridge import CZURDLLBridge
 from ..czur_image_processor import CZURImageProcessor, ColorMode, PageTurnDetector
@@ -128,9 +130,13 @@ class MainWindow(QMainWindow):
     """
     Main Application Window for the CZUR Scanner Controller Suite.
     """
+    _dll_action_signal = pyqtSignal(dict)
+
     def __init__(self):
         super().__init__()
+        set_windows_app_id()
         self.setWindowTitle("CZUR Scanner Controller & Processing Suite")
+        self.setWindowIcon(get_app_icon())
         self.setMinimumSize(1200, 800)
 
         self._sidebar_user_expanded = False
@@ -149,6 +155,8 @@ class MainWindow(QMainWindow):
         self.scan_orientation = str(self._settings.value("scan_orientation", "landscape")).lower()
         if self.scan_orientation not in ("portrait", "landscape", "auto"):
             self.scan_orientation = "landscape"
+        self.default_color_mode = str(self._settings.value("output_color_mode", ColorMode.ORIGINAL))
+        self.default_enh_preset = str(self._settings.value("enhancement_preset", "raw"))
         self.play_beep_enabled = bool(int(self._settings.value("play_scan_beep", 1)))
         self.current_brightness = 0.0
 
@@ -165,7 +173,10 @@ class MainWindow(QMainWindow):
         # State
         self.last_frame_raw = None
         self.last_frame_time = 0
+        self.last_valid_frame_raw = None
+        self.last_valid_frame_time = 0.0
         self.is_capturing = False
+        self._is_probing = False
 
         # Page-turn auto detector (Strict Zero-Movement Stillness & Clarity Detector)
         self.auto_page_turn_enabled = False
@@ -191,6 +202,16 @@ class MainWindow(QMainWindow):
         self._bind_signals()
         self._setup_shortcuts()
         self._apply_permissions()
+
+        # USB Press-and-Scan Button / Foot Pedal & CZUR Hardware Action Listener
+        self.usb_button_manager = USBButtonManager(self)
+        self.usb_button_manager.scan_triggered.connect(self._on_usb_button_triggered)
+        self._dll_action_signal.connect(self.usb_button_manager.handle_czur_event)
+        if self.dll_bridge.is_loaded:
+            self.dll_bridge.register_action_event_callback(
+                lambda payload: self._dll_action_signal.emit(payload)
+            )
+        self.usb_button_manager.start()
 
         # Start SDK client and initial probe
         self.sdk_client.start()
@@ -417,22 +438,33 @@ class MainWindow(QMainWindow):
         lbl_color = QLabel("Output Color Filter:")
         lbl_color.setStyleSheet("font-weight: 600; font-size: 11px; color: #94a3b8;")
         self.sidebar_color_combo = QComboBox()
-        self.sidebar_color_combo.addItem("✨ Color Enhanced", ColorMode.COLOR_ENHANCED)
-        self.sidebar_color_combo.addItem("🎨 Original Colors", ColorMode.ORIGINAL)
+        self.sidebar_color_combo.addItem("🎨 Original Colors (Raw Feed)", ColorMode.ORIGINAL)
+        self.sidebar_color_combo.addItem("✨ Color Enhanced (Scanner Quality)", ColorMode.COLOR_ENHANCED)
         self.sidebar_color_combo.addItem("📄 Document B&W", ColorMode.DOCUMENT_BW)
         self.sidebar_color_combo.addItem("🌓 Grayscale", ColorMode.GRAYSCALE)
         self.sidebar_color_combo.addItem("🔴 Stamp Preserve", ColorMode.STAMP_PRESERVE)
+        idx_color = self.sidebar_color_combo.findData(self.default_color_mode)
+        if idx_color != -1:
+            self.sidebar_color_combo.setCurrentIndex(idx_color)
+        else:
+            self.sidebar_color_combo.setCurrentIndex(0)
+        self.sidebar_color_combo.currentIndexChanged.connect(self._on_sidebar_color_changed)
         sec_mode.addWidget(lbl_color)
         sec_mode.addWidget(self.sidebar_color_combo)
 
         lbl_enh = QLabel("AI Enhancement Preset:")
         lbl_enh.setStyleSheet("font-weight: 600; font-size: 11px; color: #94a3b8;")
         self.combo_enh_preset = QComboBox()
-        self.combo_enh_preset.addItem("✨ Auto (Deskew & Clean)", "auto")
+        self.combo_enh_preset.addItem("🚫 Raw Feed (No Corrections)", "raw")
+        self.combo_enh_preset.addItem("✨ Auto (Deskew & Clean Scan)", "auto")
         self.combo_enh_preset.addItem("📖 Book (Flatten & Erase)", "book")
         self.combo_enh_preset.addItem("📄 Clean Document (B&W)", "clean_bw")
-        self.combo_enh_preset.addItem("🚫 Raw Feed (No Corrections)", "raw")
         self.combo_enh_preset.addItem("🛠 Custom Filters...", "custom")
+        idx_enh = self.combo_enh_preset.findData(self.default_enh_preset)
+        if idx_enh != -1:
+            self.combo_enh_preset.setCurrentIndex(idx_enh)
+        else:
+            self.combo_enh_preset.setCurrentIndex(0)
         self.combo_enh_preset.currentIndexChanged.connect(self._on_enh_preset_changed)
         sec_mode.addWidget(lbl_enh)
         sec_mode.addWidget(self.combo_enh_preset)
@@ -449,10 +481,12 @@ class MainWindow(QMainWindow):
         adv_layout.setContentsMargins(4, 4, 4, 4)
         adv_layout.setSpacing(4)
         
+        # Checkboxes default to False when preset is "raw"
+        is_raw_default = (self.default_enh_preset == "raw")
         self.chk_finger_removal = QCheckBox("Finger / Thumb Cot Erase")
-        self.chk_finger_removal.setChecked(True)
+        self.chk_finger_removal.setChecked(not is_raw_default)
         self.chk_auto_deskew = QCheckBox("Auto Deskew & Alignment")
-        self.chk_auto_deskew.setChecked(True)
+        self.chk_auto_deskew.setChecked(not is_raw_default)
         self.chk_auto_rotate_template = QCheckBox("Auto-Rotate by Template")
         self.chk_auto_rotate_template.setChecked(self.auto_rotate_template)
         self.chk_auto_rotate_template.setToolTip("Automatically rotates page upright based on template Barcode & Page Number positions")
@@ -462,7 +496,7 @@ class MainWindow(QMainWindow):
         self.chk_block_low_light.setToolTip("Blocks camera and foot pedal capture when lighting is insufficient")
         self.chk_block_low_light.toggled.connect(self._on_block_low_light_toggled)
         self.chk_auto_crop = QCheckBox("Auto Edge Crop")
-        self.chk_auto_crop.setChecked(True)
+        self.chk_auto_crop.setChecked(not is_raw_default)
         self.chk_flatten = QCheckBox("Book Curve Flattening")
         self.chk_flatten.setChecked(False)
 
@@ -650,9 +684,22 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
 
         # Tab Page Components (Dynamically populated based on granted permissions)
+        # Camera Tab with Project Scan & On-The-Go PDF Banner
+        self.camera_tab_wrapper = QWidget()
+        cam_tab_layout = QVBoxLayout(self.camera_tab_wrapper)
+        cam_tab_layout.setContentsMargins(6, 6, 6, 6)
+        cam_tab_layout.setSpacing(6)
+
+        self.project_scan_banner = QFrame()
+        self.project_scan_banner.setObjectName("projectScanBanner")
+        self._setup_project_scan_banner()
+        cam_tab_layout.addWidget(self.project_scan_banner)
+
         self.camera_view = CameraPreviewWidget()
         self.camera_view.set_orientation(self.scan_orientation)
         self.camera_view.set_brightness_adjustment(self.image_brightness)
+        cam_tab_layout.addWidget(self.camera_view, 1)
+
         self.gallery_view = GalleryReviewWidget(self.doc_manager)
         self.gallery_view.ocr_requested.connect(self._open_ocr_for_page)
         self.gallery_view.export_requested.connect(self._export_pdf)
@@ -692,29 +739,384 @@ class MainWindow(QMainWindow):
         self.sdk_client.capture_completed.connect(self._on_capture_completed)
         self.sdk_client.error_occurred.connect(self._on_error)
 
+        # OSM Scanner View Live Session Signals
+        if hasattr(self, "osm_view") and self.osm_view:
+            self.osm_view.live_session_started.connect(self._on_osm_session_started)
+            self.osm_view.live_session_stopped.connect(self._on_osm_session_stopped)
+            self.osm_view.live_session_page_added.connect(self._on_osm_page_added)
+            self.osm_view.live_session_page_analyzed.connect(self._on_osm_page_analyzed)
+            self.osm_view.live_session_finalized.connect(self._on_osm_session_finalized)
+            if hasattr(self.osm_view, "combo_project_select"):
+                self.osm_view.combo_project_select.currentIndexChanged.connect(lambda _idx: self._sync_banner_projects())
+            self._sync_banner_projects()
+
+    def _setup_project_scan_banner(self):
+        """Constructs the Project Scanning & PDF On-The-Go control banner in Camera View."""
+        banner_layout = QHBoxLayout(self.project_scan_banner)
+        banner_layout.setContentsMargins(12, 6, 12, 6)
+        banner_layout.setSpacing(10)
+
+        # Status indicator dot
+        self.lbl_banner_dot = QLabel("●")
+        self.lbl_banner_dot.setStyleSheet("color: #38bdf8; font-size: 14px; background: transparent;")
+        banner_layout.addWidget(self.lbl_banner_dot)
+
+        # Info text column
+        info_col = QVBoxLayout()
+        info_col.setSpacing(1)
+        self.lbl_banner_title = QLabel("Mode: 📄 Standard Scanning (Scan first, then generate PDF)")
+        self.lbl_banner_title.setStyleSheet("font-weight: 600; font-size: 12px; color: #f1f5f9; background: transparent;")
+        self.lbl_banner_detail = QLabel("Pages are scanned into the gallery. Export PDF anytime from gallery or sidebar.")
+        self.lbl_banner_detail.setStyleSheet("font-size: 11px; color: #94a3b8; background: transparent;")
+        info_col.addWidget(self.lbl_banner_title)
+        info_col.addWidget(self.lbl_banner_detail)
+        banner_layout.addLayout(info_col, 1)
+
+        # Quick Project Selector right in Camera Preview banner
+        lbl_banner_proj = QLabel("Project:")
+        lbl_banner_proj.setStyleSheet("font-weight: 600; font-size: 12px; color: #cbd5e1; background: transparent;")
+        banner_layout.addWidget(lbl_banner_proj)
+
+        self.combo_banner_project = QComboBox()
+        self.combo_banner_project.setMinimumWidth(190)
+        self.combo_banner_project.setToolTip("Select the project you want to work on")
+        self.combo_banner_project.currentIndexChanged.connect(self._on_banner_project_changed)
+        banner_layout.addWidget(self.combo_banner_project)
+
+        if hasattr(self, "osm_view") and hasattr(self.osm_view, "combo_project_select"):
+            self.osm_view.combo_project_select.currentIndexChanged.connect(lambda _idx: self._sync_banner_projects())
+
+        # Standard Mode Action Button
+        self.btn_banner_config_project = QPushButton("⚡ Configure Project & Scan On-The-Go")
+        self.btn_banner_config_project.setObjectName("infoButton")
+        self.btn_banner_config_project.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_banner_config_project.clicked.connect(self._on_banner_configure_or_start_project)
+        banner_layout.addWidget(self.btn_banner_config_project)
+
+        # Sequence OCR ON / OFF Toggle Button (always visible for instant 1-click toggle)
+        self.btn_banner_toggle_ocr = QPushButton("🔍 Sequence OCR: ON")
+        self.btn_banner_toggle_ocr.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_banner_toggle_ocr.setToolTip("Click to toggle Page Number Sequence OCR validation ON or OFF anytime")
+        self.btn_banner_toggle_ocr.clicked.connect(self._on_banner_toggle_ocr_clicked)
+        self._update_ocr_toggle_ui(True)
+        banner_layout.addWidget(self.btn_banner_toggle_ocr)
+
+        # Active Session Action Buttons (initially hidden)
+        self.btn_banner_correct = QPushButton("✏ Correct Page")
+        self.btn_banner_correct.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_banner_correct.setStyleSheet("""
+            QPushButton {
+                background-color: #991b1b;
+                color: #fecaca;
+                font-weight: bold;
+                font-size: 12px;
+                padding: 4px 12px;
+                border: 1px solid #ef4444;
+                border-radius: 4px;
+            }
+            QPushButton:hover {
+                background-color: #b91c1c;
+                color: white;
+            }
+        """)
+        self.btn_banner_correct.setVisible(False)
+        self.btn_banner_correct.clicked.connect(self._on_banner_correct_clicked)
+        banner_layout.addWidget(self.btn_banner_correct)
+
+        self.btn_banner_finalize = QPushButton("📑 Finalize & Save PDF")
+        self.btn_banner_finalize.setObjectName("accentButton")
+        self.btn_banner_finalize.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_banner_finalize.clicked.connect(lambda: self.osm_view._compile_live_booklet())
+        self.btn_banner_finalize.setVisible(False)
+        banner_layout.addWidget(self.btn_banner_finalize)
+
+        self.btn_banner_view_table = QPushButton("📊 Live Table")
+        self.btn_banner_view_table.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_banner_view_table.clicked.connect(self._on_banner_view_table)
+        self.btn_banner_view_table.setVisible(False)
+        banner_layout.addWidget(self.btn_banner_view_table)
+
+        self.btn_banner_stop_session = QPushButton("⏹ Stop Session")
+        self.btn_banner_stop_session.setObjectName("dangerButton")
+        self.btn_banner_stop_session.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_banner_stop_session.clicked.connect(lambda: self.osm_view._stop_live_scan_session())
+        self.btn_banner_stop_session.setVisible(False)
+        banner_layout.addWidget(self.btn_banner_stop_session)
+
+        self._sync_banner_projects()
+        self._update_banner_ui_standard()
+
+    def _sync_banner_projects(self):
+        """Syncs the Camera View project selector with OSMScannerView's project list."""
+        if not hasattr(self, "combo_banner_project") or not hasattr(self, "osm_view"):
+            return
+        src_combo = getattr(self.osm_view, "combo_project_select", None)
+        if src_combo is None:
+            return
+        self.combo_banner_project.blockSignals(True)
+        self.combo_banner_project.clear()
+        for i in range(src_combo.count()):
+            self.combo_banner_project.addItem(src_combo.itemText(i), src_combo.itemData(i))
+        curr_data = src_combo.currentData()
+        if curr_data is not None:
+            idx = self.combo_banner_project.findData(curr_data)
+            if idx != -1:
+                self.combo_banner_project.setCurrentIndex(idx)
+        elif src_combo.currentIndex() >= 0:
+            self.combo_banner_project.setCurrentIndex(src_combo.currentIndex())
+        self.combo_banner_project.blockSignals(False)
+
+    def _on_banner_project_changed(self, index: int):
+        """Propagates project selection from Camera View banner to OSMScannerView."""
+        if index < 0 or not hasattr(self, "osm_view"):
+            return
+        src_combo = getattr(self.osm_view, "combo_project_select", None)
+        if src_combo is None:
+            return
+        proj_id = self.combo_banner_project.itemData(index)
+        idx = src_combo.findData(proj_id) if proj_id is not None else index
+        if idx != -1 and src_combo.currentIndex() != idx:
+            src_combo.setCurrentIndex(idx)
+        self.status_bar.showMessage(f"Selected project: {self.combo_banner_project.currentText()}", 3000)
+
+    def _update_ocr_toggle_ui(self, is_enabled: bool):
+        """Updates the banner Sequence OCR toggle button styling and text."""
+        if not hasattr(self, "btn_banner_toggle_ocr"):
+            return
+        if is_enabled:
+            self.btn_banner_toggle_ocr.setText("🔍 Sequence OCR: ON")
+            self.btn_banner_toggle_ocr.setToolTip("Sequence OCR is ON (validating page numbers on every scan). Click to turn OFF.")
+            self.btn_banner_toggle_ocr.setStyleSheet("""
+                QPushButton {
+                    background-color: #14532d;
+                    color: #86efac;
+                    font-weight: bold;
+                    font-size: 11px;
+                    padding: 4px 11px;
+                    border: 1.5px solid #22c55e;
+                    border-radius: 4px;
+                }
+                QPushButton:hover {
+                    background-color: #166534;
+                    color: white;
+                }
+            """)
+        else:
+            self.btn_banner_toggle_ocr.setText("⚪ Sequence OCR: OFF")
+            self.btn_banner_toggle_ocr.setToolTip("Sequence OCR is OFF (continuous fast scan without sequence checking). Click to turn ON.")
+            self.btn_banner_toggle_ocr.setStyleSheet("""
+                QPushButton {
+                    background-color: #334155;
+                    color: #cbd5e1;
+                    font-weight: bold;
+                    font-size: 11px;
+                    padding: 4px 11px;
+                    border: 1.5px solid #64748b;
+                    border-radius: 4px;
+                }
+                QPushButton:hover {
+                    background-color: #475569;
+                    color: #f8fafc;
+                }
+            """)
+
+    def _on_banner_toggle_ocr_clicked(self):
+        """Toggles Sequence OCR validation ON or OFF with immediate visual feedback."""
+        curr_state = True
+        if hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_ocr_val"):
+            curr_state = self.osm_view.chk_enable_ocr_val.isChecked()
+        new_state = not curr_state
+        if hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_ocr_val"):
+            self.osm_view.chk_enable_ocr_val.setChecked(new_state)
+        self._update_ocr_toggle_ui(new_state)
+        msg = "🔍 Sequence OCR is now ON (Validating page numbers on every scan)" if new_state else "⚪ Sequence OCR is now OFF (Continuous fast scanning without sequence verification)"
+        self.status_bar.showMessage(msg, 4500)
+
+    def _update_banner_ui_standard(self):
+        """Renders banner in standard scan mode (first scan, then generate PDF)."""
+        self.project_scan_banner.setStyleSheet("""
+            QFrame#projectScanBanner {
+                background-color: #0f172a;
+                border: 1px solid #334155;
+                border-radius: 6px;
+            }
+        """)
+        self.lbl_banner_dot.setStyleSheet("color: #38bdf8; font-size: 14px; background: transparent;")
+        self.lbl_banner_title.setText("Mode: 📄 Standard Scanning (Scan first, then generate PDF)")
+        self.lbl_banner_detail.setText("Pages are scanned into the gallery. Export PDF anytime from gallery or sidebar.")
+        self.btn_banner_config_project.setVisible(True)
+        if hasattr(self, "combo_banner_project"):
+            self.combo_banner_project.setEnabled(True)
+        if hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_ocr_val"):
+            self._update_ocr_toggle_ui(self.osm_view.chk_enable_ocr_val.isChecked())
+        self.btn_banner_finalize.setVisible(False)
+        self.btn_banner_correct.setVisible(False)
+        self.btn_banner_view_table.setVisible(False)
+        self.btn_banner_stop_session.setVisible(False)
+
+    def _update_banner_ui_active(self, session_data: dict):
+        """Renders banner in active project scan mode (create PDF on the go)."""
+        proj_name = session_data.get("project_name", "Project")
+        paper_name = session_data.get("paper_name", "")
+        tot = session_data.get("total_pages", 32)
+        pdf_fn = session_data.get("pdf_filename", "draft.pdf")
+
+        self.project_scan_banner.setStyleSheet("""
+            QFrame#projectScanBanner {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                    stop:0 #052e16, stop:1 #14532d);
+                border: 1.5px solid #16a34a;
+                border-radius: 6px;
+            }
+        """)
+        self.lbl_banner_dot.setStyleSheet("color: #22c55e; font-size: 14px; background: transparent;")
+        paper_info = f" | Paper: {paper_name}" if paper_name else ""
+        self.lbl_banner_title.setText(f"🟢 Project Scan Active: <b>{proj_name}</b>{paper_info}")
+        scanned_cnt = len(getattr(self.osm_view, "live_booklet_images", []))
+        self.lbl_banner_detail.setText(f"<b>PDF On-The-Go:</b> {scanned_cnt} / {tot} pages scanned  •  Draft: {pdf_fn}")
+
+        self.btn_banner_config_project.setVisible(False)
+        if hasattr(self, "combo_banner_project"):
+            self._sync_banner_projects()
+            self.combo_banner_project.setEnabled(False)
+        self.btn_banner_finalize.setVisible(True)
+        self.btn_banner_view_table.setVisible(True)
+        self.btn_banner_stop_session.setVisible(True)
+        if hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_ocr_val"):
+            self._update_ocr_toggle_ui(self.osm_view.chk_enable_ocr_val.isChecked())
+
+        # Synchronize combo_scan_mode to match template layout (single vs facing spread)
+        if hasattr(self, "combo_scan_mode") and hasattr(self, "osm_view"):
+            tpl = self.osm_view._get_active_template_config() if hasattr(self.osm_view, "_get_active_template_config") else {}
+            is_two = (tpl.get("pages_per_image") == 2 or tpl.get("page_layout") == "facing_spread" or tpl.get("auto_split_facing"))
+            target_mode = "book" if is_two else "single"
+            idx_m = self.combo_scan_mode.findData(target_mode)
+            if idx_m >= 0 and self.combo_scan_mode.currentIndex() != idx_m:
+                self.combo_scan_mode.blockSignals(True)
+                self.combo_scan_mode.setCurrentIndex(idx_m)
+                self.combo_scan_mode.blockSignals(False)
+
+    def _on_banner_configure_or_start_project(self):
+        """Triggered from banner: verifies configuration and starts on-the-go scanning session."""
+        if not hasattr(self, "osm_view"):
+            return
+        is_valid, err_msg = self.osm_view.validate_active_configuration()
+        if not is_valid:
+            QMessageBox.information(
+                self, "Project Configuration Required",
+                f"⚙️ Please configure the project before starting on-the-go scanning:\n\n{err_msg}\n\nNavigating to Project Configuration now..."
+            )
+            self.tabs.setCurrentWidget(self.osm_view)
+            self.osm_view.switch_to_page(self.osm_view.tab_config)
+            if hasattr(self.osm_view, "project_stack"):
+                self.osm_view.project_stack.setCurrentIndex(1)
+        else:
+            self.osm_view._start_live_scan_session()
+
+    def _on_banner_view_table(self):
+        """Switches to the OSM Live Booklet Scan table to view live page analysis."""
+        if hasattr(self, "osm_view"):
+            self.tabs.setCurrentWidget(self.osm_view)
+            self.osm_view.switch_to_page(self.osm_view.tab_live)
+
+    def _on_banner_correct_clicked(self):
+        """Opens sequence correction dialog for the active sequence error."""
+        if hasattr(self, "_last_sequence_error_data") and self._last_sequence_error_data:
+            if hasattr(self, "osm_view"):
+                self.osm_view.show_sequence_correction_dialog(self._last_sequence_error_data, parent=self)
+
+    def _on_osm_session_started(self, data: dict):
+        self._update_banner_ui_active(data)
+        if hasattr(self, "tabs") and hasattr(self, "camera_tab_wrapper"):
+            self.tabs.setCurrentWidget(self.camera_tab_wrapper)
+        self.status_bar.showMessage(f"🟢 Project Scan Active: {data.get('project_name')} — Scan pages to build PDF on the go!", 5000)
+
+    def _on_osm_session_stopped(self):
+        if hasattr(self, "btn_banner_correct"):
+            self.btn_banner_correct.setVisible(False)
+        self._update_banner_ui_standard()
+        self.status_bar.showMessage("Project scanning session stopped. Returned to standard scanning.", 4000)
+
+    def _on_osm_page_added(self, data: dict):
+        p_idx = data.get("page_idx", 1)
+        tot = data.get("total_pages", 32)
+        proj_name = getattr(self.osm_view, "combo_project_select", None)
+        p_name = proj_name.currentText() if proj_name else "Project"
+        ocr_on = getattr(self.osm_view, "chk_enable_ocr_val", None) and self.osm_view.chk_enable_ocr_val.isChecked()
+        ocr_txt = "<i>Checking sequence...</i>" if ocr_on else "<span style='color: #94a3b8;'><b>Sequence OCR: OFF</b></span>"
+        self.lbl_banner_detail.setText(f"<b>PDF On-The-Go:</b> {p_idx} / {tot} pages scanned  •  Page {p_idx} written to PDF  •  {ocr_txt}")
+        self.status_bar.showMessage(f"🟢 Page {p_idx}/{tot} scanned & written to PDF on the go! {'Checking sequence...' if ocr_on else 'Sequence OCR: OFF'}")
+
+    def _on_osm_page_analyzed(self, data: dict):
+        scan_idx = data.get("scan_idx", 1)
+        tot = data.get("total_exp", 32)
+        det_page = data.get("det_page")
+        exp_page = data.get("exp_page")
+        status = data.get("status", "")
+        is_seq_valid = data.get("is_seq_valid", True)
+        seq_error_type = data.get("seq_error_type")
+        is_skipped = data.get("is_skipped", False)
+
+        if not is_seq_valid and seq_error_type in ("MISMATCH", "DUPLICATE", "JUMP", "OUT_OF_RANGE", "UNDETECTED"):
+            self._last_sequence_error_data = data
+            self.lbl_banner_detail.setText(
+                f"<span style='color: #ef4444; font-weight: bold;'>⚠️ Page {scan_idx} Sequence Alert:</span> "
+                f"<span style='color: #fca5a5;'>{status}</span>  •  Draft PDF On-The-Go Active"
+            )
+            self.status_bar.showMessage(f"⚠️ SEQUENCE WARNING on Page {scan_idx}: {status}", 9000)
+            if hasattr(self, "btn_banner_correct"):
+                self.btn_banner_correct.setVisible(True)
+            try:
+                import winsound
+                winsound.Beep(850, 250)
+            except Exception:
+                pass
+
+            # Automatic Popup with Image for Sequence Correction
+            enable_corr = True
+            if hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_manual_correction"):
+                enable_corr = self.osm_view.chk_enable_manual_correction.isChecked()
+            if enable_corr and hasattr(self, "osm_view"):
+                from PyQt6.QtCore import QTimer
+                QTimer.singleShot(100, lambda d=data: self.osm_view.show_sequence_correction_dialog(d, parent=self))
+        elif det_page is not None and is_seq_valid:
+            if hasattr(self, "btn_banner_correct"):
+                self.btn_banner_correct.setVisible(False)
+            self.lbl_banner_detail.setText(
+                f"<b>PDF On-The-Go:</b> {scan_idx} / {tot} pages scanned  •  "
+                f"<span style='color: #4ade80; font-weight: 600;'>✔ Page {det_page} in sequence</span>"
+            )
+            self.status_bar.showMessage(f"✓ Scan {scan_idx} verified (Page {det_page} in sequence). Ready for next page.")
+        elif is_skipped or "COVER_PAGE" in status:
+            self.lbl_banner_detail.setText(
+                f"<b>PDF On-The-Go:</b> {scan_idx} / {tot} pages scanned  •  "
+                f"<span style='color: #38bdf8;'>Cover Page (Skipped per configuration)</span>"
+            )
+
+    def _on_osm_session_finalized(self, data: dict):
+        if hasattr(self, "btn_banner_correct"):
+            self.btn_banner_correct.setVisible(False)
+        # Keep the On-The-Go PDF session open for the next booklet
+        pdf_path = data.get("pdf_path", "")
+        pdf_name = os.path.basename(pdf_path) if pdf_path else "booklet.pdf"
+        tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") else {}
+        tot = int(tpl.get("total_pages", 32))
+        self.lbl_banner_detail.setText(
+            f"<b>PDF On-The-Go:</b> 0 / {tot} pages scanned  •  Saved {pdf_name}  •  Ready for next booklet"
+        )
+        self.status_bar.showMessage(f"✅ Booklet finalized ({pdf_name})! On-The-Go session remains open for next booklet.", 6000)
+
     def _on_devices_updated(self, devices: List[Dict[str, Any]]):
         if devices and not (self.sdk_client.is_video_running or self.sdk_client._cv_running):
             self._probe_devices()
 
     def _setup_shortcuts(self):
-        # Global Application-level shortcuts for continuous fast multi-page scanning
-        for key in [Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_F12]:
-            shortcut = QShortcut(QKeySequence(key), self)
-            shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
-            shortcut.activated.connect(self.trigger_capture)
-
         # Toggle Left Control Sidebar Shortcut (Ctrl+B)
         shortcut_side = QShortcut(QKeySequence("Ctrl+B"), self)
         shortcut_side.activated.connect(self._toggle_sidebar)
 
     def keyPressEvent(self, event):
-
-        # Intercept hardware pedal/button and keyboard capture keys
-        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_F12, Qt.Key.Key_Print):
-            self.trigger_capture()
-            event.accept()
-        else:
-            super().keyPressEvent(event)
+        super().keyPressEvent(event)
 
     def _on_sdk_connected(self, connected: bool, message: str):
         if connected:
@@ -748,100 +1150,86 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(250, self._auto_start_stream)
 
     def _probe_devices(self):
-        # Prevent wiping combo box if camera is actively streaming
-        if self.sdk_client._cv_running or self.sdk_client.is_video_running:
+        # Prevent wiping combo box if camera is actively streaming or already probing
+        if self._is_probing or self.sdk_client._cv_running or self.sdk_client.is_video_running:
             return
+        self._is_probing = True
+        try:
+            self.device_combo.blockSignals(True)
+            self.device_combo.clear()
 
-        self.device_combo.blockSignals(True)
-        self.device_combo.clear()
-        
-        # 1. Inspect Native CZUR DLL devices if loaded
-        czur_cam_idx = None
-        czur_dev_info = None
-        other_devices = []
-        
-        if self.dll_bridge.is_loaded:
-            dll_devices = self.dll_bridge.list_devices()
-            for i, dev in enumerate(dll_devices):
-                dev_id = dev.get("device_id", "")
-                name = dev.get("display_name") or dev.get("model") or "CZUR Device"
-                vid = dev.get("vid", 0)
-                
-                is_czur = ("ET" in name or "CZUR" in name or "Aura" in name or "Shine" in name or vid == 1276)
-                if is_czur:
-                    czur_cam_idx = i
-                    czur_dev_info = (f"⭐ CZUR {name} (Native SDK & Camera {i})", {"type": "czur_dll", "id": dev_id, "cam_idx": i, "width": 1920, "height": 1080})
-                else:
-                    other_devices.append((f"{name} (Camera {i})", {"type": "direct_cv", "index": i, "width": 1280, "height": 720}))
+            czur_cam_idx = None
+            other_devices = []
 
-        # 2. Probe DirectShow / OpenCV cameras dynamically
-        detected_cams = []
-        if cv2 is not None:
-            for idx in range(4):
+            # 1. Fast DirectShow enumeration via pygrabber (avoids 60s DLL KsProperty hangs)
+            dshow_names: List[str] = []
+            if sys.platform == "win32":
                 try:
-                    cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
-                    if cap.isOpened():
-                        # Test maximum supported resolution
-                        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 4000)
-                        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 3000)
-                        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                        detected_cams.append((idx, w, h))
-                        cap.release()
-                except Exception:
-                    pass
+                    from pygrabber.dshow_graph import FilterGraph
+                    dshow_names = FilterGraph().get_input_devices()
+                except Exception as e:
+                    logger.debug(f"pygrabber device enum fallback: {e}")
 
-        # Identify CZUR scanner camera index:
-        # CZUR overhead scanners have 16MP / ultra high resolution sensors (>= 3000x2000)
-        if czur_cam_idx is None:
-            for idx, w, h in detected_cams:
-                if w >= 3000 or h >= 2000:
-                    czur_cam_idx = idx
-                    break
-            if czur_cam_idx is None and detected_cams:
-                # If multiple cameras and none exceeded 3000, secondary camera (index 1) is typically the external USB scanner
-                czur_cam_idx = detected_cams[1][0] if len(detected_cams) > 1 else detected_cams[0][0]
+            if dshow_names:
+                for idx, name in enumerate(dshow_names):
+                    uname = name.upper()
+                    if any(k in uname for k in ("CZUR", "ET18", "ET16", "ET24", "AURA", "SHINE")):
+                        if czur_cam_idx is None:
+                            czur_cam_idx = idx
+                    else:
+                        other_devices.append((f"{name} (Camera {idx})", {"type": "direct_cv", "index": idx, "width": 1280, "height": 720}))
+            elif cv2 is not None:
+                # Fallback OpenCV index probe if pygrabber enumeration wasn't available
+                detected_cams = []
+                for idx in range(4):
+                    try:
+                        cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+                        if cap.isOpened():
+                            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 4000)
+                            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 3000)
+                            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                            detected_cams.append((idx, w, h))
+                            cap.release()
+                    except Exception:
+                        pass
+                for idx, w, h in detected_cams:
+                    if w >= 3000 or h >= 2000:
+                        czur_cam_idx = idx
+                        break
+                if czur_cam_idx is None and detected_cams:
+                    czur_cam_idx = detected_cams[-1][0]
+                for idx, w, h in detected_cams:
+                    if idx != czur_cam_idx:
+                        other_devices.append((f"Webcam / Auxiliary Camera (Index {idx} - {w}x{h})", {"type": "direct_cv", "index": idx, "width": 1280, "height": 720}))
 
-        # Prioritize CZUR Scanner as top item
-        if czur_dev_info:
-            self.device_combo.addItem(czur_dev_info[0], czur_dev_info[1])
-        
-        if czur_cam_idx is not None:
-            res_str = "1080p Full HD"
-            for idx, w, h in detected_cams:
-                if idx == czur_cam_idx:
-                    res_str = f"1080p HD ({w}x{h} max)"
-                    break
-            self.device_combo.addItem(
-                f"⭐ CZUR Scanner - Camera {czur_cam_idx} ({res_str})", 
-                {"type": "direct_cv", "index": czur_cam_idx, "width": 1920, "height": 1080}
-            )
-        
-        for text, data in other_devices:
-            self.device_combo.addItem(text, data)
-            
-        for idx, w, h in detected_cams:
-            if idx != czur_cam_idx:
-                label = f"Webcam / Auxiliary Camera (Index {idx} - {w}x{h})"
-                self.device_combo.addItem(label, {"type": "direct_cv", "index": idx, "width": 1280, "height": 720})
+            if czur_cam_idx is not None:
+                dev_label = dshow_names[czur_cam_idx] if czur_cam_idx < len(dshow_names) else "CZUR Scanner"
+                self.device_combo.addItem(
+                    f"⭐ {dev_label} - Camera {czur_cam_idx} (1080p HD + Still Button)",
+                    {"type": "direct_cv", "index": czur_cam_idx, "width": 1920, "height": 1080}
+                )
 
-        self.device_combo.blockSignals(False)
+            for text, data in other_devices:
+                self.device_combo.addItem(text, data)
 
-        if self.device_combo.count() == 0:
-            self.device_combo.addItem("No Camera Detected", None)
-            self.status_dot.setStyleSheet("color: #ef4444; font-size: 14px;")
-            self.conn_label.setText("Offline")
-            self.status_bar.showMessage("No scanner or camera detected. Check USB connection.")
-            return
+            self.device_combo.blockSignals(False)
 
-        # Auto-select CZUR device (first item)
-        self.device_combo.setCurrentIndex(0)
-        self.status_dot.setStyleSheet("color: #22c55e; font-size: 14px;")
-        self.conn_label.setText("Ready (USB)")
-        self.status_bar.showMessage(f"CZUR Scanner detected on Camera {czur_cam_idx} (Ready)!")
-        
-        # Auto-start preview stream for instant readiness
-        QTimer.singleShot(200, self._auto_start_stream)
+            if self.device_combo.count() == 0:
+                self.device_combo.addItem("No Camera Detected", None)
+                self.status_dot.setStyleSheet("color: #ef4444; font-size: 14px;")
+                self.conn_label.setText("Offline")
+                self.status_bar.showMessage("No scanner or camera detected. Check USB connection.")
+                return
+
+            self.device_combo.setCurrentIndex(0)
+            self.status_dot.setStyleSheet("color: #22c55e; font-size: 14px;")
+            self.conn_label.setText("Ready (USB)")
+            self.status_bar.showMessage(f"CZUR Scanner detected on Camera {czur_cam_idx} (Ready)!")
+
+            QTimer.singleShot(200, self._auto_start_stream)
+        finally:
+            self._is_probing = False
 
     def _auto_start_stream(self):
         if not (self.sdk_client.is_video_running or self.sdk_client._cv_running):
@@ -898,9 +1286,12 @@ class MainWindow(QMainWindow):
                 self.last_frame_raw = img
                 self.last_frame_time = time.time()
 
-        # Real-time frame illumination level calculation
+        # Real-time frame illumination level calculation (subsampled for zero UI lag)
         if self.last_frame_raw is not None:
-            self.current_brightness = CZURImageProcessor.calculate_brightness(self.last_frame_raw)
+            self.current_brightness = CZURImageProcessor.calculate_brightness(self.last_frame_raw[::8, ::8])
+            if self.current_brightness >= 1.0:
+                self.last_valid_frame_raw = self.last_frame_raw
+                self.last_valid_frame_time = time.time()
             if meta is None:
                 meta = {}
             meta["brightness"] = self.current_brightness
@@ -926,13 +1317,23 @@ class MainWindow(QMainWindow):
         if mode == "book":
             self.chk_flatten.setChecked(True)
 
+    def _on_sidebar_color_changed(self, index: int):
+        mode = self.sidebar_color_combo.currentData()
+        if mode:
+            self._settings.setValue("output_color_mode", str(mode))
+
     def _on_enh_preset_changed(self, index: int):
         preset = self.combo_enh_preset.currentData()
+        if preset:
+            self._settings.setValue("enhancement_preset", str(preset))
         if preset == "auto":
             self.chk_finger_removal.setChecked(True)
             self.chk_auto_deskew.setChecked(True)
             self.chk_auto_crop.setChecked(True)
             self.chk_flatten.setChecked(False)
+            idx = self.sidebar_color_combo.findData(ColorMode.COLOR_ENHANCED)
+            if idx != -1:
+                self.sidebar_color_combo.setCurrentIndex(idx)
         elif preset == "book":
             self.chk_finger_removal.setChecked(True)
             self.chk_auto_deskew.setChecked(True)
@@ -992,18 +1393,32 @@ class MainWindow(QMainWindow):
             self._turn_detect_timer.stop()
             if hasattr(self, "page_turn_detector"):
                 self.page_turn_detector.reset()
+            if hasattr(self, "camera_view"):
+                self.camera_view.set_hand_detected(False)
             self.status_bar.showMessage("Auto Page-Turn detection disabled.")
 
     def _check_page_turn(self):
         """Monitors camera feed and triggers scan ONLY after page has finished turning and settled steady & clear."""
         if not self.auto_page_turn_enabled or self.last_frame_raw is None or self.is_capturing:
+            if hasattr(self, "camera_view"):
+                self.camera_view.set_hand_detected(False)
+            return
+
+        # Pause auto-capture while sequence correction dialog is open
+        if hasattr(self, "osm_view") and getattr(self.osm_view, "_correction_dialog_active", False):
             return
 
         should_capture, status_desc = self.page_turn_detector.process_frame(self.last_frame_raw)
+        has_hand = getattr(self.page_turn_detector, "last_hand_detected", False)
+        if hasattr(self, "camera_view"):
+            self.camera_view.set_hand_detected(has_hand)
+
         if status_desc and not self.is_capturing:
             self.status_bar.showMessage(f"[Auto-Trigger] {status_desc}")
 
         if should_capture:
+            if hasattr(self, "camera_view"):
+                self.camera_view.set_hand_detected(False)
             self.status_bar.showMessage("📸 Document 100% steady & clear! Capturing...")
             self.trigger_capture()
 
@@ -1016,9 +1431,19 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage("No active camera frame to scan. Please click 'Open Device'.")
             return
 
+        capture_frame = self.last_frame_raw
+        curr_brightness = CZURImageProcessor.calculate_brightness(capture_frame)
+        # If the live frame is momentarily black (e.g., USB hardware button pulse), fall back to recent valid frame
+        if (
+            curr_brightness < 1.0
+            and self.last_valid_frame_raw is not None
+            and (time.time() - self.last_valid_frame_time) <= 5.0
+        ):
+            capture_frame = self.last_valid_frame_raw
+            curr_brightness = CZURImageProcessor.calculate_brightness(capture_frame)
+
         # Check illumination level before capturing (block click if too dark)
         if self.block_low_light:
-            curr_brightness = CZURImageProcessor.calculate_brightness(self.last_frame_raw)
             if curr_brightness < self.min_brightness_threshold:
                 self.status_bar.showMessage(
                     f"⚠️ Capture Blocked: Insufficient light ({curr_brightness:.1f}% < {self.min_brightness_threshold:.0f}%). Please turn on scanner lights."
@@ -1037,16 +1462,24 @@ class MainWindow(QMainWindow):
             auto_deskew = self.chk_auto_deskew.isChecked()
             auto_crop = self.chk_auto_crop.isChecked()
             flatten_curve = self.chk_flatten.isChecked()
-            is_book_mode = (self.combo_scan_mode.currentData() == "book") if hasattr(self, "combo_scan_mode") else False
-            auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
-            orientation = self.scan_orientation
-
             # Active Template Configuration
             active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
+            is_book_mode = (self.combo_scan_mode.currentData() == "book") if hasattr(self, "combo_scan_mode") else False
+            if active_tpl and (active_tpl.get("pages_per_image") == 2 or active_tpl.get("page_layout") == "facing_spread" or active_tpl.get("auto_split_facing")):
+                is_book_mode = True
+            auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
+            orientation = self.scan_orientation
+            live_active = hasattr(self, "osm_view") and getattr(self.osm_view, "_live_session_active", False)
+            target_pg = (len(self.osm_view.live_booklet_images) + 1) if live_active else None
+
+            # Let active template's DPI, Quality, and per-page Brightness take precedence when app settings are at defaults
+            eff_b = None if (active_tpl and self.image_brightness == 0) else self.image_brightness
+            eff_d = None if (active_tpl and self.scan_dpi == 300) else self.scan_dpi
+            eff_q = None if (active_tpl and self.image_quality == 90) else self.image_quality
 
             # Save & Process with DPI, Quality, and Brightness
             new_pages = self.doc_manager.add_scanned_image(
-                self.last_frame_raw.copy(),
+                capture_frame.copy(),
                 color_mode=color_mode,
                 remove_fingers=remove_fingers,
                 auto_deskew=auto_deskew,
@@ -1056,23 +1489,35 @@ class MainWindow(QMainWindow):
                 template_config=active_tpl,
                 auto_rotate_template=auto_rotate,
                 orientation=orientation,
-                brightness=self.image_brightness,
-                dpi=self.scan_dpi,
-                quality=self.image_quality
+                brightness=eff_b,
+                dpi=eff_d,
+                quality=eff_q,
+                target_page_num=target_pg
             )
 
             # Update detector with last captured frame
             if hasattr(self, "page_turn_detector") and self.last_frame_raw is not None:
                 self.page_turn_detector.set_last_captured_frame(self.last_frame_raw)
 
-            for p in new_pages:
-                self.osm_view.on_live_scan_page_added(p.processed_path or p.raw_path)
+            # If an on-the-go project session is active, check configuration on scan and append to live PDF
+            if hasattr(self, "osm_view") and getattr(self.osm_view, "_live_session_active", False):
+                cfg_ok, cfg_err = self.osm_view.validate_active_configuration()
+                if not cfg_ok:
+                    self.status_bar.showMessage(f"⚠️ Scan Blocked: Configuration error: {cfg_err}")
+                    QMessageBox.warning(
+                        self, "Configuration Check Failed",
+                        f"Configuration check failed during scan:\n{cfg_err}\n\nPlease check project configuration."
+                    )
+                else:
+                    for p in new_pages:
+                        self.osm_view.on_live_scan_page_added(p.processed_path or p.raw_path)
 
             self.gallery_view.refresh_gallery(select_last=True)
             total_pages = len(self.doc_manager.pages)
-            self.status_bar.showMessage(
-                f"✓ Page {total_pages} scanned! Ready for Page {total_pages + 1} (Turn page / Space / Pedal)"
-            )
+            if not getattr(self.osm_view, "_live_session_active", False):
+                self.status_bar.showMessage(
+                    f"✓ Page {total_pages} scanned! Ready for Page {total_pages + 1} (Turn page / Space / Pedal)"
+                )
 
             # Audio confirmation beep AFTER scan processing & saving is complete
             self.play_scan_beep()
@@ -1081,9 +1526,42 @@ class MainWindow(QMainWindow):
         finally:
             self.is_capturing = False
 
+    def _on_usb_button_triggered(self, payload: Dict[str, Any]):
+        """Unified handler for configured USB press-and-scan button, foot pedal, or CZUR hardware button."""
+        if (
+            payload.get("output_path")
+            or payload.get("original_path")
+            or (isinstance(payload.get("capture"), dict) and (payload["capture"].get("original_path") or payload["capture"].get("output_path")))
+        ):
+            self._on_hardware_button_pressed(payload)
+            return
+
+        label = payload.get("key") or payload.get("source") or "USB Button"
+        self.status_bar.showMessage(f"🔘 {label} pressed! Scanning...")
+        self.trigger_capture()
+
     def _on_hardware_button_pressed(self, payload: Dict[str, Any]):
-        """Handler for physical manual button / foot pedal events with lighting validation."""
-        self.status_bar.showMessage("Manual Button / Foot Pedal event received! Scanning...")
+        """Handler for physical manual button / foot pedal / Still-Pin events with lighting validation."""
+        if hasattr(self, "usb_button_manager") and self.usb_button_manager:
+            if not self.usb_button_manager.enabled:
+                return
+            now = time.monotonic()
+            if (now - self.usb_button_manager._last_trigger_ts) * 1000.0 < self.usb_button_manager.cooldown_ms:
+                return
+            self.usb_button_manager._last_trigger_ts = now
+
+        self.status_bar.showMessage("🔘 Hardware Button pressed! Scanning...")
+
+        # If DirectShow Still Pin provided a fresh high-res frame, prefer it if non-black
+        still_frame = payload.get("raw_frame")
+        if still_frame is not None and np is not None:
+            try:
+                if float(np.mean(still_frame[::8, ::8])) >= 1.0:
+                    self.last_frame_raw = still_frame
+                    self.last_valid_frame_raw = still_frame
+                    self.last_valid_frame_time = time.time()
+            except Exception:
+                pass
         
         # Check if SDK daemon wrote a file
         file_path = (
@@ -1111,10 +1589,17 @@ class MainWindow(QMainWindow):
                 auto_deskew = self.chk_auto_deskew.isChecked()
                 auto_crop = self.chk_auto_crop.isChecked()
                 flatten_curve = self.chk_flatten.isChecked()
-                is_book_mode = (self.combo_scan_mode.currentData() == "book") if hasattr(self, "combo_scan_mode") else False
-                auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
                 active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
-                
+                is_book_mode = (self.combo_scan_mode.currentData() == "book") if hasattr(self, "combo_scan_mode") else False
+                if active_tpl and (active_tpl.get("pages_per_image") == 2 or active_tpl.get("page_layout") == "facing_spread" or active_tpl.get("auto_split_facing")):
+                    is_book_mode = True
+                auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
+                live_active = hasattr(self, "osm_view") and getattr(self.osm_view, "_live_session_active", False)
+                target_pg = (len(self.osm_view.live_booklet_images) + 1) if live_active else None
+                eff_b = None if (active_tpl and self.image_brightness == 0) else self.image_brightness
+                eff_d = None if (active_tpl and self.scan_dpi == 300) else self.scan_dpi
+                eff_q = None if (active_tpl and self.image_quality == 90) else self.image_quality
+
                 new_hw_pages = self.doc_manager.add_scanned_image(
                     file_path,
                     color_mode=color_mode,
@@ -1126,14 +1611,20 @@ class MainWindow(QMainWindow):
                     template_config=active_tpl,
                     auto_rotate_template=auto_rotate,
                     orientation=self.scan_orientation,
-                    brightness=self.image_brightness,
-                    dpi=self.scan_dpi,
-                    quality=self.image_quality
+                    brightness=eff_b,
+                    dpi=eff_d,
+                    quality=eff_q,
+                    target_page_num=target_pg
                 )
                 if hasattr(self, "page_turn_detector") and self.last_frame_raw is not None:
                     self.page_turn_detector.set_last_captured_frame(self.last_frame_raw)
-                for p in new_hw_pages:
-                    self.osm_view.on_live_scan_page_added(p.processed_path or p.raw_path)
+
+                if hasattr(self, "osm_view") and getattr(self.osm_view, "_live_session_active", False):
+                    cfg_ok, _ = self.osm_view.validate_active_configuration()
+                    if cfg_ok:
+                        for p in new_hw_pages:
+                            self.osm_view.on_live_scan_page_added(p.processed_path or p.raw_path)
+
                 self.gallery_view.refresh_gallery(select_last=True)
                 total_pages = len(self.doc_manager.pages)
                 self.status_bar.showMessage(
@@ -1158,14 +1649,28 @@ class MainWindow(QMainWindow):
         if out_path and os.path.exists(out_path):
             active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
             auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
-            self.doc_manager.add_scanned_image(
+            is_book_mode = (self.combo_scan_mode.currentData() == "book") if hasattr(self, "combo_scan_mode") else False
+            if active_tpl and (active_tpl.get("pages_per_image") == 2 or active_tpl.get("page_layout") == "facing_spread" or active_tpl.get("auto_split_facing")):
+                is_book_mode = True
+            new_sdk_pages = self.doc_manager.add_scanned_image(
                 out_path,
                 template_config=active_tpl,
                 auto_rotate_template=auto_rotate,
-                orientation=self.scan_orientation
+                orientation=self.scan_orientation,
+                split_double_pages=is_book_mode
             )
             if hasattr(self, "page_turn_detector") and self.last_frame_raw is not None:
                 self.page_turn_detector.set_last_captured_frame(self.last_frame_raw)
+
+            if hasattr(self, "osm_view") and getattr(self.osm_view, "_live_session_active", False):
+                cfg_ok, _ = self.osm_view.validate_active_configuration()
+                if cfg_ok:
+                    if is_book_mode and len(new_sdk_pages) > 1:
+                        for p in new_sdk_pages:
+                            self.osm_view.on_live_scan_page_added(p.processed_path or p.raw_path)
+                    else:
+                        self.osm_view.on_live_scan_page_added(out_path)
+
             self.gallery_view.refresh_gallery(select_last=True)
             total_pages = len(self.doc_manager.pages)
             self.status_bar.showMessage(f"Page {total_pages} captured from SDK!")
@@ -1201,6 +1706,9 @@ class MainWindow(QMainWindow):
         self.scan_dpi = int(self._settings.value("scan_dpi", 300))
         self.image_quality = int(self._settings.value("image_quality", 90))
         self.image_brightness = int(self._settings.value("image_brightness", 0))
+
+        if hasattr(self, "usb_button_manager") and self.usb_button_manager:
+            self.usb_button_manager.reload_settings()
 
         if hasattr(self, "combo_orientation_header"):
             idx = self.combo_orientation_header.findData(self.scan_orientation)
@@ -1247,6 +1755,20 @@ class MainWindow(QMainWindow):
             self.chk_auto_rotate_template.blockSignals(True)
             self.chk_auto_rotate_template.setChecked(self.auto_rotate_template)
             self.chk_auto_rotate_template.blockSignals(False)
+
+        if hasattr(self, "sidebar_color_combo"):
+            idx_c = self.sidebar_color_combo.findData(self.default_color_mode)
+            if idx_c != -1:
+                self.sidebar_color_combo.blockSignals(True)
+                self.sidebar_color_combo.setCurrentIndex(idx_c)
+                self.sidebar_color_combo.blockSignals(False)
+
+        if hasattr(self, "combo_enh_preset"):
+            idx_e = self.combo_enh_preset.findData(self.default_enh_preset)
+            if idx_e != -1:
+                self.combo_enh_preset.blockSignals(True)
+                self.combo_enh_preset.setCurrentIndex(idx_e)
+                self.combo_enh_preset.blockSignals(False)
 
         if hasattr(self, "camera_view"):
             self.camera_view._min_brightness_threshold = self.min_brightness_threshold
@@ -1487,8 +2009,9 @@ class MainWindow(QMainWindow):
 
         # Tab permissions (Strict Dynamic Tabs: Only show tabs user has permission for)
         if hasattr(self, "tabs"):
+            cam_widget = getattr(self, "camera_tab_wrapper", None) or self.camera_view
             tab_definitions = [
-                (self.camera_view, "📹 Live Camera Preview", can_preview or can_scan),
+                (cam_widget, "📹 Live Camera Preview", can_preview or can_scan),
                 (self.gallery_view, "🖼 Scanned Pages & Gallery", can_gallery),
                 (self.ocr_view, "🔍 OCR Text Extractor", can_ocr),
                 (self.osm_view, "📚 OSM Booklet Engine", can_osm),
@@ -1548,7 +2071,8 @@ class MainWindow(QMainWindow):
     def _update_sidebar_visibility(self):
         """Updates sidebar scroll area and toggle button state based on active tab and user preference."""
         cur_w = self.tabs.currentWidget() if hasattr(self, "tabs") else None
-        is_camera_or_gallery = (cur_w in (self.camera_view, self.gallery_view)) if hasattr(self, "camera_view") else True
+        cam_widgets = (getattr(self, "camera_tab_wrapper", None), self.camera_view, self.gallery_view)
+        is_camera_or_gallery = (cur_w in cam_widgets) if hasattr(self, "camera_view") else True
         show_sidebar = is_camera_or_gallery and self._sidebar_user_expanded
 
         if hasattr(self, "sidebar_scroll"):
@@ -1565,7 +2089,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, "btn_scan"):
             cur_w = self.tabs.currentWidget() if hasattr(self, "tabs") else None
             can_scan = auth_manager.has_permission("SCANNER_CONTROL")
-            show_scan_ctrls = (cur_w == self.camera_view and can_scan)
+            cam_widgets = (getattr(self, "camera_tab_wrapper", None), self.camera_view)
+            show_scan_ctrls = (cur_w in cam_widgets and can_scan)
             self.btn_scan.setVisible(show_scan_ctrls)
             if hasattr(self, "combo_orientation_header"):
                 self.combo_orientation_header.setVisible(show_scan_ctrls)
@@ -1650,6 +2175,7 @@ class MainWindow(QMainWindow):
                     self.osm_view._load_projects()
                 if hasattr(self.osm_view, "_refresh_records"):
                     self.osm_view._refresh_records()
+                self._sync_banner_projects()
             except Exception as e:
                 logger.debug(f"OSM view refresh after db sync: {e}")
 
@@ -1693,6 +2219,10 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage(f"[{category}] {msg}")
 
     def closeEvent(self, event):
+        if hasattr(self, "usb_button_manager") and self.usb_button_manager:
+            self.usb_button_manager.stop()
+        if hasattr(self, "dll_bridge") and self.dll_bridge:
+            self.dll_bridge.clear_action_event_callback()
         self.sdk_client.stop()
         try:
             from database.sync_service import get_sync_service

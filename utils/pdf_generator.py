@@ -136,8 +136,9 @@ class PDFGenerator:
                 )
 
         # 5. ROI format checks
+        has_pno = bool(template_config.get("has_page_number", True))
         pno_roi_str = template_config.get("page_no_position")
-        if pno_roi_str and str(pno_roi_str).strip():
+        if has_pno and pno_roi_str and str(pno_roi_str).strip():
             roi = BarcodeReader.parse_roi(str(pno_roi_str))
             if not roi or roi[2] <= 0 or roi[3] <= 0:
                 return False, f"Template '{tpl_name}' Configuration Error: Invalid Page Number ROI '{pno_roi_str}'. Must be 'x,y,w,h' with positive width and height."
@@ -446,14 +447,16 @@ class PDFGenerator:
         cls,
         image_paths: List[str],
         output_pdf_path: str,
-        barcode_value: str,
+        barcode_value: Optional[str] = None,
         stamp_barcode: bool = True,
         inbuilt_barcode: Optional[str] = None,
         template_config: Optional[Dict[str, Any]] = None,
         barcode_config: Optional[Dict[str, Any]] = None,
         dpi: Optional[int] = None,
         quality: Optional[int] = None,
-        brightness: Optional[int] = None
+        brightness: Optional[int] = None,
+        skip_brightness_paths: Optional[set] = None,
+        preprocessed: bool = False
     ) -> bool:
         """
         Compiles a list of image file paths into a single stamped multi-page PDF,
@@ -502,8 +505,17 @@ class PDFGenerator:
 
                 for idx, img_path in enumerate(image_paths):
                     p_num = idx + 1
-                    apply_bright_this_p = (eff_brightness != 0) and cls.is_page_in_target_range(p_num, eff_brightness_pages, total_p)
-                    needs_tf = cls._needs_transforms(template_config, p_num) or apply_bright_this_p or (eff_dpi and eff_dpi != 300)
+                    is_preprocessed_file = preprocessed or os.path.basename(img_path).startswith("proc_")
+                    already_brightened = bool((skip_brightness_paths and img_path in skip_brightness_paths) or is_preprocessed_file)
+                    apply_bright_this_p = (
+                        (not already_brightened)
+                        and (eff_brightness != 0)
+                        and cls.is_page_in_target_range(p_num, eff_brightness_pages, total_p)
+                    )
+                    needs_tf = (
+                        (not is_preprocessed_file)
+                        and (cls._needs_transforms(template_config, p_num) or apply_bright_this_p or (eff_dpi and eff_dpi != 300))
+                    )
 
                     if needs_tf and cv2 is not None and os.path.exists(img_path):
                         raw_img = cv2.imdecode(np.fromfile(img_path, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -565,9 +577,13 @@ class PDFGenerator:
             if isinstance(e, TemplateConfigurationError):
                 raise
             logger.error(f"Error compiling PDF via ReportLab: {e}")
+            if stamp_barcode:
+                # Audit integrity constraint (H8): Never generate an unstamped PDF when barcode stamping is mandated
+                logger.error("Mandatory barcode stamping failed in ReportLab; unstamped fallback aborted to ensure audit compliance.")
+                return False
 
-        # Fallback to PIL
-        if Image is not None:
+        # Fallback to PIL (only permissible when barcode stamping is not requested)
+        if Image is not None and not stamp_barcode:
             try:
                 pil_imgs = []
                 for p in image_paths:
@@ -683,8 +699,8 @@ class PDFGenerator:
 
         # Resolve physical storage directory on network share or local system
         physical_out_dir = proj_out_dir
-        if not os.path.isabs(proj_out_dir) and not proj_out_dir.startswith("//"):
-            net_base = "//192.168.1.16/dev"
+        net_base = os.environ.get("OSM_NETWORK_STORAGE_PATH", "").strip()
+        if net_base and not os.path.isabs(proj_out_dir) and not proj_out_dir.startswith("//"):
             candidate_net = os.path.join(net_base, proj_out_dir).replace("\\", "/")
             try:
                 if os.path.exists(net_base):

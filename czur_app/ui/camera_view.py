@@ -45,6 +45,7 @@ class CameraPreviewWidget(QWidget):
         self._min_brightness_threshold: float = 22.0
         self._block_low_light: bool = True
         self._brightness_adjustment: int = 0
+        self._hand_detected: bool = False
 
         # Flash animation on capture
         self._flash_opacity = 0.0
@@ -123,11 +124,19 @@ class CameraPreviewWidget(QWidget):
     def set_latency(self, latency_ms: float):
         self._latency_ms = latency_ms
 
+    def set_hand_detected(self, detected: bool):
+        """Update hand presence state and repaint viewport if changed."""
+        flag = bool(detected)
+        if self._hand_detected != flag:
+            self._hand_detected = flag
+            self.update()
+
     def clear_frame(self):
         self._pixmap = None
         self._frame_meta = {}
         self._current_fps = 0.0
         self._current_brightness = 0.0
+        self._hand_detected = False
         self.update()
 
     def reset_view(self):
@@ -229,8 +238,14 @@ class CameraPreviewWidget(QWidget):
                 self._draw_detected_bounds(painter, target_rect, pw, ph)
 
             # Prominent Low-Light Warning Alert Banner
-            if self._block_low_light and self._current_brightness < self._min_brightness_threshold:
+            has_low_light = self._block_low_light and self._current_brightness < self._min_brightness_threshold
+            if has_low_light:
                 self._draw_low_light_warning(painter, rect)
+
+            # Prominent Hand Detected Alert Banner
+            if getattr(self, "_hand_detected", False):
+                y_offset = 60.0 if has_low_light else 16.0
+                self._draw_hand_warning(painter, rect, y_offset=y_offset)
 
         else:
             # Standby / No Signal placeholder
@@ -314,6 +329,8 @@ class CameraPreviewWidget(QWidget):
         painter.setPen(QPen(QColor("#f8fafc")))
         painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
         status_txt = "LIVE STREAM" if self._pixmap else "WAITING DEVICE"
+        if self._pixmap and getattr(self, "_hand_detected", False):
+            status_txt += " (✋ Hand)"
         painter.drawText(42, 36, status_txt)
 
         painter.setFont(QFont("Segoe UI", 9))
@@ -353,4 +370,22 @@ class CameraPreviewWidget(QWidget):
         painter.setPen(QPen(QColor("#ffffff")))
         painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
         msg = f"⚠️ INSUFFICIENT LIGHT ({self._current_brightness:.1f}% < {self._min_brightness_threshold:.0f}%) — SCAN CAPTURE BLOCKED"
+        painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, msg)
+
+    def _draw_hand_warning(self, painter: QPainter, rect, y_offset: float = 16.0):
+        """Draws prominent warning indicator banner when a hand is detected resting on the document."""
+        banner_w = min(540.0, rect.width() - 32.0)
+        banner_h = 38.0
+        banner_x = (rect.width() - banner_w) / 2.0
+        banner_y = y_offset
+        banner_rect = QRectF(banner_x, banner_y, banner_w, banner_h)
+
+        # High-contrast amber/orange alert banner
+        painter.setBrush(QBrush(QColor(217, 119, 6, 235)))
+        painter.setPen(QPen(QColor("#fde68a"), 1.5))
+        painter.drawRoundedRect(banner_rect, 6, 6)
+
+        painter.setPen(QPen(QColor("#ffffff")))
+        painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        msg = "✋ HAND DETECTED ON DOCUMENT — REMOVE HAND TO AUTO-SCAN"
         painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, msg)
