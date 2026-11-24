@@ -32,6 +32,7 @@ class ColorMode:
     DOCUMENT_BW = "document_bw"
     GRAYSCALE = "grayscale"
     STAMP_PRESERVE = "stamp_preserve"
+    RAW = "raw_camera"
     # Aliases
     SCAN_QUALITY = "color_enhanced"
     DOCUMENT_COLOR = "color_enhanced"
@@ -69,22 +70,108 @@ class CZURImageProcessor:
         return round((mean_lum / 255.0) * 100.0, 1)
 
     @staticmethod
+    def detect_glare_and_telemetry(img: "np.ndarray") -> Dict[str, Any]:
+        """
+        Optical Illumination & Glare Telemetry:
+        Evaluates ambient illumination and detects specular reflection/glare hot spots
+        caused by glossy answer booklet paper or overhead examination desk lamps.
+        """
+        if img is None or img.size == 0 or cv2 is None or np is None:
+            return {
+                "luminance_pct": 0.0,
+                "glare_pct": 0.0,
+                "has_excessive_glare": False,
+                "has_low_light": True,
+                "has_obstruction": False,
+                "status": "NO_FEED"
+            }
+
+        h, w = img.shape[:2]
+        scale = 320.0 / max(w, 1) if w > 320 else 1.0
+        target_h = max(1, int(h * scale))
+        sub = cv2.resize(img, (320, target_h), interpolation=cv2.INTER_NEAREST) if scale < 1.0 else img
+
+        if len(sub.shape) == 3:
+            gray = cv2.cvtColor(sub, cv2.COLOR_BGR2GRAY)
+            b, g, r = cv2.split(sub)
+            glare_mask = (b >= 250) & (g >= 250) & (r >= 250)
+        else:
+            gray = sub
+            glare_mask = (gray >= 252)
+
+        mean_lum = float(np.mean(gray))
+        lum_pct = round((mean_lum / 255.0) * 100.0, 1)
+
+        total_px = float(sub.shape[0] * sub.shape[1])
+        glare_px = float(np.count_nonzero(glare_mask))
+        glare_pct = round((glare_px / max(1.0, total_px)) * 100.0, 2)
+
+        has_glare = glare_pct >= 4.5
+        has_low = lum_pct < 22.0
+        has_obs = lum_pct < 8.0 or (lum_pct < 25.0 and float(np.std(gray)) < 3.0)
+
+        if has_obs:
+            status = "OBSTRUCTED"
+        elif has_glare:
+            status = "GLARE_WARNING"
+        elif has_low:
+            status = "LOW_LIGHT"
+        else:
+            status = "OPTIMAL"
+
+        return {
+            "luminance_pct": lum_pct,
+            "glare_pct": glare_pct,
+            "has_excessive_glare": has_glare,
+            "has_low_light": has_low,
+            "has_obstruction": has_obs,
+            "status": status
+        }
+
+    @staticmethod
     def adjust_brightness_contrast(
         img: "np.ndarray",
         brightness: int = 0,
         contrast: float = 1.0
     ) -> "np.ndarray":
         """
-        Adjusts brightness and contrast of the image.
-        brightness: integer offset from -100 to +100 (0 = neutral).
-        contrast: float multiplier (1.0 = neutral).
+        Adjusts brightness and contrast using a non-linear highlight-preserving tone curve (LUT).
+        - brightness: integer offset from -100 to +100 (0 = neutral).
+          Positive values lift shadows and midtones smoothly without blowing out white highlights.
+          Negative values deepen midtones and text strokes to recover overexposed/washed-out documents.
+        - contrast: float multiplier (1.0 = neutral). Adjusts dynamic range centered around midtones.
         """
         if img is None or img.size == 0 or cv2 is None or np is None:
             return img
         if brightness == 0 and abs(contrast - 1.0) < 1e-3:
             return img
-        # cv2.convertScaleAbs: dst(x,y) = saturate_cast(contrast * src(x,y) + brightness)
-        return cv2.convertScaleAbs(img, alpha=contrast, beta=brightness)
+
+        b = max(-100, min(100, int(brightness)))
+        c = max(0.1, min(3.0, float(contrast)))
+
+        # Build 256-element tone-mapping LUT (<0.1ms execution)
+        x = np.arange(256, dtype=np.float32)
+
+        # 1. Contrast adjustment centered at 128
+        if abs(c - 1.0) >= 1e-3:
+            x = (x - 128.0) * c + 128.0
+            x = np.clip(x, 0.0, 255.0)
+
+        # 2. Non-linear brightness curve (protects highlights from bleaching)
+        if b != 0:
+            norm = x / 255.0
+            if b > 0:
+                # Soft gamma curve lifts midtones and shadows while maintaining 255 ceiling
+                gamma = 1.0 - (b / 100.0) * 0.65
+                norm = np.power(norm, max(0.2, gamma))
+            else:
+                # Deepens midtones and faint text strokes to restore washed-out scans
+                gamma = 1.0 + (abs(b) / 100.0) * 1.5
+                norm = np.power(norm, gamma)
+            x = norm * 255.0
+
+        lut = np.clip(np.round(x), 0, 255).astype(np.uint8)
+        return cv2.LUT(img, lut)
 
     @staticmethod
     def scale_image_dpi(
@@ -202,65 +289,12 @@ class CZURImageProcessor:
                 logger.warning(f"Barcode template rotation check failed: {e}")
 
         # -------------------------------------------------------------
-        # Technique 2: Page Number OCR Alignment (Non-blocking: only if OCR is already active)
+        # Technique 2: Page Number OCR Alignment (Disabled)
+        # Note: Overhead document scanners have fixed camera orientation.
+        # Running speculative OCR to rotate 180° caused random inverted flips
+        # when noise or header text matched digit OCR. Orientation is strictly
+        # controlled by camera mount or explicit manual operator rotation.
         # -------------------------------------------------------------
-        has_pno = bool(template_config.get("has_page_number", True))
-        pno_roi_str = template_config.get("page_no_position")
-        if has_pno and pno_roi_str:
-            try:
-                from services.page_number_validator import PageNumberValidator
-                # Only run synchronous OCR during capture if OCR reader is already resident in memory
-                if getattr(PageNumberValidator, "_easyocr_reader", None) is not None:
-                    parsed_pno = PageNumberValidator.parse_roi(pno_roi_str)
-                    if parsed_pno:
-                        px, py, pw, ph = parsed_pno
-                        is_frame_landscape = (w > h)
-                        is_tpl_landscape = (tpl_w > tpl_h)
-
-                        test_angles = [0, 180] if (is_frame_landscape == is_tpl_landscape) else [90, 270]
-                        best_angle = 0
-                        best_conf = -1.0
-                        found_valid_digit = False
-
-                        for angle in test_angles:
-                            if angle == 0:
-                                test_img = img
-                            elif angle == 90:
-                                test_img = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
-                            elif angle == 180:
-                                test_img = cv2.rotate(img, cv2.ROTATE_180)
-                            elif angle == 270:
-                                test_img = cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
-
-                            tw_img, th_img = test_img.shape[1], test_img.shape[0]
-                            sx = float(tw_img) / float(tpl_w)
-                            sy = float(th_img) / float(tpl_h)
-                            rx = max(0, min(int(px * sx), tw_img - 10))
-                            ry = max(0, min(int(py * sy), th_img - 10))
-                            rw = max(10, min(int(pw * sx), tw_img - rx))
-                            rh = max(10, min(int(ph * sy), th_img - ry))
-
-                            crop = test_img[ry:ry+rh, rx:rx+rw]
-                            if crop.size > 0:
-                                ocr_res = PageNumberValidator.read_page_number_from_image(crop)
-                                det_page = ocr_res.get("page_number")
-                                conf = ocr_res.get("confidence", 0.0)
-                                if det_page is not None and conf > best_conf:
-                                    best_conf = conf
-                                    best_angle = angle
-                                    found_valid_digit = True
-
-                        if found_valid_digit and best_angle != 0:
-                            logger.info(f"Auto-rotated {best_angle}° based on template page number OCR match.")
-                            if best_angle == 90:
-                                return cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE), 90
-                            elif best_angle == 180:
-                                return cv2.rotate(img, cv2.ROTATE_180), 180
-                            elif best_angle == 270:
-                                return cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE), 270
-            except Exception as e:
-                logger.warning(f"Page number template rotation check failed: {e}")
-
         return img, 0
 
     @staticmethod
@@ -293,7 +327,7 @@ class CZURImageProcessor:
         auto_crop: bool = True,
         flatten_curve: bool = False,
         template_config: Optional[Dict[str, Any]] = None,
-        auto_rotate_template: bool = True,
+        auto_rotate_template: bool = False,
         orientation: str = "auto",
         brightness: int = 0,
         target_dpi: Optional[int] = None
@@ -367,17 +401,18 @@ class CZURImageProcessor:
     def enhance_document_color(
         img: "np.ndarray",
         white_level: int = 218,
-        black_level: int = 25,
+        black_level: int = 20,
         boost_color: bool = True,
-        sharpen: bool = True
+        sharpen: bool = True,
+        gentle_mode: bool = False
     ) -> "np.ndarray":
         """
         CZUR Commercial In-Built Scanner Quality Enhancement Pipeline:
-        1. Estimates background illumination using large morphological spatial filter.
-        2. Normalizes background (division) to eliminate shadows, yellow/gray cast, and room lighting gradients.
-        3. Levels paper background to pristine clean 255 pure white (> 80% white paper area).
-        4. Preserves and boosts ink color vibrancy (pink notices, blue ruled lines, red marks, stamps, signatures).
-        5. Sharpens text and line edges with unsharp masking for crystal-clear legibility.
+        1. Estimates channel-wise background illumination using large morphological spatial filter.
+        2. Neutralizes shadows, ambient tint, and lighting gradients via illumination division.
+        3. Smooth Hermite paper tone curve whitens paper to pristine white while protecting 100% of text strokes.
+        4. Preserves color ink vibrancy (pink/red notices, blue ruled lines, stamps, signatures).
+        5. Sharpens text and line edges with unsharp masking for crystal-clear readability.
         """
         if img is None or img.size == 0 or cv2 is None or np is None:
             return img
@@ -386,9 +421,10 @@ class CZURImageProcessor:
             img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
 
         h, w = img.shape[:2]
+        f_img = img.astype(np.float32)
 
-        # Multi-scale acceleration: compute background on downsampled proxy (<50ms processing, smooth surface)
-        scale = 640.0 / max(h, w) if max(h, w) > 640 else 1.0
+        # Multi-scale acceleration: compute background on downsampled proxy (<50ms processing)
+        scale = 480.0 / max(h, w) if max(h, w) > 480 else 1.0
         if scale < 1.0:
             small = cv2.resize(img, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         else:
@@ -396,60 +432,67 @@ class CZURImageProcessor:
 
         sh, sw = small.shape[:2]
 
-        # Protect flat synthetic frames / uniform calibration textures (e.g. solid color with no document ink/edges)
+        # Protect flat synthetic frames / uniform calibration textures
         if float(np.std(small)) < 4.0:
             return img
-        k_size = max(21, (min(sh, sw) // 22) | 1)
+
+        # Large structural kernel so text and ruled lines NEVER distort the background estimate
+        k_size = max(45, (min(sh, sw) // 8) | 1)
         kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (k_size, k_size))
 
-        # Estimate background per BGR channel
         small_channels = cv2.split(small)
         bg_channels = []
         for ch in small_channels:
             dilated = cv2.dilate(ch, kernel)
-            bg_small = cv2.medianBlur(dilated, k_size)
-            bg_small = cv2.GaussianBlur(bg_small, (k_size, k_size), 0)
-            if scale < 1.0:
-                bg_full = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_CUBIC)
-            else:
-                bg_full = bg_small
-            bg_channels.append(np.maximum(bg_full.astype(np.float32), 1.0))
+            bg_small = cv2.medianBlur(dilated, 21)
+            bg_small = cv2.GaussianBlur(bg_small, (25, 25), 0)
+            bg_full = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_CUBIC)
+            bg_channels.append(np.maximum(bg_full.astype(np.float32), 20.0))
+        bg_merged = cv2.merge(bg_channels)
 
-        # Illumination division (Shadow Flattening & Background Whitening)
-        channels = cv2.split(img)
-        norm_channels = []
-        for i in range(3):
-            norm = (channels[i].astype(np.float32) / bg_channels[i]) * 255.0
-            norm_channels.append(norm)
+        # Grayscale background for paper mask
+        gray_f = cv2.cvtColor(f_img, cv2.COLOR_BGR2GRAY)
+        gray_bg = cv2.cvtColor(bg_merged, cv2.COLOR_BGR2GRAY)
+        paper_mask = (gray_bg >= 40)
 
-        normalized = cv2.merge(norm_channels)
+        # 1. Illumination division (cancels out lighting gradients, dark shadows, yellow/green tints)
+        ratio = np.clip(f_img / bg_merged, 0.0, 1.5)
+        gray_ratio = np.clip(gray_f / np.maximum(gray_bg, 20.0), 0.0, 1.5)
 
-        # Dynamic contrast stretch: map [black_level, white_level] to [0, 255]
-        stretched = (normalized - black_level) * (255.0 / max(1.0, (white_level - black_level)))
-        stretched = np.clip(stretched, 0, 255).astype(np.uint8)
+        # 2. Smooth Hermite paper tone mapping & stroke density preservation
+        # Avoids harsh clipping at 218 that erodes letter glyphs into hollow outlines
+        wt = 0.88 if gentle_mode else 0.82
+        low_t = wt - 0.12
 
-        # Enhance ink color vibrancy & clean up paper background in HSV
-        if boost_color:
-            hsv = cv2.cvtColor(stretched, cv2.COLOR_BGR2HSV).astype(np.float32)
-            h_c, s_c, v_c = cv2.split(hsv)
+        paper_factor = np.clip((gray_ratio - low_t) / (wt - low_t), 0.0, 1.0)
+        paper_factor = paper_factor * paper_factor * (3.0 - 2.0 * paper_factor)
 
-            # Colored ink pixels (pink notices, blue lines, red stamps, signatures)
-            ink_mask = (v_c < 238) & (s_c > 12)
-            s_c[ink_mask] = np.clip(s_c[ink_mask] * 1.35, 0, 255)
+        res = np.zeros_like(f_img)
+        gamma = 1.25 if not gentle_mode else 1.10
+        for c in range(3):
+            r_c = ratio[:, :, c]
+            ink_c = np.clip(r_c / wt, 0.0, 1.0) ** gamma * 255.0
+            res[:, :, c] = (1.0 - paper_factor) * ink_c + paper_factor * 255.0
 
-            # Paper pixels: pure clean white, remove ambient color cast
-            paper_mask = v_c >= 230
-            v_c[paper_mask] = 255
-            s_c[paper_mask] = np.clip(s_c[paper_mask] * 0.25, 0, 255)
+        # Apply paper mask so dark borders don't blow up
+        res = np.where(paper_mask[:, :, None], res, f_img)
 
-            stretched = cv2.cvtColor(cv2.merge([h_c, s_c, v_c]).astype(np.uint8), cv2.COLOR_HSV2BGR)
+        # 3. Saturation & Vibrancy for colored ink (red/pink notices, stamps, blue lines)
+        if boost_color and not gentle_mode:
+            res_u8 = np.clip(res, 0, 255).astype(np.uint8)
+            res_hsv = cv2.cvtColor(res_u8, cv2.COLOR_BGR2HSV).astype(np.float32)
+            h_c, s_c, v_c = cv2.split(res_hsv)
+            ink_mask = (v_c < 235) & (s_c > 15) & paper_mask
+            s_c[ink_mask] = np.clip(s_c[ink_mask] * 1.20, 0, 255)
+            res = cv2.cvtColor(cv2.merge([h_c, s_c, v_c]).astype(np.uint8), cv2.COLOR_HSV2BGR).astype(np.float32)
 
-        # Unsharp masking for razor-sharp text edges
+        # 4. Sharpening with edge-preserving unsharp mask
         if sharpen:
-            blurred = cv2.GaussianBlur(stretched, (0, 0), sigmaX=1.5)
-            stretched = cv2.addWeighted(stretched, 1.35, blurred, -0.35, 0)
+            res_u8 = np.clip(res, 0, 255).astype(np.uint8)
+            blurred = cv2.GaussianBlur(res_u8, (0, 0), sigmaX=0.8)
+            res = cv2.addWeighted(res_u8, 1.25, blurred, -0.25, 0)
 
-        return stretched
+        return np.clip(res, 0, 255).astype(np.uint8)
 
     @staticmethod
     def apply_color_filter(img: "np.ndarray", mode: str) -> "np.ndarray":
@@ -457,17 +500,28 @@ class CZURImageProcessor:
             return img
 
         elif mode == ColorMode.ORIGINAL:
-            # CZUR Machine In-Built "Original Color" Scan Quality Processing:
-            # Preserves 100% natural document ink colors (pink text, blue ruled lines, stamps, handwriting)
-            # while removing shadows, eliminating yellow/gray lighting cast, and whitening paper background to pure 255
-            return CZURImageProcessor.enhance_document_color(img, white_level=215, black_level=22, boost_color=True, sharpen=True)
+            # Authentic Natural Color Scan Processing:
+            # Preserves 100% natural ink colors, subtle paper tones, and authentic contrast
+            # with gentle illumination leveling and zero white-point bleaching
+            return CZURImageProcessor.enhance_document_color(
+                img,
+                boost_color=False,
+                sharpen=True,
+                gentle_mode=True
+            )
 
         elif mode in (ColorMode.COLOR_ENHANCED, "scan_quality", "clean_color"):
-            # Professional Scanner Quality: Clean white background, shadow removal, and ink vibrancy boost
-            return CZURImageProcessor.enhance_document_color(img, white_level=212, black_level=25, boost_color=True, sharpen=True)
+            # Professional Scanner Quality: Pristine white paper background, shadow elimination,
+            # and high-contrast, stroke-deepened ink legibility
+            return CZURImageProcessor.enhance_document_color(
+                img,
+                boost_color=True,
+                sharpen=True,
+                gentle_mode=False
+            )
 
         elif mode == ColorMode.GRAYSCALE:
-            enhanced = CZURImageProcessor.enhance_document_color(img, boost_color=False, sharpen=False)
+            enhanced = CZURImageProcessor.enhance_document_color(img, boost_color=False, sharpen=True, gentle_mode=False)
             gray = cv2.cvtColor(enhanced, cv2.COLOR_BGR2GRAY)
             # Enhance grayscale contrast
             clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
@@ -475,8 +529,8 @@ class CZURImageProcessor:
             return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
 
         elif mode == ColorMode.DOCUMENT_BW:
-            # Clean B&W document binarization with full shadow removal
-            enhanced = CZURImageProcessor.enhance_document_color(img, boost_color=False, sharpen=False)
+            # Clean B&W document binarization with full shadow removal and stroke preservation
+            enhanced = CZURImageProcessor.enhance_document_color(img, boost_color=False, sharpen=True, gentle_mode=False)
             gray = cv2.cvtColor(enhanced, cv2.COLOR_BGR2GRAY)
             bw = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 21, 10)
             return cv2.cvtColor(bw, cv2.COLOR_GRAY2BGR)
@@ -492,7 +546,7 @@ class CZURImageProcessor:
             mask_r2 = cv2.inRange(hsv, lower_red2, upper_red2)
             stamp_mask = cv2.bitwise_or(mask_r1, mask_r2)
 
-            enhanced = CZURImageProcessor.enhance_document_color(img, boost_color=False, sharpen=False)
+            enhanced = CZURImageProcessor.enhance_document_color(img, boost_color=False, sharpen=True, gentle_mode=False)
             gray = cv2.cvtColor(enhanced, cv2.COLOR_BGR2GRAY)
             bw = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 21, 10)
             base_bw = cv2.cvtColor(bw, cv2.COLOR_GRAY2BGR)

@@ -4,8 +4,14 @@ Provides high-performance frame rendering, grid overlays, book center lines,
 detected document bounds, zoom/pan, and capture flash animations.
 """
 
+import os
 import time
 from typing import Dict, Any, Optional
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
 
 from PyQt6.QtCore import Qt, QRectF, QPointF, pyqtSignal, QTimer
 from PyQt6.QtGui import (
@@ -52,6 +58,15 @@ class CameraPreviewWidget(QWidget):
         self._flash_timer = QTimer(self)
         self._flash_timer.setInterval(25)
         self._flash_timer.timeout.connect(self._update_flash)
+
+        # Scanned Image Preview at time of scanning
+        self._scanned_preview_pixmap: Optional[QPixmap] = None
+        self._scanned_page_num: int = 0
+        self._is_showing_scan_preview: bool = False
+        self._scan_preview_timer = QTimer(self)
+        self._scan_preview_timer.setSingleShot(True)
+        self._scan_preview_timer.timeout.connect(self._hide_scanned_preview)
+        self._last_scanned_thumb: Optional[QPixmap] = None
 
         # Pan & Zoom
         self._zoom = 1.0
@@ -121,6 +136,14 @@ class CameraPreviewWidget(QWidget):
             self._flash_timer.stop()
         self.update()
 
+    def show_scanned_preview(self, img_or_path, page_num: int = 1, duration_ms: int = 2200):
+        """Triggers capture flash animation while keeping camera feed live and unblocked."""
+        self.trigger_flash()
+
+    def _hide_scanned_preview(self):
+        self._is_showing_scan_preview = False
+        self.update()
+
     def set_latency(self, latency_ms: float):
         self._latency_ms = latency_ms
 
@@ -155,6 +178,9 @@ class CameraPreviewWidget(QWidget):
         self.update()
 
     def mousePressEvent(self, event):
+        if self._is_showing_scan_preview:
+            self._hide_scanned_preview()
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             self._is_panning = True
             self._last_mouse_pos = event.position()
@@ -219,13 +245,19 @@ class CameraPreviewWidget(QWidget):
             else:
                 painter.drawPixmap(target_rect.toRect(), self._pixmap)
 
-            # Apply live brightness adjustment preview overlay if non-zero
+            # Apply live brightness adjustment preview overlay if non-zero (contrast & text preserving)
             if self._brightness_adjustment > 0:
-                alpha = int(min(180, (self._brightness_adjustment / 100.0) * 110))
+                painter.save()
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SoftLight)
+                alpha = int(min(180, (self._brightness_adjustment / 100.0) * 160))
                 painter.fillRect(target_rect.toRect(), QColor(255, 255, 255, alpha))
+                painter.restore()
             elif self._brightness_adjustment < 0:
-                alpha = int(min(180, (abs(self._brightness_adjustment) / 100.0) * 110))
-                painter.fillRect(target_rect.toRect(), QColor(0, 0, 0, alpha))
+                painter.save()
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
+                alpha = int(min(180, (abs(self._brightness_adjustment) / 100.0) * 140))
+                painter.fillRect(target_rect.toRect(), QColor(70, 70, 70, alpha))
+                painter.restore()
 
             # Draw Overlays on top of the image
             if self.show_grid:
@@ -330,7 +362,7 @@ class CameraPreviewWidget(QWidget):
         painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
         status_txt = "LIVE STREAM" if self._pixmap else "WAITING DEVICE"
         if self._pixmap and getattr(self, "_hand_detected", False):
-            status_txt += " (✋ Hand)"
+            status_txt += " (Hand Detected)"
         painter.drawText(42, 36, status_txt)
 
         painter.setFont(QFont("Segoe UI", 9))
@@ -341,18 +373,27 @@ class CameraPreviewWidget(QWidget):
         painter.drawText(30, 54, f"Res: {res_text} | {fps_text}")
         painter.drawText(30, 70, f"Ping: {lat_text} | Zoom: {int(self._zoom * 100)}%")
 
-        # Illumination Level
+        # Illumination Level & Glare Telemetry
         if self._pixmap:
-            light_color = QColor("#f87171") if is_low_light else QColor("#4ade80")
+            has_glare = bool(self._last_meta.get("has_excessive_glare", False)) if hasattr(self, "_last_meta") and self._last_meta else False
+            glare_pct = float(self._last_meta.get("glare_pct", 0.0)) if hasattr(self, "_last_meta") and self._last_meta else 0.0
+            if is_low_light:
+                light_color = QColor("#f87171")
+                status_desc = "Too Dark"
+            elif has_glare:
+                light_color = QColor("#fbbf24")
+                status_desc = f"Glare {glare_pct:.1f}%"
+            else:
+                light_color = QColor("#4ade80")
+                status_desc = "Good Light"
+
             painter.setPen(QPen(light_color))
-            status_desc = "⚠️ Too Dark" if is_low_light else "✔ Good Light"
             adj_str = f" | Adj: {self._brightness_adjustment:+d}" if self._brightness_adjustment != 0 else ""
             painter.drawText(30, 86, f"Illumination: {self._current_brightness:.1f}% ({status_desc}){adj_str}")
 
         # Scan Orientation indicator
-        orient_icon = "📱" if self._orientation == "portrait" else ("💻" if self._orientation == "landscape" else "🔄")
         painter.setPen(QPen(QColor("#38bdf8")))
-        painter.drawText(30, 102, f"Target: {orient_icon} {self._orientation.upper()}")
+        painter.drawText(30, 102, f"Target: {self._orientation.upper()}")
 
     def _draw_low_light_warning(self, painter: QPainter, rect):
         """Draws prominent warning indicator banner when lighting is too dark to capture."""
@@ -369,7 +410,7 @@ class CameraPreviewWidget(QWidget):
 
         painter.setPen(QPen(QColor("#ffffff")))
         painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
-        msg = f"⚠️ INSUFFICIENT LIGHT ({self._current_brightness:.1f}% < {self._min_brightness_threshold:.0f}%) — SCAN CAPTURE BLOCKED"
+        msg = f"INSUFFICIENT LIGHT ({self._current_brightness:.1f}% < {self._min_brightness_threshold:.0f}%) — SCAN CAPTURE BLOCKED"
         painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, msg)
 
     def _draw_hand_warning(self, painter: QPainter, rect, y_offset: float = 16.0):
@@ -387,5 +428,5 @@ class CameraPreviewWidget(QWidget):
 
         painter.setPen(QPen(QColor("#ffffff")))
         painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
-        msg = "✋ HAND DETECTED ON DOCUMENT — REMOVE HAND TO AUTO-SCAN"
+        msg = "HAND DETECTED ON DOCUMENT — REMOVE HAND TO AUTO-SCAN"
         painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, msg)

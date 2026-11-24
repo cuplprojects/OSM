@@ -180,10 +180,10 @@ class DatabaseSyncWidget(QWidget):
         self.tabs.setObjectName("dbSyncTabs")
 
         # Tab 1: Database Synchronization
-        self.tabs.addTab(self._build_sync_tab(), "🔄 Duplex Synchronization")
+        self.tabs.addTab(self._build_sync_tab(), _svg_icon(SVG_REFRESH, 16), "Duplex Synchronization")
 
         # Tab 2: Change Database Connection
-        self.tabs.addTab(self._build_connection_tab(), "⚙️ Change Database Connection")
+        self.tabs.addTab(self._build_connection_tab(), _svg_icon(SVG_DATABASE, 16), "Change Database Connection")
 
         main_layout.addWidget(self.tabs, 1)
 
@@ -243,7 +243,7 @@ class DatabaseSyncWidget(QWidget):
         l3.setSpacing(3)
         self.lbl_c3_t = QLabel("AUTOMATIC BACKGROUND SYNC")
         self.lbl_c3_t.setObjectName("cardHeaderLabel")
-        self.lbl_last_sync_time = QLabel("🟢 Active (Every 60s)")
+        self.lbl_last_sync_time = QLabel("Active (Every 60s)")
         self.lbl_last_sync_time.setObjectName("cardValueAccent")
         self.lbl_last_sync_mode = QLabel("Last sync: Just now")
         self.lbl_last_sync_mode.setObjectName("cardValueSub")
@@ -258,7 +258,8 @@ class DatabaseSyncWidget(QWidget):
         action_bar = QHBoxLayout()
         action_bar.setSpacing(10)
 
-        self.btn_sync_now = QPushButton("🔄 Duplex Sync Now (Bidirectional)")
+        self.btn_sync_now = QPushButton("Duplex Sync Now (Bidirectional)")
+        self.btn_sync_now.setIcon(_svg_icon(SVG_SYNC, 16))
         self.btn_sync_now.setObjectName("btnPrimarySync")
         self.btn_sync_now.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_sync_now.setFixedHeight(38)
@@ -282,14 +283,14 @@ class DatabaseSyncWidget(QWidget):
 
         # Auto-Sync Toggle Button
         is_running = self.sync_service.is_auto_sync_active
-        self.btn_toggle_auto_sync = QPushButton("⏸ Pause Auto-Sync" if is_running else "▶ Resume Auto-Sync")
+        self.btn_toggle_auto_sync = QPushButton("Pause Auto-Sync" if is_running else "Resume Auto-Sync")
         self.btn_toggle_auto_sync.setObjectName("btnSecondary")
         self.btn_toggle_auto_sync.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_toggle_auto_sync.setFixedHeight(38)
         self.btn_toggle_auto_sync.clicked.connect(self._toggle_auto_sync)
         action_bar.addWidget(self.btn_toggle_auto_sync)
 
-        self.btn_test_active = QPushButton("⚡ Test Connection")
+        self.btn_test_active = QPushButton("Test Connection")
         self.btn_test_active.setObjectName("btnSecondary")
         self.btn_test_active.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_test_active.setFixedHeight(38)
@@ -328,7 +329,7 @@ class DatabaseSyncWidget(QWidget):
         split_layout.setSpacing(12)
 
         # Table Stats Group (Literal && so & is visibly rendered)
-        self.stats_group = QGroupBox("📊 Database Entity Verification && Record Counts")
+        self.stats_group = QGroupBox("Database Entity Verification && Record Counts")
         self.stats_group.setObjectName("dbGroupBox")
         sg_layout = QVBoxLayout(self.stats_group)
         sg_layout.setContentsMargins(10, 16, 10, 10)
@@ -361,7 +362,7 @@ class DatabaseSyncWidget(QWidget):
         split_layout.addWidget(self.stats_group, 10)
 
         # Activity Log Group (Literal && so & is visibly rendered)
-        self.log_group = QGroupBox("📋 Activity && Synchronization Log")
+        self.log_group = QGroupBox("Activity && Synchronization Log")
         self.log_group.setObjectName("dbGroupBox")
         lg_layout = QVBoxLayout(self.log_group)
         lg_layout.setContentsMargins(10, 16, 10, 10)
@@ -394,10 +395,6 @@ class DatabaseSyncWidget(QWidget):
         ic_layout = QHBoxLayout(self.info_card)
         ic_layout.setContentsMargins(12, 10, 12, 10)
         ic_layout.setSpacing(12)
-        ic_icon = QLabel("💡")
-        ic_icon.setObjectName("transparentLabel")
-        ic_icon.setStyleSheet("font-size: 20px;")
-        ic_layout.addWidget(ic_icon)
 
         self.ic_text = QLabel(
             "<b>Multi-Database Management:</b> Switch seamlessly between examination session databases, university schemas, "
@@ -471,7 +468,8 @@ class DatabaseSyncWidget(QWidget):
         self.combo_database.setToolTip("Select an existing database or type a new database name")
         db_box.addWidget(self.combo_database, 1)
 
-        self.btn_discover_dbs = QPushButton("🔍 Discover Databases")
+        self.btn_discover_dbs = QPushButton("Discover Databases")
+        self.btn_discover_dbs.setIcon(_svg_icon(SVG_DISCOVER, 16))
         self.btn_discover_dbs.setObjectName("btnDiscover")
         self.btn_discover_dbs.setFixedHeight(36)
         self.btn_discover_dbs.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
@@ -507,14 +505,15 @@ class DatabaseSyncWidget(QWidget):
         btn_box = QHBoxLayout()
         btn_box.setSpacing(10)
 
-        self.btn_test_form = QPushButton("⚡ Test Connection")
+        self.btn_test_form = QPushButton("Test Connection")
         self.btn_test_form.setObjectName("btnSecondary")
         self.btn_test_form.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_test_form.setFixedHeight(38)
         self.btn_test_form.clicked.connect(self._test_form_connection)
         btn_box.addWidget(self.btn_test_form)
 
-        self.btn_apply_connection = QPushButton("💾 Save && Switch Database")
+        self.btn_apply_connection = QPushButton("Save && Switch Database")
+        self.btn_apply_connection.setIcon(_svg_icon(SVG_SAVE, 16))
         self.btn_apply_connection.setObjectName("btnApplyConnection")
         self.btn_apply_connection.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_apply_connection.setFixedHeight(38)
@@ -982,11 +981,11 @@ class DatabaseSyncWidget(QWidget):
 
         # Update Card 3: Auto-sync
         if is_auto_running:
-            self.lbl_last_sync_time.setText(f"🟢 Active (Every {interval}s)")
-            self.btn_toggle_auto_sync.setText("⏸ Pause Auto-Sync")
+            self.lbl_last_sync_time.setText(f"Active (Every {interval}s)")
+            self.btn_toggle_auto_sync.setText("Pause Auto-Sync")
         else:
-            self.lbl_last_sync_time.setText("⏸ Auto-Sync Paused")
-            self.btn_toggle_auto_sync.setText("▶ Resume Auto-Sync")
+            self.lbl_last_sync_time.setText("Auto-Sync Paused")
+            self.btn_toggle_auto_sync.setText("Resume Auto-Sync")
 
         self.lbl_last_sync_mode.setText(f"Last sync: {status.get('last_synced_at', 'Just now')}")
 
@@ -1031,10 +1030,10 @@ class DatabaseSyncWidget(QWidget):
             peer_cnt = (peer_counts or {}).get(tbl, loc_cnt)
 
             if loc_cnt == peer_cnt:
-                status_text = "✓ In-Sync"
+                status_text = "In-Sync"
                 status_fg = verified_color
             else:
-                status_text = "🔄 Synced"
+                status_text = "Synced"
                 status_fg = sync_color
 
             item_desc = QTableWidgetItem(desc)
@@ -1073,7 +1072,7 @@ class DatabaseSyncWidget(QWidget):
 
         target_peer = self.combo_peer_db.currentText().strip() or self.sync_service.peer_database_name
         self.btn_sync_now.setEnabled(False)
-        self.btn_sync_now.setText("⏳ Duplex Syncing...")
+        self.btn_sync_now.setText("Duplex Syncing...")
         self.progress_container.setVisible(True)
         self.progress_bar.setValue(0)
         self.lbl_progress_msg.setText(f"Synchronizing bidirectionally with '{target_peer}'...")
@@ -1092,7 +1091,7 @@ class DatabaseSyncWidget(QWidget):
 
     def _on_sync_finished(self, result: SyncResult):
         self.btn_sync_now.setEnabled(True)
-        self.btn_sync_now.setText("🔄 Duplex Sync Now (Bidirectional)")
+        self.btn_sync_now.setText("Duplex Sync Now (Bidirectional)")
         self.progress_container.setVisible(False)
 
         self._refresh_status()
@@ -1127,13 +1126,13 @@ class DatabaseSyncWidget(QWidget):
 
     def _test_active_connection(self):
         self.btn_test_active.setEnabled(False)
-        self.btn_test_active.setText("⏳ Testing...")
+        self.btn_test_active.setText("Testing...")
         self._log("Testing current database connection...")
 
         def _do_test():
             ok, msg = self.sync_service.is_mysql_available()
             self.btn_test_active.setEnabled(True)
-            self.btn_test_active.setText("⚡ Test Connection")
+            self.btn_test_active.setText("Test Connection")
             self._refresh_status()
             if ok:
                 self._log(f"✓ Connection test passed: {msg}")
@@ -1159,9 +1158,9 @@ class DatabaseSyncWidget(QWidget):
         pw = self.txt_password.text()
 
         self.btn_discover_dbs.setEnabled(False)
-        self.btn_discover_dbs.setText("⏳ Scanning...")
+        self.btn_discover_dbs.setText("Scanning...")
         self.lbl_feedback.setVisible(True)
-        self.lbl_feedback.setText("🔍 Connecting to MySQL server to discover databases...")
+        self.lbl_feedback.setText("Connecting to MySQL server to discover databases...")
         is_dark = theme_manager.is_dark
         if is_dark:
             self.lbl_feedback.setStyleSheet("background-color: #1e293b; color: #94a3b8; padding: 10px; border-radius: 6px; border: 1px solid #334155;")
@@ -1171,7 +1170,7 @@ class DatabaseSyncWidget(QWidget):
         def _do_discover():
             ok, msg, dbs = self.sync_service.test_connection(host, port, user, pw)
             self.btn_discover_dbs.setEnabled(True)
-            self.btn_discover_dbs.setText("🔍 Discover Databases")
+            self.btn_discover_dbs.setText("Discover Databases")
 
             if ok and dbs:
                 self._discovered_databases = dbs
@@ -1211,13 +1210,13 @@ class DatabaseSyncWidget(QWidget):
         db = self.combo_database.currentText().strip()
 
         self.btn_test_form.setEnabled(False)
-        self.btn_test_form.setText("⏳ Testing...")
+        self.btn_test_form.setText("Testing...")
         is_dark = theme_manager.is_dark
 
         def _do_test():
             ok, msg, dbs = self.sync_service.test_connection(host, port, user, pw, database=db)
             self.btn_test_form.setEnabled(True)
-            self.btn_test_form.setText("⚡ Test Connection")
+            self.btn_test_form.setText("Test Connection")
             self.lbl_feedback.setVisible(True)
 
             if ok:
@@ -1265,12 +1264,12 @@ class DatabaseSyncWidget(QWidget):
             return
 
         self.btn_apply_connection.setEnabled(False)
-        self.btn_apply_connection.setText("⏳ Switching Database...")
+        self.btn_apply_connection.setText("Switching Database...")
         QApplication.processEvents()
 
         ok, msg = self.sync_service.change_database_connection(host, port, user, pw, target_db)
         self.btn_apply_connection.setEnabled(True)
-        self.btn_apply_connection.setText("💾 Save && Switch Database")
+        self.btn_apply_connection.setText("Save && Switch Database")
 
         if ok:
             # Also save peer database if specified

@@ -1,0 +1,1059 @@
+"""
+Post-Scanning OCR Page Correction Workflow for OSM Scanner Studio.
+Provides:
+1. PostScanningCorrectionDialog: Unified correction window displayed once booklet
+   scanning & OCR completes, allowing operators to review all pages, view detected
+   numbers, highlight mismatches/duplicates/missing/unreadable pages, preview,
+   recapture from scanner, retake, replace in-place, and confirm final PDF.
+2. BookletCompletionDialog & PageCorrectionWorkflowDialog: Supporting compatibility interfaces.
+"""
+
+import os
+import time
+import datetime
+from typing import Optional, List, Dict, Any, Tuple
+
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    cv2 = None
+    np = None
+
+from PyQt6.QtCore import Qt, QSize, pyqtSignal, QTimer, QRectF
+from PyQt6.QtGui import QIcon, QPixmap, QImage, QColor, QFont, QPainter, QPen, QBrush
+from PyQt6.QtWidgets import (
+    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QComboBox, QScrollArea, QFrame, QSplitter, QWidget,
+    QMessageBox, QFileDialog, QSizePolicy, QGroupBox, QGraphicsView,
+    QGraphicsScene, QGraphicsPixmapItem, QTableWidget, QTableWidgetItem,
+    QHeaderView, QAbstractItemView, QButtonGroup, QRadioButton
+)
+
+from services.page_number_validator import PageNumberValidator
+from services.barcode_reader import BarcodeReader
+from czur_app.czur_image_processor import CZURImageProcessor, ColorMode
+from ..theme import CHEVRON_DOWN_DARK, CHEVRON_DOWN_DARK_HOVER
+from .icons import (
+    get_svg_icon, SVG_SHIELD_CHECK, SVG_AUDIT, SVG_CAMERA,
+    SVG_BOOKLET, SVG_REFRESH, SVG_SAVE, SVG_CHEVRON_RIGHT, SVG_SEARCH
+)
+
+
+# =============================================================================
+# High-Performance Interactive Image Canvas
+# =============================================================================
+
+class CorrectionImageCanvas(QGraphicsView):
+    """Document image viewer with smooth zoom, pan, and ROI visualization."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.scene = QGraphicsScene(self)
+        self.setScene(self.scene)
+        self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setStyleSheet("background-color: #0b0f19; border: 1px solid #1e293b; border-radius: 6px;")
+        self._pixmap_item: Optional[QGraphicsPixmapItem] = None
+
+    def set_image(self, pixmap: QPixmap, highlight_box: Optional[Tuple[int, int, int, int]] = None):
+        self.scene.clear()
+        self.resetTransform()
+        if pixmap and not pixmap.isNull():
+            self._pixmap_item = self.scene.addPixmap(pixmap)
+            self.scene.setSceneRect(QRectF(pixmap.rect()))
+            if highlight_box:
+                box_vals = None
+                if isinstance(highlight_box, str):
+                    try:
+                        parts = [int(p.strip()) for p in highlight_box.split(",") if p.strip()]
+                        if len(parts) == 4:
+                            box_vals = parts
+                    except Exception:
+                        box_vals = None
+                elif isinstance(highlight_box, (list, tuple)) and len(highlight_box) == 4:
+                    box_vals = highlight_box
+
+                if box_vals is not None:
+                    x, y, w, h = box_vals
+                    self.scene.addRect(
+                        QRectF(float(x), float(y), float(w), float(h)),
+                        QPen(QColor("#38bdf8"), 3, Qt.PenStyle.DashLine),
+                        QBrush(QColor(56, 189, 248, 40))
+                    )
+            self.fitInView(self.scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def clear_image(self):
+        self.scene.clear()
+        self.resetTransform()
+
+
+# =============================================================================
+# Unified Post-Scanning OCR Correction Dialog
+# =============================================================================
+
+class PostScanningCorrectionDialog(QDialog):
+    """
+    Complete Post-Scanning OCR Page Correction Workflow:
+    - Automatically displays once the full booklet is scanned and OCR finishes.
+    - Lists all scanned pages with their detected numbers and visual category badges.
+    - Highlights: Valid (green), Mismatch (red), Duplicate (amber), Missing (amber), Unreadable (red).
+    - For any page: Preview, Recapture from connected scanner, Retake, Replace in-place.
+    - Reprocesses corrected page: re-runs OCR & sequence validation, updates sequence in-place.
+    - Final Confirmation: Confirm & Generate PDF or Back to Correction.
+    """
+
+    page_replaced = pyqtSignal(int, str, dict)  # (scan_idx, new_image_path, ocr_result)
+
+    def __init__(
+        self,
+        live_booklet_images: List[str],
+        live_detected_pages: List[Optional[int]],
+        live_sequence_errors: List[dict],
+        template_config: dict,
+        barcode_config: dict,
+        candidate_barcode: str = "",
+        project_name: str = "",
+        paper_name: str = "",
+        main_window: Optional[QWidget] = None,
+        parent: Optional[QWidget] = None
+    ):
+        super().__init__(parent)
+        self.live_booklet_images = list(live_booklet_images)
+        self.live_detected_pages = list(live_detected_pages)
+        self.live_sequence_errors = list(live_sequence_errors)
+        self.template_config = dict(template_config or {})
+        self.barcode_config = dict(barcode_config or {})
+        self.candidate_barcode = candidate_barcode or f"BOOKLET_{len(self.live_booklet_images)}P"
+        self.project_name = project_name or "Active Project"
+        self.paper_name = paper_name or ""
+        self.main_window = main_window
+
+        self.chosen_action = "CORRECT"  # 'CONFIRM' or 'CORRECT'
+        self.current_selected_idx = 1
+        self.staged_preview_path: Optional[str] = None
+        self.staged_preview_pixmap: Optional[QPixmap] = None
+        self.corrections_count = 0
+
+        self.setWindowTitle("Answer Booklet OCR Review & Page Correction")
+        self.resize(1180, 760)
+        self.setModal(True)
+        self.setStyleSheet("""
+            QDialog {
+                background-color: #0f172a;
+                color: #f8fafc;
+            }
+            QLabel {
+                color: #f8fafc;
+            }
+            QGroupBox {
+                background-color: #141e33;
+                border: 1px solid #334155;
+                border-radius: 8px;
+                margin-top: 10px;
+                padding-top: 14px;
+                font-size: 12px;
+                font-weight: 600;
+                color: #94a3b8;
+            }
+            QGroupBox::title {
+                subcontrol-origin: margin;
+                left: 12px;
+                padding: 0 4px;
+            }
+        """)
+
+        self._analyze_pages()
+        self._setup_ui()
+        self.btn_accept_page = self.btn_replace
+        self.page_corrected = self.page_replaced
+        self._select_first_error_or_first_page()
+
+    @property
+    def staged_captured_path(self):
+        return self.staged_preview_path
+
+    @staged_captured_path.setter
+    def staged_captured_path(self, val):
+        self.staged_preview_path = val
+
+    @property
+    def combo_page_select(self):
+        class _ComboAdapter:
+            def __init__(adapter_self, dlg):
+                adapter_self.dlg = dlg
+            def count(adapter_self):
+                return len(adapter_self.dlg.page_records)
+            def currentData(adapter_self):
+                return adapter_self.dlg.current_selected_idx
+            def findData(adapter_self, val):
+                for i, r in enumerate(adapter_self.dlg.page_records):
+                    if r["scan_idx"] == val:
+                        return i
+                return -1
+            def setCurrentIndex(adapter_self, idx):
+                if 0 <= idx < adapter_self.dlg.table_pages.rowCount():
+                    adapter_self.dlg.table_pages.selectRow(idx)
+        return _ComboAdapter(self)
+
+    def _analyze_pages(self):
+        """Analyzes all booklet pages to classify valid, mismatch, duplicate, missing, and unreadable."""
+        self.page_records: List[Dict[str, Any]] = []
+        skip_count = int(self.template_config.get("skip_pages", 1))
+        seen_pages = {}
+
+        for i, img_path in enumerate(self.live_booklet_images):
+            scan_idx = i + 1
+            is_cover = scan_idx <= skip_count
+            exp_p = "Cover" if is_cover else (scan_idx - skip_count)
+            det_p = self.live_detected_pages[i] if i < len(self.live_detected_pages) else None
+
+            # Find matching sequence error if logged
+            err = next((e for e in self.live_sequence_errors if e.get("scan_idx") == scan_idx), None)
+            conf = float(err.get("conf", 0.0) if err else (0.95 if det_p is not None else 0.0))
+            raw_txt = err.get("raw_text", "") if err else (f"Page {det_p}" if det_p is not None else "")
+
+            # Classify category
+            if err and (err.get("status") or err.get("error")):
+                category = "MISMATCH"
+                desc = err.get("status") or str(err.get("error"))
+            elif is_cover:
+                category = "VALID"
+                desc = "Cover Page (Skipped)"
+            elif det_p is None:
+                category = "MISSING"
+                desc = "Missing / Undetected Page Number"
+            elif det_p in seen_pages:
+                category = "DUPLICATE"
+                desc = f"Duplicate Page {det_p} (Already seen at Scan #{seen_pages[det_p]})"
+            elif isinstance(exp_p, int) and det_p != exp_p:
+                category = "MISMATCH"
+                desc = f"Mismatch: Expected Page {exp_p}, Detected Page {det_p}"
+            elif conf > 0 and conf < 0.35:
+                category = "UNREADABLE"
+                desc = f"Low Confidence ({conf:.0%}) / Potential Blur"
+            else:
+                category = "VALID"
+                desc = f"Verified: Page {det_p}"
+
+            if det_p is not None and not is_cover:
+                seen_pages[det_p] = scan_idx
+
+            self.page_records.append({
+                "scan_idx": scan_idx,
+                "row": i,
+                "image_path": img_path,
+                "expected_page": exp_p,
+                "detected_page": det_p,
+                "confidence": conf,
+                "raw_text": raw_txt,
+                "category": category,
+                "desc": desc,
+                "is_cover": is_cover
+            })
+
+    def _setup_ui(self):
+        root_layout = QVBoxLayout(self)
+        root_layout.setContentsMargins(18, 16, 18, 16)
+        root_layout.setSpacing(12)
+
+        # 1. Top Header Banner
+        top_header = QFrame()
+        top_header.setStyleSheet("""
+            QFrame {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #1e293b, stop:1 #0f172a);
+                border: 1px solid #334155;
+                border-radius: 8px;
+                padding: 10px 14px;
+            }
+        """)
+        th_layout = QHBoxLayout(top_header)
+        th_layout.setContentsMargins(4, 4, 4, 4)
+
+        icon_badge = QLabel()
+        has_issues = any(r["category"] != "VALID" for r in self.page_records)
+        badge_color = "#f59e0b" if has_issues else "#22c55e"
+        icon_badge.setPixmap(get_svg_icon(SVG_AUDIT if has_issues else SVG_SHIELD_CHECK, badge_color, 24).pixmap(24, 24))
+        th_layout.addWidget(icon_badge)
+
+        info_col = QVBoxLayout()
+        info_col.setSpacing(2)
+        lbl_title = QLabel("Answer Booklet OCR Review & Page Correction")
+        lbl_title.setStyleSheet("font-size: 15px; font-weight: 700; color: #f8fafc;")
+        detail_txt = f"Booklet: <b>{self.candidate_barcode}</b>  •  Project: <b>{self.project_name}</b>"
+        if self.paper_name:
+            detail_txt += f"  •  Paper: <b>{self.paper_name}</b>"
+        lbl_detail = QLabel(detail_txt)
+        lbl_detail.setStyleSheet("font-size: 11px; color: #94a3b8;")
+        info_col.addWidget(lbl_title)
+        info_col.addWidget(lbl_detail)
+        th_layout.addLayout(info_col, 1)
+
+        # Stat Badges
+        valid_cnt = sum(1 for r in self.page_records if r["category"] == "VALID")
+        issue_cnt = len(self.page_records) - valid_cnt
+
+        self.lbl_stat_valid = QLabel(f"✔ {valid_cnt} Valid")
+        self.lbl_stat_valid.setStyleSheet("background-color: #064e3b; color: #34d399; font-weight: 700; font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid #059669;")
+        th_layout.addWidget(self.lbl_stat_valid)
+
+        self.lbl_stat_issues = QLabel(f"⚠️ {issue_cnt} Need Review")
+        if issue_cnt > 0:
+            self.lbl_stat_issues.setStyleSheet("background-color: #451a03; color: #fbbf24; font-weight: 700; font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid #d97706;")
+        else:
+            self.lbl_stat_issues.setStyleSheet("background-color: #1e293b; color: #64748b; font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid #334155;")
+        th_layout.addWidget(self.lbl_stat_issues)
+
+        root_layout.addWidget(top_header)
+
+        # 2. Main Body Splitter (Left: Page List/Table | Right: Preview & Recapture Workspace)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setStyleSheet("QSplitter::handle { background-color: #334155; width: 2px; }")
+
+        # LEFT PANEL: Page Table with status indicators
+        left_widget = QWidget()
+        left_layout = QVBoxLayout(left_widget)
+        left_layout.setContentsMargins(0, 0, 6, 0)
+        left_layout.setSpacing(8)
+
+        # Filter row
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(6)
+        lbl_filter = QLabel("Filter:")
+        lbl_filter.setStyleSheet("font-size: 11px; color: #94a3b8; font-weight: 600;")
+        filter_row.addWidget(lbl_filter)
+
+        self.combo_filter = QComboBox()
+        self.combo_filter.addItem("Show All Pages", "ALL")
+        self.combo_filter.addItem("Needs Review Only", "ISSUES")
+        self.combo_filter.addItem("Valid Pages Only", "VALID")
+        self.combo_filter.setStyleSheet(f"""
+            QComboBox {{
+                background-color: #1e293b;
+                color: #f8fafc;
+                border: 1px solid #334155;
+                border-radius: 6px;
+                padding: 4px 24px 4px 10px;
+                font-size: 11px;
+                font-weight: 600;
+                min-height: 26px;
+            }}
+            QComboBox:hover {{
+                border-color: #475569;
+            }}
+            QComboBox::drop-down {{
+                subcontrol-origin: padding;
+                subcontrol-position: top right;
+                width: 22px;
+                border: none;
+                background: transparent;
+            }}
+            QComboBox::down-arrow {{
+                image: url({CHEVRON_DOWN_DARK});
+                width: 12px;
+                height: 12px;
+            }}
+            QComboBox::down-arrow:hover {{
+                image: url({CHEVRON_DOWN_DARK_HOVER});
+            }}
+            QComboBox QAbstractItemView {{
+                background-color: #1e293b;
+                color: #f8fafc;
+                selection-background-color: #0284c7;
+            }}
+        """)
+        self.combo_filter.currentIndexChanged.connect(self._apply_table_filter)
+        filter_row.addWidget(self.combo_filter, 1)
+        left_layout.addLayout(filter_row)
+
+        # Page Table
+        self.table_pages = QTableWidget()
+        self.table_pages.setColumnCount(3)
+        self.table_pages.setHorizontalHeaderLabels(["Page", "Detected", "Status Indicator"])
+        self.table_pages.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_pages.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_pages.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table_pages.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table_pages.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table_pages.setStyleSheet("""
+            QTableWidget {
+                background-color: #141e33;
+                color: #f8fafc;
+                gridline-color: #1e293b;
+                border: 1px solid #334155;
+                border-radius: 6px;
+                font-size: 11px;
+            }
+            QTableWidget::item:selected {
+                background-color: #0284c7;
+                color: #ffffff;
+            }
+            QHeaderView::section {
+                background-color: #1e293b;
+                color: #94a3b8;
+                font-weight: 600;
+                padding: 6px;
+                border: none;
+                border-bottom: 1px solid #334155;
+            }
+        """)
+        self.table_pages.itemSelectionChanged.connect(self._on_table_selection_changed)
+        left_layout.addWidget(self.table_pages, 1)
+
+        splitter.addWidget(left_widget)
+
+        # RIGHT PANEL: Preview, Recapture & Correction Workspace
+        right_widget = QWidget()
+        right_layout = QVBoxLayout(right_widget)
+        right_layout.setContentsMargins(6, 0, 0, 0)
+        right_layout.setSpacing(8)
+
+        # Selected Page Title & Badge Bar
+        self.banner_selected_page = QFrame()
+        self.banner_selected_page.setStyleSheet("""
+            QFrame {
+                background-color: #1e293b;
+                border: 1px solid #334155;
+                border-radius: 6px;
+                padding: 8px 12px;
+            }
+        """)
+        sp_layout = QHBoxLayout(self.banner_selected_page)
+        sp_layout.setContentsMargins(4, 2, 4, 2)
+
+        self.lbl_selected_title = QLabel("Selected: Page 1")
+        self.lbl_selected_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #f8fafc;")
+        sp_layout.addWidget(self.lbl_selected_title)
+
+        self.lbl_selected_badge = QLabel("✔ Valid")
+        self.lbl_selected_badge.setStyleSheet("font-size: 11px; font-weight: 600; color: #34d399; background: #064e3b; padding: 2px 8px; border-radius: 4px;")
+        sp_layout.addWidget(self.lbl_selected_badge)
+
+        self.lbl_selected_meta = QLabel("Expected: 1  |  Detected: 1")
+        self.lbl_selected_meta.setStyleSheet("font-size: 11px; color: #94a3b8;")
+        sp_layout.addWidget(self.lbl_selected_meta, 1)
+
+        right_layout.addWidget(self.banner_selected_page)
+
+        # Dual Canvas Viewer Splitter (Left: Current Image | Right: New Preview)
+        self.view_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.view_splitter.setStyleSheet("QSplitter::handle { background-color: #334155; width: 2px; }")
+
+        # Left Canvas: Current Scanned Page
+        self.box_current_image = QGroupBox("Current Page Image")
+        bci_layout = QVBoxLayout(self.box_current_image)
+        bci_layout.setContentsMargins(6, 6, 6, 6)
+        self.canvas_current = CorrectionImageCanvas(self)
+        bci_layout.addWidget(self.canvas_current)
+        self.view_splitter.addWidget(self.box_current_image)
+
+        # Right Canvas: Newly Captured Preview
+        self.box_staged_image = QGroupBox("Newly Captured Page (Preview)")
+        self.box_staged_image.setStyleSheet("""
+            QGroupBox {
+                border-color: #0284c7;
+            }
+            QGroupBox::title {
+                color: #38bdf8;
+            }
+        """)
+        bsi_layout = QVBoxLayout(self.box_staged_image)
+        bsi_layout.setContentsMargins(6, 6, 6, 6)
+        self.canvas_preview = CorrectionImageCanvas(self)
+        bsi_layout.addWidget(self.canvas_preview)
+        self.view_splitter.addWidget(self.box_staged_image)
+
+        self.view_splitter.setSizes([450, 450])
+        right_layout.addWidget(self.view_splitter, 1)
+
+        # Page Correction Actions Bar (Recapture, Retake, Replace)
+        action_bar = QFrame()
+        action_bar.setStyleSheet("""
+            QFrame {
+                background-color: #1e293b;
+                border: 1px solid #334155;
+                border-radius: 6px;
+                padding: 6px 10px;
+            }
+        """)
+        ab_layout = QHBoxLayout(action_bar)
+        ab_layout.setContentsMargins(4, 4, 4, 4)
+        ab_layout.setSpacing(8)
+
+        # 1. Recapture
+        self.btn_recapture = QPushButton("Recapture Page from Scanner")
+        self.btn_recapture.setIcon(get_svg_icon(SVG_CAMERA, "#ffffff", 16))
+        self.btn_recapture.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_recapture.setToolTip("Capture live frame from the connected scanner for this page")
+        self.btn_recapture.setStyleSheet("""
+            QPushButton {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0284c7, stop:1 #0369a1);
+                color: #ffffff;
+                font-weight: 600;
+                font-size: 12px;
+                padding: 6px 14px;
+                border-radius: 5px;
+                min-height: 32px;
+            }
+            QPushButton:hover {
+                background: #0284c7;
+            }
+        """)
+        self.btn_recapture.clicked.connect(self._on_recapture_clicked)
+        ab_layout.addWidget(self.btn_recapture)
+
+        # 1b. Browse Image
+        self.btn_browse = QPushButton("Browse Image...")
+        self.btn_browse.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_browse.setToolTip("Select replacement page image from disk")
+        self.btn_browse.setStyleSheet("""
+            QPushButton {
+                background-color: #0f172a;
+                color: #f8fafc;
+                border: 1px solid #334155;
+                font-size: 12px;
+                padding: 6px 12px;
+                border-radius: 5px;
+                min-height: 32px;
+            }
+            QPushButton:hover {
+                background-color: #334155;
+            }
+        """)
+        self.btn_browse.clicked.connect(self._on_browse_clicked)
+        ab_layout.addWidget(self.btn_browse)
+
+        ab_layout.addStretch(1)
+
+        # 2. Retake
+        self.btn_retake = QPushButton("Retake")
+        self.btn_retake.setIcon(get_svg_icon(SVG_REFRESH, "#94a3b8", 14))
+        self.btn_retake.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_retake.setEnabled(False)
+        self.btn_retake.setToolTip("Discard newly scanned image preview and capture again")
+        self.btn_retake.setStyleSheet("""
+            QPushButton {
+                background-color: #0f172a;
+                color: #94a3b8;
+                border: 1px solid #334155;
+                font-size: 12px;
+                padding: 6px 12px;
+                border-radius: 5px;
+                min-height: 32px;
+            }
+            QPushButton:hover {
+                background-color: #334155;
+            }
+            QPushButton:disabled {
+                color: #475569;
+                border-color: #1e293b;
+            }
+        """)
+        self.btn_retake.clicked.connect(self._on_retake_clicked)
+        ab_layout.addWidget(self.btn_retake)
+
+        # 3. Replace
+        self.btn_replace = QPushButton("Replace Page")
+        self.btn_replace.setIcon(get_svg_icon(SVG_SHIELD_CHECK, "#ffffff", 16))
+        self.btn_replace.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_replace.setEnabled(False)
+        self.btn_replace.setToolTip("Replace the existing page with the newly captured scan and re-run OCR")
+        self.btn_replace.setStyleSheet("""
+            QPushButton {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #16a34a, stop:1 #15803d);
+                color: #ffffff;
+                font-weight: 700;
+                font-size: 12px;
+                padding: 6px 18px;
+                border-radius: 5px;
+                min-height: 32px;
+            }
+            QPushButton:hover {
+                background: #22c55e;
+            }
+            QPushButton:disabled {
+                background: #1e293b;
+                color: #64748b;
+                border: 1px solid #334155;
+            }
+        """)
+        self.btn_replace.clicked.connect(self._on_replace_clicked)
+        ab_layout.addWidget(self.btn_replace)
+
+        right_layout.addWidget(action_bar)
+        splitter.addWidget(right_widget)
+
+        splitter.setSizes([380, 780])
+        root_layout.addWidget(splitter, 1)
+
+        # 3. Bottom Bar: Final Confirmation
+        bottom_bar = QHBoxLayout()
+        bottom_bar.setSpacing(12)
+
+        self.lbl_bottom_summary = QLabel(f"Total: {len(self.page_records)} pages  •  {valid_cnt} valid  •  {issue_cnt} warnings")
+        self.lbl_bottom_summary.setStyleSheet("font-size: 12px; color: #94a3b8;")
+        bottom_bar.addWidget(self.lbl_bottom_summary)
+        bottom_bar.addStretch(1)
+
+        # Back to Correction
+        self.btn_back_to_correction = QPushButton("Back to Correction")
+        self.btn_back_to_correction.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_back_to_correction.setToolTip("Continue reviewing and correcting booklet pages")
+        self.btn_back_to_correction.setStyleSheet("""
+            QPushButton {
+                background-color: #1e293b;
+                color: #f8fafc;
+                border: 1px solid #334155;
+                font-size: 12px;
+                padding: 8px 16px;
+                border-radius: 6px;
+                min-height: 36px;
+            }
+            QPushButton:hover {
+                background-color: #334155;
+            }
+        """)
+        self.btn_back_to_correction.clicked.connect(self.reject)
+        bottom_bar.addWidget(self.btn_back_to_correction)
+
+        # Confirm & Generate PDF
+        self.btn_confirm_generate = QPushButton("Confirm & Generate PDF")
+        self.btn_confirm_generate.setIcon(get_svg_icon(SVG_SHIELD_CHECK, "#ffffff", 16))
+        self.btn_confirm_generate.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_confirm_generate.setToolTip("Confirm all pages and generate final PDF")
+        self.btn_confirm_generate.setStyleSheet("""
+            QPushButton {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #16a34a, stop:1 #15803d);
+                color: #ffffff;
+                font-weight: 700;
+                font-size: 13px;
+                padding: 8px 22px;
+                border-radius: 6px;
+                border: 1px solid #22c55e;
+                min-height: 36px;
+            }
+            QPushButton:hover {
+                background: #22c55e;
+            }
+        """)
+        self.btn_confirm_generate.clicked.connect(self._on_confirm_generate_clicked)
+        bottom_bar.addWidget(self.btn_confirm_generate)
+
+        root_layout.addLayout(bottom_bar)
+
+        self._populate_page_table()
+
+    def _populate_page_table(self):
+        """Fills the page table with status highlighting and badges."""
+        self.table_pages.setRowCount(0)
+        filter_mode = self.combo_filter.currentData() if hasattr(self, "combo_filter") else "ALL"
+
+        for rec in self.page_records:
+            cat = rec["category"]
+            if filter_mode == "ISSUES" and cat == "VALID":
+                continue
+            if filter_mode == "VALID" and cat != "VALID":
+                continue
+
+            row = self.table_pages.rowCount()
+            self.table_pages.insertRow(row)
+
+            # Col 0: Page / Scan
+            scan_idx = rec["scan_idx"]
+            page_item = QTableWidgetItem(f"Scan #{scan_idx}")
+            page_item.setData(Qt.ItemDataRole.UserRole, scan_idx)
+            page_item.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+            self.table_pages.setItem(row, 0, page_item)
+
+            # Col 1: Detected Number
+            det_p = rec["detected_page"]
+            det_str = f"Page {det_p}" if det_p is not None else ("Cover" if rec["is_cover"] else "-")
+            det_item = QTableWidgetItem(det_str)
+            det_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.table_pages.setItem(row, 1, det_item)
+
+            # Col 2: Status Indicator Badge
+            badge_item = self._create_status_badge_item(cat, rec["desc"])
+            self.table_pages.setItem(row, 2, badge_item)
+
+    def _create_status_badge_item(self, category: str, desc: str) -> QTableWidgetItem:
+        """Creates styled table item with color-coded status badge."""
+        item = QTableWidgetItem()
+        if category == "VALID":
+            item.setText(f"✔ {desc}")
+            item.setForeground(QColor("#34d399"))
+        elif category == "MISMATCH":
+            item.setText(f"⚠️ {desc}")
+            item.setForeground(QColor("#f87171"))
+            f = item.font()
+            f.setBold(True)
+            item.setFont(f)
+        elif category == "DUPLICATE":
+            item.setText(f"⚠️ {desc}")
+            item.setForeground(QColor("#fbbf24"))
+            f = item.font()
+            f.setBold(True)
+            item.setFont(f)
+        elif category == "MISSING":
+            item.setText(f"⚠️ {desc}")
+            item.setForeground(QColor("#fbbf24"))
+        elif category == "UNREADABLE":
+            item.setText(f"⚠️ {desc}")
+            item.setForeground(QColor("#f87171"))
+        else:
+            item.setText(desc)
+            item.setForeground(QColor("#94a3b8"))
+        return item
+
+    def _apply_table_filter(self):
+        self._populate_page_table()
+        if self.table_pages.rowCount() > 0:
+            self.table_pages.selectRow(0)
+
+    def _select_first_error_or_first_page(self):
+        """Auto-selects the first error page if one exists, otherwise selects Page 1."""
+        first_err_row = -1
+        for r in range(self.table_pages.rowCount()):
+            item = self.table_pages.item(r, 0)
+            if item:
+                scan_idx = item.data(Qt.ItemDataRole.UserRole)
+                rec = next((x for x in self.page_records if x["scan_idx"] == scan_idx), None)
+                if rec and rec["category"] != "VALID":
+                    first_err_row = r
+                    break
+        if first_err_row >= 0:
+            self.table_pages.selectRow(first_err_row)
+        elif self.table_pages.rowCount() > 0:
+            self.table_pages.selectRow(0)
+
+    def _on_table_selection_changed(self):
+        """Loads and displays the selected page image and metadata."""
+        selected_rows = self.table_pages.selectionModel().selectedRows()
+        if not selected_rows:
+            return
+        row = selected_rows[0].row()
+        item = self.table_pages.item(row, 0)
+        if not item:
+            return
+        scan_idx = item.data(Qt.ItemDataRole.UserRole)
+        self.current_selected_idx = scan_idx
+
+        rec = next((x for x in self.page_records if x["scan_idx"] == scan_idx), None)
+        if not rec:
+            return
+
+        # Clear staged preview
+        self._clear_staged_preview()
+
+        # Update Banner
+        det_str = f"Page {rec['detected_page']}" if rec['detected_page'] is not None else "None"
+        exp_str = f"Page {rec['expected_page']}" if not rec['is_cover'] else "Cover"
+        self.lbl_selected_title.setText(f"Selected: Scan #{scan_idx}")
+        self.lbl_selected_meta.setText(f"Expected: <b>{exp_str}</b>  |  Detected: <b>{det_str}</b>  |  File: {os.path.basename(rec['image_path'])}")
+
+        cat = rec["category"]
+        if cat == "VALID":
+            self.lbl_selected_badge.setText("✔ Valid")
+            self.lbl_selected_badge.setStyleSheet("font-size: 11px; font-weight: 600; color: #34d399; background: #064e3b; padding: 2px 8px; border-radius: 4px;")
+        elif cat == "MISMATCH":
+            self.lbl_selected_badge.setText("⚠️ Number Mismatch")
+            self.lbl_selected_badge.setStyleSheet("font-size: 11px; font-weight: 600; color: #f87171; background: #450a0a; padding: 2px 8px; border-radius: 4px;")
+        elif cat == "DUPLICATE":
+            self.lbl_selected_badge.setText("⚠️ Duplicate Page")
+            self.lbl_selected_badge.setStyleSheet("font-size: 11px; font-weight: 600; color: #fbbf24; background: #451a03; padding: 2px 8px; border-radius: 4px;")
+        elif cat == "MISSING":
+            self.lbl_selected_badge.setText("⚠️ Missing Number")
+            self.lbl_selected_badge.setStyleSheet("font-size: 11px; font-weight: 600; color: #fbbf24; background: #451a03; padding: 2px 8px; border-radius: 4px;")
+        else:
+            self.lbl_selected_badge.setText(f"⚠️ {cat}")
+            self.lbl_selected_badge.setStyleSheet("font-size: 11px; font-weight: 600; color: #f87171; background: #450a0a; padding: 2px 8px; border-radius: 4px;")
+
+        # Render Left Canvas
+        if os.path.exists(rec["image_path"]):
+            pix = QPixmap(rec["image_path"])
+            roi = self.template_config.get("page_no_position")
+            self.canvas_current.set_image(pix, highlight_box=roi)
+
+    def _clear_staged_preview(self):
+        """Clears right canvas and disables retake/replace."""
+        self.staged_preview_path = None
+        self.staged_preview_pixmap = None
+        self.canvas_preview.clear_image()
+        self.btn_replace.setEnabled(False)
+        self.btn_retake.setEnabled(False)
+
+    def _display_staged_preview(self, image_path: str):
+        """Loads captured replacement image into right canvas preview."""
+        if not os.path.exists(image_path):
+            return
+        pix = QPixmap(image_path)
+        if pix.isNull():
+            return
+        self.staged_preview_path = image_path
+        self.staged_preview_pixmap = pix
+
+        roi = self.template_config.get("page_no_position")
+        self.canvas_preview.set_image(pix, highlight_box=roi)
+        self.btn_replace.setEnabled(True)
+        self.btn_retake.setEnabled(True)
+
+    def _on_recapture_clicked(self):
+        """Captures that particular page again using the connected scanner."""
+        target_page = self.current_selected_idx
+
+        # Use MainWindow camera frame capture helper if available
+        if self.main_window and hasattr(self.main_window, "capture_frame_for_correction"):
+            proc_path, _raw, err_msg = self.main_window.capture_frame_for_correction(target_page_num=target_page)
+            if proc_path and os.path.exists(proc_path):
+                self._display_staged_preview(proc_path)
+                return
+            elif err_msg != "OK":
+                QMessageBox.warning(self, "Scanner Recapture", f"Scanner capture failed:\n\n{err_msg}\n\nYou may also click 'Browse Image...' to select an image from disk.")
+                return
+
+        # Direct raw frame from main_window.last_frame_raw fallback
+        raw_frame = getattr(self.main_window, "last_frame_raw", None)
+        if raw_frame is not None and cv2 is not None:
+            try:
+                row = target_page - 1
+                base_dir = os.path.dirname(self.live_booklet_images[row]) if (0 <= row < len(self.live_booklet_images)) else "scratch"
+                os.makedirs(base_dir, exist_ok=True)
+                ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
+                out_path = os.path.join(base_dir, f"corrected_p{target_page}_{ts}.jpg").replace("\\", "/")
+
+                processed = CZURImageProcessor.process_document_image(
+                    raw_frame.copy(),
+                    color_mode=ColorMode.COLOR_ENHANCED,
+                    remove_fingers=True,
+                    auto_deskew=True,
+                    auto_crop=True
+                )
+                cv2.imwrite(out_path, processed if processed is not None else raw_frame)
+                self._display_staged_preview(out_path)
+                return
+            except Exception as e:
+                QMessageBox.critical(self, "Recapture Error", f"Failed to process scanner frame: {e}")
+                return
+
+        QMessageBox.information(
+            self, "Scanner Offline",
+            "No active video frame received from scanner device.\n\n"
+            "Please ensure the CZUR scanner device is opened in Live Camera Preview, or use 'Browse Image...' to pick a replacement scan."
+        )
+
+    def _on_browse_clicked(self):
+        """Loads replacement image from disk."""
+        fn, _ = QFileDialog.getOpenFileName(
+            self, "Select Replacement Page Scan", "",
+            "Image Files (*.jpg *.jpeg *.png *.tif *.tiff *.bmp)"
+        )
+        if fn and os.path.exists(fn):
+            self._display_staged_preview(fn)
+
+    def _on_retake_clicked(self):
+        """Discards newly scanned preview to allow another capture."""
+        self._clear_staged_preview()
+
+    def _on_replace_clicked(self):
+        """
+        Replaces the old page image with the newly captured image after operator confirmation:
+        - Maintains original page sequence and booklet info.
+        - Re-runs OCR and page-number validation on the new image.
+        - Updates the page's OCR result and live table.
+        - Replaces without creating duplicate pages.
+        """
+        if not self.staged_preview_path or not os.path.exists(self.staged_preview_path):
+            return
+
+        page_idx = self.current_selected_idx
+        row = page_idx - 1
+
+        reply = QMessageBox.question(
+            self,
+            "Confirm Page Replacement",
+            f"Are you sure you want to replace Page {page_idx} with the newly captured scan?\n\n"
+            "This will update the page in the booklet and re-run OCR validation.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        new_img_path = self.staged_preview_path
+
+        # 1. In-place replacement in image list
+        self.live_booklet_images[row] = new_img_path
+
+        # 2. Re-run OCR & Validation
+        prev_pages = [r["detected_page"] for i, r in enumerate(self.page_records) if i < row and r["detected_page"] is not None]
+        seq_res = PageNumberValidator.validate_page_sequence_on_scan(
+            image_input=new_img_path,
+            scan_idx=page_idx,
+            template_config=self.template_config,
+            previous_detected_pages=prev_pages
+        )
+
+        det_page = seq_res.get("detected_page")
+        while len(self.live_detected_pages) <= row:
+            self.live_detected_pages.append(None)
+        self.live_detected_pages[row] = det_page
+
+        # Update internal error list
+        self.live_sequence_errors = [e for e in self.live_sequence_errors if e.get("scan_idx") != page_idx]
+        if not seq_res.get("is_seq_valid", True):
+            self.live_sequence_errors.append(seq_res)
+
+        self.corrections_count += 1
+
+        # Emit replacement signal to notify OSMScannerView
+        self.page_replaced.emit(page_idx, new_img_path, seq_res)
+
+        # Re-analyze all records and refresh UI
+        self._analyze_pages()
+        self._populate_page_table()
+        self._clear_staged_preview()
+
+        # Update stat counters
+        valid_cnt = sum(1 for r in self.page_records if r["category"] == "VALID")
+        issue_cnt = len(self.page_records) - valid_cnt
+        self.lbl_stat_valid.setText(f"✔ {valid_cnt} Valid")
+        self.lbl_stat_issues.setText(f"⚠️ {issue_cnt} Need Review")
+        self.lbl_bottom_summary.setText(f"Total: {len(self.page_records)} pages  •  {valid_cnt} valid  •  {issue_cnt} warnings")
+
+        # Select the replaced row again to show new state
+        for r in range(self.table_pages.rowCount()):
+            item = self.table_pages.item(r, 0)
+            if item and item.data(Qt.ItemDataRole.UserRole) == page_idx:
+                self.table_pages.selectRow(r)
+                break
+
+        QMessageBox.information(
+            self, "Page Replaced",
+            f"✔ Page {page_idx} has been replaced and re-validated!\n\n"
+            f"Detected Page Number: {det_page if det_page is not None else 'None'}\n"
+            f"Status: {seq_res.get('status', 'OK')}\n\n"
+            "You may review other pages, or click 'Confirm & Generate PDF' when finished."
+        )
+
+    def _on_confirm_generate_clicked(self):
+        """Displays final confirmation dialog offering Confirm & Generate PDF or Back to Correction."""
+        issue_cnt = sum(1 for r in self.page_records if r["category"] != "VALID")
+        warn_txt = ""
+        if issue_cnt > 0:
+            warn_txt = f"\n\n⚠️ Note: {issue_cnt} page warning(s) remain uncorrected."
+
+        msg_box = QMessageBox(self)
+        msg_box.setWindowTitle("Confirm & Generate Final PDF")
+        msg_box.setText(
+            f"Ready to finalize Answer Booklet <b>{self.candidate_barcode}</b> ({len(self.page_records)} pages)?{warn_txt}\n\n"
+            "• Stamp candidate & tracking barcodes onto all pages\n"
+            "• Assemble final PDF in designated project folder\n"
+            "• Log booklet transaction in PDF Audit Records"
+        )
+        msg_box.setIcon(QMessageBox.Icon.Question)
+
+        btn_confirm = msg_box.addButton("Confirm & Generate PDF", QMessageBox.ButtonRole.AcceptRole)
+        btn_confirm.setStyleSheet("background-color: #16a34a; color: #ffffff; font-weight: bold; padding: 6px 14px;")
+        btn_back = msg_box.addButton("Back to Correction", QMessageBox.ButtonRole.RejectRole)
+        btn_back.setStyleSheet("background-color: #1e293b; color: #f8fafc; padding: 6px 12px;")
+
+        msg_box.exec()
+
+        if msg_box.clickedButton() == btn_confirm:
+            self.chosen_action = "CONFIRM"
+            self.accept()
+        else:
+            # Back to correction: stays in the dialog
+            pass
+
+
+# =============================================================================
+# Compatibility Aliases
+# =============================================================================
+
+class BookletCompletionDialog(QDialog):
+    """Compatibility wrapper that routes directly into the complete correction workflow."""
+
+    def __init__(
+        self,
+        booklet_id: str,
+        total_pages: int,
+        scanned_pages: int,
+        sequence_errors: List[dict],
+        project_name: str = "",
+        paper_name: str = "",
+        parent: Optional[QWidget] = None
+    ):
+        super().__init__(parent)
+        self.booklet_id = booklet_id
+        self.total_pages = total_pages
+        self.scanned_pages = scanned_pages
+        self.sequence_errors = list(sequence_errors or [])
+        self.project_name = project_name
+        self.paper_name = paper_name
+        self.chosen_action = "CONFIRM"
+
+        self.setWindowTitle("Booklet Scanning & OCR Completed")
+        self.setMinimumWidth(560)
+        self.setModal(True)
+        self.setStyleSheet("QDialog { background-color: #0f172a; color: #f8fafc; } QLabel { color: #f8fafc; }")
+        self._setup_ui()
+
+    def _setup_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(16)
+
+        header_row = QHBoxLayout()
+        icon_lbl = QLabel()
+        has_warnings = len(self.sequence_errors) > 0
+        icon_lbl.setPixmap(get_svg_icon(SVG_AUDIT if has_warnings else SVG_SHIELD_CHECK, "#f59e0b" if has_warnings else "#22c55e", 28).pixmap(28, 28))
+        header_row.addWidget(icon_lbl)
+
+        header_text = QVBoxLayout()
+        header_text.addWidget(QLabel(f"<b>Booklet Scanning & OCR Completed</b> ({self.scanned_pages}/{self.total_pages} Pages)"))
+        header_text.addWidget(QLabel(f"Booklet: <span style='color: #38bdf8;'>{self.booklet_id}</span>"))
+        header_row.addLayout(header_text, 1)
+        layout.addLayout(header_row)
+
+        prompt_box = QFrame()
+        prompt_box.setStyleSheet("background-color: #1e293b; border: 1px solid #334155; border-radius: 6px; padding: 10px;")
+        pb_layout = QVBoxLayout(prompt_box)
+        q_lbl = QLabel("<b>Have all pages been scanned and validated correctly?</b>")
+        q_lbl.setStyleSheet("font-size: 13px;")
+        pb_layout.addWidget(q_lbl)
+        if has_warnings:
+            w_lbl = QLabel(f"⚠️ {len(self.sequence_errors)} page warning(s) were detected. You may correct individual pages now.")
+            w_lbl.setStyleSheet("color: #fde68a; font-size: 11px;")
+            pb_layout.addWidget(w_lbl)
+        layout.addWidget(prompt_box)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+
+        self.btn_correct_page = QPushButton("Correct a Page")
+        self.btn_correct_page.setStyleSheet("background-color: #d97706; color: #ffffff; font-weight: bold; padding: 8px 16px; border-radius: 5px;")
+        self.btn_correct_page.clicked.connect(self._on_correct_clicked)
+        btn_row.addWidget(self.btn_correct_page)
+
+        self.btn_confirm_continue = QPushButton("Confirm & Continue")
+        self.btn_confirm_continue.setStyleSheet("background-color: #16a34a; color: #ffffff; font-weight: bold; padding: 8px 18px; border-radius: 5px;")
+        self.btn_confirm_continue.clicked.connect(self._on_confirm_clicked)
+        btn_row.addWidget(self.btn_confirm_continue)
+
+        layout.addLayout(btn_row)
+
+    def _on_confirm_clicked(self):
+        self.chosen_action = "CONFIRM"
+        self.accept()
+
+    def _on_correct_clicked(self):
+        self.chosen_action = "CORRECT"
+        self.accept()
+
+
+# Alias for backward compatibility
+PageCorrectionWorkflowDialog = PostScanningCorrectionDialog

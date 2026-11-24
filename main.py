@@ -40,13 +40,18 @@ def main():
     app.setFont(QFont("Segoe UI", 10))
     app.setStyleSheet(theme_manager.get_theme_qss())
 
-    # Authentication Gateway
+    # Authentication Gateway (Sign In - OSM Scanner Studio)
     login_dlg = LoginDialog()
+    login_dlg.show()
+    login_dlg.raise_()
+    login_dlg.activateWindow()
     if login_dlg.exec() != LoginDialog.DialogCode.Accepted:
         sys.exit(0)
 
     window = MainWindow()
     window.show()
+    window.raise_()
+    window.activateWindow()
 
     sys.exit(app.exec())
 

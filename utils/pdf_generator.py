@@ -5,6 +5,7 @@ with template margin cropping, starting confidential blur masking, every-page ba
 and MySQL database audit trail logging.
 """
 
+import hashlib
 import io
 import logging
 import os
@@ -734,7 +735,25 @@ class PDFGenerator:
         if not pdf_success:
             return False, "Failed to compile multi-page PDF.", validation_report, {}
 
-        # 5. Database Logging
+        # 5. Cryptographic SHA-256 Hash Binding & Candidate Roster Cross-Match
+        sha256_hash = None
+        try:
+            with open(output_pdf_path, "rb") as f_hash:
+                sha256_hash = hashlib.sha256(f_hash.read()).hexdigest()
+        except Exception:
+            pass
+
+        roster_matched = 0
+        barcode_to_match = detected_inbuilt_bc or final_tracking_barcode
+        try:
+            if hasattr(db, "lookup_candidate_by_barcode") and barcode_to_match:
+                cand_info = db.lookup_candidate_by_barcode(barcode_to_match, resolved_proj_id)
+                if cand_info:
+                    roster_matched = 1
+        except Exception:
+            pass
+
+        # 6. Database Logging
         record_id = db.insert_pdf_record(
             pdf_name=pdf_filename,
             pdf_location=os.path.abspath(output_pdf_path),
@@ -745,8 +764,16 @@ class PDFGenerator:
             project_id=resolved_proj_id,
             projectpaperid=p_paper_id,
             paper_id=resolved_paper_id,
-            project_paper_id=p_paper_id
+            project_paper_id=p_paper_id,
+            sha256_hash=sha256_hash,
+            roster_matched=roster_matched
         )
+
+        if record_id and hasattr(db, "mark_candidate_scanned") and barcode_to_match:
+            try:
+                db.mark_candidate_scanned(barcode_to_match, record_id, resolved_proj_id)
+            except Exception:
+                pass
 
         db_location = db.format_relative_db_path(output_pdf_path)
         pdf_report = {

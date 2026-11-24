@@ -52,7 +52,7 @@ class ScannedPage:
         self.thumbnail_path = ""
         self.rotation_angle = 0  # 0, 90, 180, 270
         self.orientation = "auto"  # "portrait", "landscape", or "auto"
-        self.color_mode = ColorMode.COLOR_ENHANCED
+        self.color_mode = ColorMode.ORIGINAL
         self.dpi = 300
         self.quality = 90
         self.brightness = 0
@@ -114,7 +114,7 @@ class DocumentManager:
         flatten_curve: bool = False,
         split_double_pages: bool = False,
         template_config: Optional[Dict[str, Any]] = None,
-        auto_rotate_template: bool = True,
+        auto_rotate_template: bool = False,
         orientation: str = "auto",
         brightness: Optional[int] = None,
         dpi: Optional[int] = None,
@@ -187,7 +187,7 @@ class DocumentManager:
         auto_crop: bool,
         flatten_curve: bool,
         template_config: Optional[Dict[str, Any]] = None,
-        auto_rotate_template: bool = True,
+        auto_rotate_template: bool = False,
         orientation: str = "auto",
         brightness: Optional[int] = None,
         dpi: Optional[int] = None,

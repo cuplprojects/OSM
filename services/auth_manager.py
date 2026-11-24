@@ -90,6 +90,61 @@ class AuthManager:
             # Sanitize error output to prevent leaking database exception text to UI
             return False, "Authentication service error. Please verify database connectivity.", None
 
+    def auto_login_default(self) -> Optional[Dict[str, Any]]:
+        """
+        Automatically establishes default administrator session on application start,
+        enabling instant UI launch without blocking the operator with a modal prompt.
+        """
+        try:
+            import json
+            db = get_db_connection()
+            users = db.get_users()
+            admin_user = next((u for u in users if str(u.get("RoleName", "")).lower() == "admin"), None)
+            if not admin_user and users:
+                admin_user = users[0]
+            if admin_user:
+                user_id = admin_user.get("Id")
+                user_data = db.get_user_by_id(user_id) if user_id else admin_user
+                user_type = str(user_data.get("UserType", "admin")).strip()
+                role = db.get_role_by_name(user_type)
+                if not role:
+                    role = db.get_role_by_id(user_data.get("RoleId", 1))
+
+                permissions = []
+                role_name = "Admin"
+                hierarchy_level = 1
+                if role:
+                    role_name = role.get("RoleName", "Admin")
+                    hierarchy_level = role.get("HierarchyLevel", 1)
+                    perms_raw = role.get("Permissions")
+                    if isinstance(perms_raw, list):
+                        permissions = perms_raw
+                    elif isinstance(perms_raw, str) and perms_raw:
+                        try:
+                            permissions = json.loads(perms_raw)
+                        except Exception:
+                            permissions = [p.strip() for p in perms_raw.split(",") if p.strip()]
+
+                self._current_user = {
+                    "Id": user_id,
+                    "Name": user_data.get("Name", "System Administrator"),
+                    "Email": user_data.get("Email", "admin@osm.com"),
+                    "UserType": user_type,
+                    "RoleName": role_name,
+                    "RoleId": role.get("RoleId") if role else 1,
+                    "HierarchyLevel": hierarchy_level,
+                    "Permissions": permissions,
+                    "Phone": user_data.get("Phone", ""),
+                    "Address": user_data.get("Address", ""),
+                    "IsActive": bool(user_data.get("IsActive", 1))
+                }
+                logger.info(f"Auto-authenticated as '{self._current_user.get('Name')}' ({self._current_user.get('RoleName')}).")
+                self._notify_listeners()
+                return self._current_user
+        except Exception as e:
+            logger.warning(f"Auto-login error: {e}")
+        return None
+
     def logout(self):
         """Clears current active user session."""
         if self._current_user:
@@ -217,15 +272,8 @@ class AuthManager:
 
     def get_role_badge(self) -> str:
         if not self._current_user:
-            return "🔒 Guest"
-        role = self._current_user.get("RoleName", "User")
-        if self.is_admin():
-            return f"👑 {role}"
-        elif self.is_coordinator():
-            return f"📋 {role}"
-        elif self.is_operator():
-            return f"🛡️ {role}"
-        return f"👤 {role}"
+            return "Guest"
+        return self._current_user.get("RoleName", "User")
 
 
 auth_manager = AuthManager.get_instance()

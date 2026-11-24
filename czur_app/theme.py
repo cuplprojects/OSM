@@ -19,6 +19,13 @@ _CHEVRON_DOWN_LIGHT = f"{_ASSETS_DIR}/chevron_down_light.svg"
 _CHEVRON_DOWN_LIGHT_HOVER = f"{_ASSETS_DIR}/chevron_down_light_hover.svg"
 _CHEVRON_DOWN_LIGHT_DISABLED = f"{_ASSETS_DIR}/chevron_down_light_disabled.svg"
 
+CHEVRON_DOWN_DARK = _CHEVRON_DOWN_DARK
+CHEVRON_DOWN_DARK_HOVER = _CHEVRON_DOWN_DARK_HOVER
+CHEVRON_DOWN_DARK_DISABLED = _CHEVRON_DOWN_DARK_DISABLED
+CHEVRON_DOWN_LIGHT = _CHEVRON_DOWN_LIGHT
+CHEVRON_DOWN_LIGHT_HOVER = _CHEVRON_DOWN_LIGHT_HOVER
+CHEVRON_DOWN_LIGHT_DISABLED = _CHEVRON_DOWN_LIGHT_DISABLED
+
 _CHECKBOX_CHECKED = f"{_ASSETS_DIR}/checkbox_checked.svg"
 _CHECKBOX_INDETERMINATE = f"{_ASSETS_DIR}/checkbox_indeterminate.svg"
 _CHECKBOX_DISABLED = f"{_ASSETS_DIR}/checkbox_disabled.svg"
@@ -377,15 +384,14 @@ QComboBox::drop-down {
     subcontrol-origin: padding;
     subcontrol-position: top right;
     width: 28px;
-    border-left: 1px solid #334155;
-    border-top-right-radius: 6px;
-    border-bottom-right-radius: 6px;
+    border: none;
+    background: transparent;
 }
 
 QComboBox::down-arrow {
     image: url(__CHEVRON_DOWN__);
-    width: 12px;
-    height: 12px;
+    width: 13px;
+    height: 13px;
 }
 
 QComboBox::down-arrow:hover, QComboBox::down-arrow:focus {
@@ -717,6 +723,42 @@ QToolTip {
     border: 1px solid #475569;
     padding: 6px 10px;
     border-radius: 4px;
+}
+
+/* Modal Dialogs & Message Boxes */
+QMessageBox {
+    background-color: #0f172a;
+    color: #f8fafc;
+}
+
+QMessageBox QLabel {
+    background-color: transparent;
+    color: #f8fafc;
+    font-size: 13px;
+    min-height: 40px;
+}
+
+QMessageBox QPushButton {
+    background-color: #1e293b;
+    color: #f8fafc;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 6px 18px;
+    font-size: 12px;
+    font-weight: 600;
+    min-width: 75px;
+    min-height: 28px;
+}
+
+QMessageBox QPushButton:hover {
+    background-color: #334155;
+    border-color: #0284c7;
+    color: #38bdf8;
+}
+
+QMessageBox QPushButton:pressed {
+    background-color: #0284c7;
+    color: #ffffff;
 }
 """
 
@@ -1072,15 +1114,14 @@ QComboBox::drop-down {
     subcontrol-origin: padding;
     subcontrol-position: top right;
     width: 28px;
-    border-left: 1px solid #e2e8f0;
-    border-top-right-radius: 6px;
-    border-bottom-right-radius: 6px;
+    border: none;
+    background: transparent;
 }
 
 QComboBox::down-arrow {
     image: url(__CHEVRON_DOWN_LIGHT__);
-    width: 12px;
-    height: 12px;
+    width: 13px;
+    height: 13px;
 }
 
 QComboBox::down-arrow:hover, QComboBox::down-arrow:focus {
@@ -1415,6 +1456,42 @@ QToolTip {
     padding: 6px 10px;
     border-radius: 4px;
 }
+
+/* Modal Dialogs & Message Boxes */
+QMessageBox {
+    background-color: #ffffff;
+    color: #0f172a;
+}
+
+QMessageBox QLabel {
+    background-color: transparent;
+    color: #0f172a;
+    font-size: 13px;
+    min-height: 40px;
+}
+
+QMessageBox QPushButton {
+    background-color: #f1f5f9;
+    color: #0f172a;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 6px 18px;
+    font-size: 12px;
+    font-weight: 600;
+    min-width: 75px;
+    min-height: 28px;
+}
+
+QMessageBox QPushButton:hover {
+    background-color: #e2e8f0;
+    border-color: #0284c7;
+    color: #0284c7;
+}
+
+QMessageBox QPushButton:pressed {
+    background-color: #0284c7;
+    color: #ffffff;
+}
 """
 
 DARK_THEME_QSS = _RAW_DARK_THEME_QSS.replace(
@@ -1466,7 +1543,7 @@ class ThemeManager(QObject):
     def __init__(self):
         super().__init__()
         self._settings = QSettings("CZUR_OSM", "ScannerStudio")
-        self._current_theme = self._settings.value("app_theme", self.THEME_LIGHT)
+        self._current_theme = self._settings.value("app_theme", self.THEME_DARK)
 
     @property
     def current_theme(self) -> str:
@@ -1485,7 +1562,7 @@ class ThemeManager(QObject):
     def apply_theme(self, theme_name: str, app: Optional[QApplication] = None):
         """Applies theme stylesheet to the Qt Application instance."""
         if theme_name not in (self.THEME_DARK, self.THEME_LIGHT):
-            theme_name = self.THEME_LIGHT
+            theme_name = self.THEME_DARK
 
         self._current_theme = theme_name
         self._settings.setValue("app_theme", theme_name)

@@ -6,6 +6,7 @@ or accept warnings on the go.
 """
 
 import os
+import re
 from typing import Optional, Tuple, Dict, Any
 
 try:
@@ -33,6 +34,8 @@ class InteractiveImageCanvas(QGraphicsView):
     High-performance, GPU-accelerated interactive document image viewer.
     Supports smooth zoom (wheel or buttons), pan (mouse drag), and ROI highlighting.
     """
+    canvas_clicked = pyqtSignal(float, float)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.scene = QGraphicsScene(self)
@@ -48,6 +51,21 @@ class InteractiveImageCanvas(QGraphicsView):
         self._pixmap_item: Optional[QGraphicsPixmapItem] = None
         self._current_zoom = 1.0
         self._roi_rect = None
+        self._press_pos = None
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_pos = event.pos()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if self._press_pos is not None and event.button() == Qt.MouseButton.LeftButton:
+            dist = (event.pos() - self._press_pos).manhattanLength()
+            self._press_pos = None
+            if dist < 6:
+                scene_pt = self.mapToScene(event.pos())
+                self.canvas_clicked.emit(scene_pt.x(), scene_pt.y())
 
     def set_image(self, pixmap: QPixmap, roi: Optional[Tuple[int, int, int, int]] = None, dual_rois: Optional[Tuple[Any, Any]] = None):
         """Loads document image and draws optional highlight around Page Number ROI(s)."""
@@ -67,7 +85,7 @@ class InteractiveImageCanvas(QGraphicsView):
                 mid_x = pw // 2
                 spine_pen = QPen(QColor("#f59e0b"), 2, Qt.PenStyle.DashLine)
                 self.scene.addLine(mid_x, 0, mid_x, ph, spine_pen)
-                lbl_spine = self.scene.addText("✂ Center Split / Spine", QFont("Segoe UI", 11, QFont.Weight.Bold))
+                lbl_spine = self.scene.addText("Center Split / Spine", QFont("Segoe UI", 11, QFont.Weight.Bold))
                 lbl_spine.setDefaultTextColor(QColor("#f59e0b"))
                 lbl_spine.setPos(mid_x + 8, 20)
 
@@ -160,6 +178,8 @@ class SequenceCorrectionDialog(QDialog):
         status: str = "",
         seq_error_type: str = "ERROR",
         page_no_roi: Optional[str] = None,
+        right_page_no_roi: Optional[str] = None,
+        template_config: Optional[Dict[str, Any]] = None,
         parent: Optional[QWidget] = None
     ):
         super().__init__(parent)
@@ -173,9 +193,12 @@ class SequenceCorrectionDialog(QDialog):
         self.status_msg = status or "Sequence Validation Error"
         self.seq_error_type = seq_error_type or "ERROR"
         self.page_no_roi_str = page_no_roi
+        self.template_config = template_config or {}
+        self.right_page_no_roi_str = right_page_no_roi or self.template_config.get("right_page_no_position")
 
-        # Parse parsed ROI tuple (x, y, w, h)
+        # Parse parsed ROI tuples (x, y, w, h)
         self.parsed_roi = BarcodeReader.parse_roi(page_no_roi) if page_no_roi else None
+        self.parsed_right_roi = BarcodeReader.parse_roi(self.right_page_no_roi_str) if self.right_page_no_roi_str else None
 
         # Check if spread image (landscape facing pages where width > 1.15 * height)
         self.is_spread = False
@@ -216,7 +239,7 @@ class SequenceCorrectionDialog(QDialog):
         self.split_left_page = self.default_left_page
         self.split_right_page = self.default_right_page
 
-        self.setWindowTitle(f"⚠️ Page Sequence Alert — Scan #{self.scan_idx} of {self.total_exp}")
+        self.setWindowTitle(f"Page Sequence Alert — Scan #{self.scan_idx} of {self.total_exp}")
         self.setMinimumSize(1020, 720)
         self.resize(1160, 780)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMaximizeButtonHint)
@@ -236,34 +259,53 @@ class SequenceCorrectionDialog(QDialog):
             QLabel {
                 color: #f8fafc;
             }
+            QMessageBox {
+                background-color: #0f172a;
+                color: #f8fafc;
+            }
+            QMessageBox QLabel {
+                background-color: transparent;
+                color: #f8fafc;
+                font-size: 13px;
+            }
+            QMessageBox QPushButton {
+                background-color: #1e293b;
+                color: #f8fafc;
+                border: 1px solid #334155;
+                border-radius: 6px;
+                padding: 6px 16px;
+                min-width: 75px;
+            }
         """)
 
         # -------------------------------------------------------------
         # TOP ALERT BANNER
         # -------------------------------------------------------------
         banner_frame = QFrame()
+        banner_frame.setObjectName("seqAlertBanner")
         banner_frame.setStyleSheet("""
-            QFrame {
+            QFrame#seqAlertBanner {
                 background-color: #1e1b4b;
                 border: 1px solid #dc2626;
                 border-left: 6px solid #ef4444;
                 border-radius: 6px;
-                padding: 4px;
+                padding: 6px 12px;
+            }
+            QFrame#seqAlertBanner QLabel {
+                background: transparent;
+                border: none;
+                padding: 0px;
             }
         """)
         banner_layout = QHBoxLayout(banner_frame)
         banner_layout.setContentsMargins(12, 8, 12, 8)
         banner_layout.setSpacing(12)
 
-        lbl_icon = QLabel("⚠️")
-        lbl_icon.setStyleSheet("font-size: 28px;")
-        banner_layout.addWidget(lbl_icon)
-
         text_layout = QVBoxLayout()
         text_layout.setSpacing(2)
 
         type_badge = f"<span style='background-color: #991b1b; color: #fecaca; font-weight: bold; padding: 2px 8px; border-radius: 4px; font-size: 11px;'>{self.seq_error_type}</span>"
-        spread_badge = " &nbsp; <span style='background-color: #312e81; color: #a5b4fc; font-weight: bold; padding: 2px 8px; border-radius: 4px; font-size: 11px;'>📖 Two-Page Spread</span>" if self.is_spread else ""
+        spread_badge = " &nbsp; <span style='background-color: #312e81; color: #a5b4fc; font-weight: bold; padding: 2px 8px; border-radius: 4px; font-size: 11px;'>Two-Page Spread</span>" if self.is_spread else ""
         title_lbl = QLabel(f"<b>Sequence Validation Alert — Scan #{self.scan_idx} of {self.total_exp}</b> &nbsp; {type_badge}{spread_badge}")
         title_lbl.setStyleSheet("font-size: 15px; color: #f8fafc;")
 
@@ -300,22 +342,22 @@ class SequenceCorrectionDialog(QDialog):
         toolbar = QHBoxLayout()
         toolbar.setSpacing(6)
 
-        lbl_view_title = QLabel("📄 <b>Scanned Page View</b>")
+        lbl_view_title = QLabel("<b>Scanned Page View</b>")
         lbl_view_title.setStyleSheet("font-size: 12px; color: #94a3b8;")
         toolbar.addWidget(lbl_view_title)
         toolbar.addStretch()
 
-        btn_fit = QPushButton("↔ Fit Page")
+        btn_fit = QPushButton("Fit Page")
         btn_fit.setStyleSheet("background-color: #1e293b; color: #e2e8f0; padding: 4px 10px; border-radius: 4px; border: 1px solid #334155; font-size: 11px;")
         btn_fit.clicked.connect(lambda: self.canvas.fit_in_view())
         toolbar.addWidget(btn_fit)
 
-        btn_in = QPushButton("🔍 Zoom In")
+        btn_in = QPushButton("Zoom In")
         btn_in.setStyleSheet("background-color: #1e293b; color: #e2e8f0; padding: 4px 10px; border-radius: 4px; border: 1px solid #334155; font-size: 11px;")
         btn_in.clicked.connect(lambda: self.canvas.zoom_in())
         toolbar.addWidget(btn_in)
 
-        btn_out = QPushButton("🔍 Zoom Out")
+        btn_out = QPushButton("Zoom Out")
         btn_out.setStyleSheet("background-color: #1e293b; color: #e2e8f0; padding: 4px 10px; border-radius: 4px; border: 1px solid #334155; font-size: 11px;")
         btn_out.clicked.connect(lambda: self.canvas.zoom_out())
         toolbar.addWidget(btn_out)
@@ -325,10 +367,35 @@ class SequenceCorrectionDialog(QDialog):
         btn_act.clicked.connect(lambda: self.canvas.zoom_actual())
         toolbar.addWidget(btn_act)
 
+        # Quick Manual Orientation Tools (Fix inverted or sideways scans)
+        toolbar.addSpacing(6)
+        btn_rot_left = QPushButton("↶ 90°")
+        btn_rot_left.setToolTip("Rotate 90° Counter-Clockwise")
+        btn_rot_left.setStyleSheet("background-color: #1e293b; color: #38bdf8; padding: 4px 8px; border-radius: 4px; border: 1px solid #0284c7; font-size: 11px; font-weight: bold;")
+        btn_rot_left.clicked.connect(lambda: self.rotate_image_and_refresh(270))
+        toolbar.addWidget(btn_rot_left)
+
+        btn_rot_right = QPushButton("↷ 90°")
+        btn_rot_right.setToolTip("Rotate 90° Clockwise")
+        btn_rot_right.setStyleSheet("background-color: #1e293b; color: #38bdf8; padding: 4px 8px; border-radius: 4px; border: 1px solid #0284c7; font-size: 11px; font-weight: bold;")
+        btn_rot_right.clicked.connect(lambda: self.rotate_image_and_refresh(90))
+        toolbar.addWidget(btn_rot_right)
+
+        btn_flip_180 = QPushButton("🔄 Flip 180°")
+        btn_flip_180.setToolTip("Rotate 180° (Fix Inverted / Upside-Down Scan)")
+        btn_flip_180.setStyleSheet("background-color: #1e293b; color: #f59e0b; padding: 4px 8px; border-radius: 4px; border: 1px solid #d97706; font-size: 11px; font-weight: bold;")
+        btn_flip_180.clicked.connect(lambda: self.rotate_image_and_refresh(180))
+        toolbar.addWidget(btn_flip_180)
+
         left_layout.addLayout(toolbar)
 
         self.canvas = InteractiveImageCanvas()
+        self.canvas.canvas_clicked.connect(self._on_canvas_clicked)
         left_layout.addWidget(self.canvas, 1)
+
+        lbl_hint = QLabel("<b>Click directly on the printed page number in the image above</b> to snap the detection box onto it.")
+        lbl_hint.setStyleSheet("font-size: 11px; color: #38bdf8; background-color: #0f172a; padding: 5px 8px; border-radius: 4px; border: 1px solid #1e293b;")
+        left_layout.addWidget(lbl_hint)
 
         splitter.addWidget(left_widget)
 
@@ -351,16 +418,46 @@ class SequenceCorrectionDialog(QDialog):
         crop_layout.setContentsMargins(6, 6, 6, 6)
         crop_layout.setSpacing(6)
 
-        lbl_crop_hdr = QLabel("🔍 <b>Page Number ROI Close-up:</b>")
+        lbl_crop_hdr = QLabel("<b>Page Number ROI Close-up:</b>")
         lbl_crop_hdr.setStyleSheet("font-size: 11px; color: #38bdf8;")
         crop_layout.addWidget(lbl_crop_hdr)
 
         # Single Preview
+        self.single_crop_container = QWidget()
+        s_crop_layout = QVBoxLayout(self.single_crop_container)
+        s_crop_layout.setContentsMargins(0, 0, 0, 0)
+        s_crop_layout.setSpacing(4)
         self.lbl_crop_preview = QLabel("Loading close-up...")
         self.lbl_crop_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_crop_preview.setMinimumHeight(110)
         self.lbl_crop_preview.setStyleSheet("background-color: #020617; border: 1px dashed #0284c7; border-radius: 4px;")
-        crop_layout.addWidget(self.lbl_crop_preview)
+        s_crop_layout.addWidget(self.lbl_crop_preview)
+
+        s_nudge_row = QHBoxLayout()
+        s_nudge_row.setSpacing(4)
+        btn_s_left = QPushButton("◀")
+        btn_s_left.setToolTip("Shift ROI Left (-20px)")
+        btn_s_left.setStyleSheet("background-color: #1e293b; color: #38bdf8; border: 1px solid #0284c7; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_s_left.clicked.connect(lambda: self.nudge_single_roi(-20, 0))
+        btn_s_up = QPushButton("▲")
+        btn_s_up.setToolTip("Shift ROI Up (-20px)")
+        btn_s_up.setStyleSheet("background-color: #1e293b; color: #38bdf8; border: 1px solid #0284c7; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_s_up.clicked.connect(lambda: self.nudge_single_roi(0, -20))
+        btn_s_down = QPushButton("▼")
+        btn_s_down.setToolTip("Shift ROI Down (+20px)")
+        btn_s_down.setStyleSheet("background-color: #1e293b; color: #38bdf8; border: 1px solid #0284c7; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_s_down.clicked.connect(lambda: self.nudge_single_roi(0, 20))
+        btn_s_right = QPushButton("▶")
+        btn_s_right.setToolTip("Shift ROI Right (+20px)")
+        btn_s_right.setStyleSheet("background-color: #1e293b; color: #38bdf8; border: 1px solid #0284c7; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_s_right.clicked.connect(lambda: self.nudge_single_roi(20, 0))
+        s_nudge_row.addWidget(btn_s_left)
+        s_nudge_row.addWidget(btn_s_up)
+        s_nudge_row.addWidget(btn_s_down)
+        s_nudge_row.addWidget(btn_s_right)
+        s_crop_layout.addLayout(s_nudge_row)
+
+        crop_layout.addWidget(self.single_crop_container)
 
         # Dual Spread Previews (Left & Right)
         self.spread_crops_container = QWidget()
@@ -381,15 +478,25 @@ class SequenceCorrectionDialog(QDialog):
 
         l_nudge_row = QHBoxLayout()
         l_nudge_row.setSpacing(4)
-        btn_l_left = QPushButton("◀ Shift")
-        btn_l_left.setToolTip("Shift Left Page ROI Left")
-        btn_l_left.setStyleSheet("background-color: #1e293b; color: #94a3b8; border: 1px solid #334155; font-size: 11px; padding: 2px 6px; border-radius: 3px;")
-        btn_l_left.clicked.connect(lambda: self.nudge_left_roi(-25))
-        btn_l_right = QPushButton("Shift ▶")
-        btn_l_right.setToolTip("Shift Left Page ROI Right")
-        btn_l_right.setStyleSheet("background-color: #1e293b; color: #94a3b8; border: 1px solid #334155; font-size: 11px; padding: 2px 6px; border-radius: 3px;")
-        btn_l_right.clicked.connect(lambda: self.nudge_left_roi(25))
+        btn_l_left = QPushButton("◀")
+        btn_l_left.setToolTip("Shift Left Page ROI Left (-20px)")
+        btn_l_left.setStyleSheet("background-color: #1e293b; color: #38bdf8; border: 1px solid #0284c7; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_l_left.clicked.connect(lambda: self.nudge_left_roi(-20, 0))
+        btn_l_up = QPushButton("▲")
+        btn_l_up.setToolTip("Shift Left Page ROI Up (-20px)")
+        btn_l_up.setStyleSheet("background-color: #1e293b; color: #38bdf8; border: 1px solid #0284c7; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_l_up.clicked.connect(lambda: self.nudge_left_roi(0, -20))
+        btn_l_down = QPushButton("▼")
+        btn_l_down.setToolTip("Shift Left Page ROI Down (+20px)")
+        btn_l_down.setStyleSheet("background-color: #1e293b; color: #38bdf8; border: 1px solid #0284c7; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_l_down.clicked.connect(lambda: self.nudge_left_roi(0, 20))
+        btn_l_right = QPushButton("▶")
+        btn_l_right.setToolTip("Shift Left Page ROI Right (+20px)")
+        btn_l_right.setStyleSheet("background-color: #1e293b; color: #38bdf8; border: 1px solid #0284c7; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_l_right.clicked.connect(lambda: self.nudge_left_roi(20, 0))
         l_nudge_row.addWidget(btn_l_left)
+        l_nudge_row.addWidget(btn_l_up)
+        l_nudge_row.addWidget(btn_l_down)
         l_nudge_row.addWidget(btn_l_right)
         l_crop_col.addLayout(l_nudge_row)
 
@@ -397,7 +504,7 @@ class SequenceCorrectionDialog(QDialog):
 
         # Right crop box
         r_crop_col = QVBoxLayout()
-        lbl_r_tag = QLabel("➡ <b>Right Page # ROI:</b>")
+        lbl_r_tag = QLabel("<b>Right Page # ROI:</b>")
         lbl_r_tag.setStyleSheet("font-size: 10px; color: #34d399;")
         r_crop_col.addWidget(lbl_r_tag)
         self.lbl_crop_right = QLabel("Right ROI")
@@ -408,23 +515,39 @@ class SequenceCorrectionDialog(QDialog):
 
         r_nudge_row = QHBoxLayout()
         r_nudge_row.setSpacing(4)
-        btn_r_left = QPushButton("◀ Shift")
-        btn_r_left.setToolTip("Shift Right Page ROI Left towards center")
-        btn_r_left.setStyleSheet("background-color: #1e293b; color: #34d399; border: 1px solid #059669; font-size: 11px; padding: 2px 6px; border-radius: 3px; font-weight: bold;")
-        btn_r_left.clicked.connect(lambda: self.nudge_right_roi(-25))
-        btn_r_right = QPushButton("Shift ▶")
-        btn_r_right.setToolTip("Shift Right Page ROI Right towards edge")
-        btn_r_right.setStyleSheet("background-color: #1e293b; color: #34d399; border: 1px solid #059669; font-size: 11px; padding: 2px 6px; border-radius: 3px; font-weight: bold;")
-        btn_r_right.clicked.connect(lambda: self.nudge_right_roi(25))
+        btn_r_left = QPushButton("Left")
+        btn_r_left.setToolTip("Shift Right Page ROI Left (-20px)")
+        btn_r_left.setStyleSheet("background-color: #1e293b; color: #34d399; border: 1px solid #059669; font-size: 10px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_r_left.clicked.connect(lambda: self.nudge_right_roi(-20, 0))
+        btn_r_up = QPushButton("Up")
+        btn_r_up.setToolTip("Shift Right Page ROI Up (-20px)")
+        btn_r_up.setStyleSheet("background-color: #1e293b; color: #34d399; border: 1px solid #059669; font-size: 10px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_r_up.clicked.connect(lambda: self.nudge_right_roi(0, -20))
+        btn_r_down = QPushButton("Down")
+        btn_r_down.setToolTip("Shift Right Page ROI Down (+20px)")
+        btn_r_down.setStyleSheet("background-color: #1e293b; color: #34d399; border: 1px solid #059669; font-size: 10px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_r_down.clicked.connect(lambda: self.nudge_right_roi(0, 20))
+        btn_r_right = QPushButton("Right")
+        btn_r_right.setToolTip("Shift Right Page ROI Right (+20px)")
+        btn_r_right.setStyleSheet("background-color: #1e293b; color: #34d399; border: 1px solid #059669; font-size: 10px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_r_right.clicked.connect(lambda: self.nudge_right_roi(20, 0))
         r_nudge_row.addWidget(btn_r_left)
+        r_nudge_row.addWidget(btn_r_up)
+        r_nudge_row.addWidget(btn_r_down)
         r_nudge_row.addWidget(btn_r_right)
         r_crop_col.addLayout(r_nudge_row)
+
+        btn_r_align = QPushButton("Reset / Align with Left")
+        btn_r_align.setToolTip("Resets Right Page ROI to match Left Page baseline height and symmetrical margin")
+        btn_r_align.setStyleSheet("background-color: #0f766e; color: #ecfdf5; font-size: 10px; font-weight: bold; padding: 2px 4px; border-radius: 3px; border: 1px solid #14b8a6;")
+        btn_r_align.clicked.connect(self.align_right_roi_with_left)
+        r_crop_col.addWidget(btn_r_align)
 
         spread_crops_layout.addLayout(r_crop_col)
 
         crop_layout.addWidget(self.spread_crops_container)
         self.spread_crops_container.setVisible(self.is_spread)
-        self.lbl_crop_preview.setVisible(not self.is_spread)
+        self.single_crop_container.setVisible(not self.is_spread)
 
         right_layout.addWidget(crop_box)
 
@@ -435,12 +558,12 @@ class SequenceCorrectionDialog(QDialog):
         correct_layout.setContentsMargins(8, 8, 8, 8)
         correct_layout.setSpacing(8)
 
-        lbl_corr_title = QLabel("✏ <b>Page Correction & Verification:</b>")
+        lbl_corr_title = QLabel("<b>Page Correction & Verification:</b>")
         lbl_corr_title.setStyleSheet("font-size: 13px; color: #34d399; font-weight: bold;")
         correct_layout.addWidget(lbl_corr_title)
 
         # Spread Mode Checkbox Toggle
-        self.chk_spread_mode = QCheckBox("📖 Facing Spread (Two Pages in this Image)")
+        self.chk_spread_mode = QCheckBox("Facing Spread (Two Pages in this Image)")
         self.chk_spread_mode.setChecked(self.is_spread)
         self.chk_spread_mode.setStyleSheet("font-size: 11px; font-weight: 600; color: #a5b4fc;")
         self.chk_spread_mode.toggled.connect(self._on_spread_mode_toggled)
@@ -481,7 +604,7 @@ class SequenceCorrectionDialog(QDialog):
         spin_row.addWidget(self.spin_page_number, 1)
         single_layout.addLayout(spin_row)
 
-        self.btn_apply_correction = QPushButton("✔ Confirm & Correct Page")
+        self.btn_apply_correction = QPushButton("Confirm & Correct Page")
         self.btn_apply_correction.setMinimumHeight(40)
         self.btn_apply_correction.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_apply_correction.setStyleSheet("""
@@ -544,7 +667,7 @@ class SequenceCorrectionDialog(QDialog):
         # Right Spinbox
         r_spin_box = QVBoxLayout()
         r_spin_box.setSpacing(2)
-        lbl_r_spin = QLabel("➡ Right Page #:")
+        lbl_r_spin = QLabel("Right Page #:")
         lbl_r_spin.setStyleSheet("font-size: 12px; font-weight: 600; color: #34d399;")
         self.spin_right_page = QSpinBox()
         self.spin_right_page.setRange(1, 500)
@@ -569,7 +692,7 @@ class SequenceCorrectionDialog(QDialog):
         spread_layout.addLayout(dual_spin_row)
 
         # Checkbox: Left page is inside cover (Instructions / No Page Number)
-        self.chk_left_is_cover = QCheckBox("📄 Left Page is Inside Cover (No Page # / Notice)")
+        self.chk_left_is_cover = QCheckBox("Left Page is Inside Cover (No Page # / Notice)")
         self.chk_left_is_cover.setStyleSheet("font-size: 11px; font-weight: 600; color: #f59e0b;")
         is_first_spread = (self.expected_page == 1 or self.detected_page == 1 or self.scan_idx <= 2)
         self.chk_left_is_cover.setChecked(is_first_spread and self.is_spread)
@@ -579,7 +702,7 @@ class SequenceCorrectionDialog(QDialog):
             self.spin_left_page.setEnabled(False)
 
         # Button 1: Split into 2 Pages & Apply (Recommended)
-        self.btn_split_pages = QPushButton(f"✂ Split into 2 Pages (Page {self.default_left_page} & {self.default_right_page})")
+        self.btn_split_pages = QPushButton(f"Split into 2 Pages (Page {self.default_left_page} && {self.default_right_page})")
         self.btn_split_pages.setMinimumHeight(42)
         self.btn_split_pages.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_split_pages.setToolTip("Splits image down the middle into 2 separate booklet pages (Left & Right) and updates PDF")
@@ -600,7 +723,7 @@ class SequenceCorrectionDialog(QDialog):
         spread_layout.addWidget(self.btn_split_pages)
 
         # Button 2: Keep as Spread & Apply
-        self.btn_spread_apply = QPushButton(f"✔ Keep as Spread (Pages {self.default_left_page} & {self.default_right_page})")
+        self.btn_spread_apply = QPushButton(f"Keep as Spread (Pages {self.default_left_page} && {self.default_right_page})")
         self.btn_spread_apply.setMinimumHeight(34)
         self.btn_spread_apply.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_spread_apply.setToolTip("Keeps this image as a single 2-page spread and advances booklet sequence by 2")
@@ -633,11 +756,51 @@ class SequenceCorrectionDialog(QDialog):
         alt_layout.setContentsMargins(8, 8, 8, 8)
         alt_layout.setSpacing(8)
 
-        lbl_alt_title = QLabel("⚙ <b>Other Actions:</b>")
+        lbl_alt_title = QLabel("<b>Other Actions:</b>")
         lbl_alt_title.setStyleSheet("font-size: 12px; color: #cbd5e1; font-weight: 600;")
         alt_layout.addWidget(lbl_alt_title)
 
-        self.btn_rescan = QPushButton("🔄 Discard & Rescan This Page")
+        self.btn_recapture_page = QPushButton("Recapture Page from Scanner")
+        self.btn_recapture_page.setMinimumHeight(38)
+        self.btn_recapture_page.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_recapture_page.setToolTip("Capture a new scan for this page from the connected camera/scanner")
+        self.btn_recapture_page.setStyleSheet("""
+            QPushButton {
+                background-color: #0284c7;
+                color: white;
+                font-size: 12px;
+                font-weight: bold;
+                border-radius: 6px;
+                border: none;
+            }
+            QPushButton:hover {
+                background-color: #0369a1;
+            }
+        """)
+        self.btn_recapture_page.clicked.connect(self._on_recapture_page)
+        alt_layout.addWidget(self.btn_recapture_page)
+
+        self.btn_open_full_workflow = QPushButton("Full Booklet Review && Correction...")
+        self.btn_open_full_workflow.setMinimumHeight(34)
+        self.btn_open_full_workflow.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_open_full_workflow.setToolTip("Open full-screen visual booklet correction grid to review and recapture any page")
+        self.btn_open_full_workflow.setStyleSheet("""
+            QPushButton {
+                background-color: #3b4252;
+                color: #eceff4;
+                font-size: 11px;
+                font-weight: 600;
+                border-radius: 6px;
+                border: 1px solid #4c566a;
+            }
+            QPushButton:hover {
+                background-color: #434c5e;
+            }
+        """)
+        self.btn_open_full_workflow.clicked.connect(self._on_open_full_workflow)
+        alt_layout.addWidget(self.btn_open_full_workflow)
+
+        self.btn_rescan = QPushButton("Discard && Rescan This Page")
         self.btn_rescan.setMinimumHeight(36)
         self.btn_rescan.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_rescan.setToolTip("Removes this scan and prompts you to place the correct page on the scanner")
@@ -657,7 +820,7 @@ class SequenceCorrectionDialog(QDialog):
         self.btn_rescan.clicked.connect(self._on_rescan_page)
         alt_layout.addWidget(self.btn_rescan)
 
-        self.btn_ignore = QPushButton("⏩ Keep As-Is (Accept Warning)")
+        self.btn_ignore = QPushButton("Keep As-Is (Accept Warning)")
         self.btn_ignore.setMinimumHeight(34)
         self.btn_ignore.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_ignore.setToolTip("Keeps this scan in the PDF without correcting sequence")
@@ -719,13 +882,13 @@ class SequenceCorrectionDialog(QDialog):
         """Dynamically updates button labels with current spinbox page numbers."""
         if hasattr(self, "chk_left_is_cover") and self.chk_left_is_cover.isChecked():
             rp = self.spin_right_page.value()
-            self.btn_split_pages.setText(f"✂ Split into Inside Cover + Page {rp}")
-            self.btn_spread_apply.setText(f"✔ Keep as Spread (Inside Cover + Page {rp})")
+            self.btn_split_pages.setText(f"Split into Inside Cover + Page {rp}")
+            self.btn_spread_apply.setText(f"Keep as Spread (Inside Cover + Page {rp})")
         else:
             lp = self.spin_left_page.value()
             rp = self.spin_right_page.value()
-            self.btn_split_pages.setText(f"✂ Split into 2 Pages (Page {lp} & {rp})")
-            self.btn_spread_apply.setText(f"✔ Keep as Spread (Pages {lp} & {rp})")
+            self.btn_split_pages.setText(f"Split into 2 Pages (Page {lp} && {rp})")
+            self.btn_spread_apply.setText(f"Keep as Spread (Pages {lp} && {rp})")
 
     def _load_document_image(self):
         """Loads full document image and generates Page Number ROI close-up(s)."""
@@ -740,9 +903,23 @@ class SequenceCorrectionDialog(QDialog):
 
         pw, ph = pix.width(), pix.height()
         self._current_pixmap = pix
+        self.img_w = pw
+        self.img_h = ph
+        self.is_spread = (pw > 1.15 * ph)
+        if hasattr(self, "single_page_container") and hasattr(self, "spread_page_container"):
+            self.single_page_container.setVisible(not self.is_spread)
+            self.spread_page_container.setVisible(self.is_spread)
+        if hasattr(self, "lbl_crop_preview") and hasattr(self, "spread_crops_container"):
+            self.lbl_crop_preview.setVisible(not self.is_spread)
+            self.spread_crops_container.setVisible(self.is_spread)
 
         # Canvas reference dimensions for scaling
         tpl_w, tpl_h = 2193.0, 2922.0
+        p_dim_str = str(self.template_config.get("page_dimension") or "")
+        dim_match = re.search(r'(\d+)x(\d+)', p_dim_str)
+        if dim_match:
+            tpl_w, tpl_h = float(dim_match.group(1)), float(dim_match.group(2))
+
         if self.parsed_roi:
             rx, ry, rw, rh = self.parsed_roi
             rel_cx = (rx + rw / 2.0) / tpl_w
@@ -761,53 +938,22 @@ class SequenceCorrectionDialog(QDialog):
             lx = max(0, min(int(half_w * rel_cx - lw / 2.0), int(half_w - lw)))
             ly = max(0, min(int(ph * rel_cy - lh / 2.0), int(ph - lh)))
 
-            # Right Page ROI width: generous to avoid clipping
-            rw = int(half_w * rel_w * 1.50)
-            rh = lh
-
-            # Determine right page center:
-            # In a standard facing spread:
-            # If left page number is centered on left page (rel_cx ~ 0.35 to 0.65):
-            # The right page number is centered on right page (around 0.72 - 0.75 of pw).
-            if 0.30 <= rel_cx <= 0.70:
-                cx_r = int(half_w + half_w * 0.46)
+            # If template has an explicit Right Page ROI configured, use it
+            if self.parsed_right_roi:
+                r_x, r_y, r_w, r_h = self.parsed_right_roi
+                rw = int(half_w * (r_w / tpl_w) * 1.35)
+                rh = int(ph * (r_h / tpl_h) * 1.30)
+                if r_x >= tpl_w * 0.5:
+                    rx = max(int(half_w), min(int(r_x * (pw / tpl_w)), pw - rw))
+                else:
+                    rx = max(int(half_w), min(int(half_w + r_x * (half_w / tpl_w)), pw - rw))
+                ry = max(0, min(int(r_y * (ph / tpl_h)), ph - rh))
             else:
-                cx_r = int(half_w + half_w * rel_cx)
-
-            rx = max(int(half_w), min(cx_r - rw // 2, pw - rw))
-            ry = ly
-
-            # Intelligent contour snapping: detect printed page number box / digit in bottom margin of right half
-            if cv2 is not None and os.path.exists(self.image_path):
-                try:
-                    cv_img = cv2.imdecode(np.fromfile(self.image_path, dtype=np.uint8), cv2.IMREAD_COLOR)
-                    if cv_img is not None:
-                        h_cv, w_cv = cv_img.shape[:2]
-                        strip_y = int(h_cv * 0.68)
-                        strip_x = int(w_cv * 0.50)
-                        r_strip = cv_img[strip_y:h_cv - 5, strip_x:w_cv - 5]
-                        r_gray = cv2.cvtColor(r_strip, cv2.COLOR_BGR2GRAY)
-                        th_r = cv2.adaptiveThreshold(r_gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 15, 3)
-                        cnts_r, _ = cv2.findContours(th_r, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-                        best_c = None
-                        best_dist = 999999
-                        for c in cnts_r:
-                            bx, by, bw, bh = cv2.boundingRect(c)
-                            if 8 < bw < int(w_cv * 0.15) and 6 < bh < int(h_cv * 0.10):
-                                dist = r_strip.shape[0] - (by + bh)
-                                if 5 < dist < best_dist:
-                                    best_dist = dist
-                                    best_c = (strip_x + bx, strip_y + by, bw, bh)
-
-                        if best_c:
-                            target_cx = int((best_c[0] + best_c[2] // 2) * (pw / float(w_cv)))
-                            target_cy = int((best_c[1] + best_c[3] // 2) * (ph / float(h_cv)))
-                            rw = max(rw, int(pw * 0.16))
-                            rx = max(int(half_w), min(target_cx - rw // 2, pw - rw))
-                            ry = max(0, min(target_cy - rh // 2, ph - rh))
-                except Exception:
-                    pass
+                rw = lw
+                rh = lh
+                ry = ly  # EXACT same vertical baseline! Zero vertical shift!
+                # Symmetrical offset on right half matching left page offset from its margin
+                rx = max(int(half_w), min(int(half_w + lx), pw - rw))
 
             self._left_roi = (lx, ly, lw, lh)
             self._right_roi = (rx, ry, rw, rh)
@@ -834,25 +980,162 @@ class SequenceCorrectionDialog(QDialog):
             self.canvas.set_image(self._current_pixmap, roi=self._single_roi)
             self._generate_roi_crop(self._current_pixmap, self._single_roi)
 
-    def nudge_right_roi(self, delta_x: int):
-        """Interactive operator nudge: shifts the Right Page Number ROI horizontally."""
-        if not self._right_roi:
+    def nudge_right_roi(self, delta_x: int, delta_y: int = 0):
+        """Interactive operator nudge: shifts the Right Page Number ROI horizontally and/or vertically."""
+        if not self._right_roi or not hasattr(self, "_current_pixmap") or not self._current_pixmap:
             return
+        pw, ph = self._current_pixmap.width(), self._current_pixmap.height()
         rx, ry, rw, rh = self._right_roi
-        pw = self._current_pixmap.width() if hasattr(self, "_current_pixmap") and self._current_pixmap else 2000
-        rx = max(0, min(rx + delta_x, pw - rw))
+        rx = max(int(pw * 0.5), min(rx + delta_x, pw - rw))
+        ry = max(0, min(ry + delta_y, ph - rh))
         self._right_roi = (rx, ry, rw, rh)
         self._refresh_rois()
+        self._reocr_current_rois()
 
-    def nudge_left_roi(self, delta_x: int):
-        """Interactive operator nudge: shifts the Left Page Number ROI horizontally."""
-        if not self._left_roi:
+    def nudge_left_roi(self, delta_x: int, delta_y: int = 0):
+        """Interactive operator nudge: shifts the Left Page Number ROI horizontally and/or vertically."""
+        if not self._left_roi or not hasattr(self, "_current_pixmap") or not self._current_pixmap:
             return
+        pw, ph = self._current_pixmap.width(), self._current_pixmap.height()
+        half_w = int(pw * 0.5)
         lx, ly, lw, lh = self._left_roi
-        pw = self._current_pixmap.width() if hasattr(self, "_current_pixmap") and self._current_pixmap else 2000
-        lx = max(0, min(lx + delta_x, pw - lw))
+        lx = max(0, min(lx + delta_x, half_w - lw))
+        ly = max(0, min(ly + delta_y, ph - lh))
         self._left_roi = (lx, ly, lw, lh)
         self._refresh_rois()
+        self._reocr_current_rois()
+
+    def nudge_single_roi(self, delta_x: int, delta_y: int = 0):
+        """Interactive operator nudge: shifts the Single Page Number ROI."""
+        if not self._single_roi or not hasattr(self, "_current_pixmap") or not self._current_pixmap:
+            return
+        pw, ph = self._current_pixmap.width(), self._current_pixmap.height()
+        sx, sy, sw, sh = self._single_roi
+        sx = max(0, min(sx + delta_x, pw - sw))
+        sy = max(0, min(sy + delta_y, ph - sh))
+        self._single_roi = (sx, sy, sw, sh)
+        self._refresh_rois()
+        self._reocr_current_rois()
+
+    def align_right_roi_with_left(self):
+        """Resets the Right Page ROI to match Left Page vertical baseline and relative offset."""
+        if not self._left_roi or not hasattr(self, "_current_pixmap") or not self._current_pixmap:
+            return
+        pw, ph = self._current_pixmap.width(), self._current_pixmap.height()
+        half_w = pw * 0.5
+        lx, ly, lw, lh = self._left_roi
+        rx = max(int(half_w), min(int(half_w + lx), pw - lw))
+        ry = ly
+        self._right_roi = (rx, ry, lw, lh)
+        self._refresh_rois()
+        self._reocr_current_rois()
+
+    def _on_canvas_clicked(self, cx: float, cy: float):
+        """Operator clicked on the document image: snap the nearest ROI box directly onto the click."""
+        if not hasattr(self, "_current_pixmap") or not self._current_pixmap:
+            return
+        pw, ph = self._current_pixmap.width(), self._current_pixmap.height()
+        if self.is_spread:
+            half_w = pw * 0.5
+            if cx >= half_w:
+                # Right Page ROI
+                if self._right_roi:
+                    _, _, rw, rh = self._right_roi
+                else:
+                    rw, rh = int(half_w * 0.25), int(ph * 0.12)
+                rx = max(int(half_w), min(int(cx - rw / 2.0), pw - rw))
+                ry = max(0, min(int(cy - rh / 2.0), ph - rh))
+                self._right_roi = (rx, ry, rw, rh)
+            else:
+                # Left Page ROI
+                if self._left_roi:
+                    _, _, lw, lh = self._left_roi
+                else:
+                    lw, lh = int(half_w * 0.25), int(ph * 0.12)
+                lx = max(0, min(int(cx - lw / 2.0), int(half_w - lw)))
+                ly = max(0, min(int(cy - lh / 2.0), ph - lh))
+                self._left_roi = (lx, ly, lw, lh)
+        else:
+            if self._single_roi:
+                _, _, sw, sh = self._single_roi
+            else:
+                sw, sh = int(pw * 0.25), int(ph * 0.12)
+            sx = max(0, min(int(cx - sw / 2.0), pw - sw))
+            sy = max(0, min(int(cy - sh / 2.0), ph - sh))
+            self._single_roi = (sx, sy, sw, sh)
+
+        self._refresh_rois()
+        self._reocr_current_rois()
+
+    def _reocr_current_rois(self):
+        """Runs fast OCR on the updated cropped ROI(s) and updates spinbox values."""
+        if not hasattr(self, "_current_pixmap") or not self._current_pixmap or self._current_pixmap.isNull():
+            return
+        try:
+            qimg = self._current_pixmap.toImage().convertToFormat(QImage.Format.Format_BGR888)
+            ptr = qimg.bits()
+            ptr.setsize(qimg.sizeInBytes())
+            arr = np.frombuffer(ptr, np.uint8).reshape((qimg.height(), qimg.width(), 3))
+
+            pw, ph = self._current_pixmap.width(), self._current_pixmap.height()
+            if self.is_spread and self._left_roi and self._right_roi:
+                lx, ly, lw, lh = self._left_roi
+                rx, ry, rw, rh = self._right_roi
+                crop_l = arr[max(0, ly):min(ph, ly+lh), max(0, lx):min(pw, lx+lw)]
+                crop_r = arr[max(0, ry):min(ph, ry+rh), max(0, rx):min(pw, rx+rw)]
+
+                p_l = None
+                p_r = None
+                if crop_l.size > 0:
+                    res_l = PageNumberValidator.read_page_number_from_image(crop_l)
+                    p_l = res_l.get("page_number")
+
+                if crop_r.size > 0:
+                    res_r = PageNumberValidator.read_page_number_from_image(crop_r)
+                    p_r = res_r.get("page_number")
+
+                # Sequential reconciliation: in book spread, facing pages are strictly sequential
+                if p_l is not None and p_r is not None:
+                    if p_r == p_l + 1:
+                        target_l, target_r = p_l, p_r
+                    elif p_l % 2 == 0:
+                        target_l = p_l
+                        target_r = p_l + 1
+                    elif p_r % 2 == 1:
+                        target_l = max(1, p_r - 1)
+                        target_r = p_r
+                    else:
+                        target_l, target_r = p_l, p_l + 1
+                elif p_l is not None:
+                    target_l = p_l
+                    target_r = p_l + 1
+                elif p_r is not None:
+                    target_r = p_r
+                    target_l = max(1, p_r - 1)
+                else:
+                    target_l = self.default_left_page
+                    target_r = self.default_right_page
+
+                if hasattr(self, "spin_left_page"):
+                    self.spin_left_page.blockSignals(True)
+                    self.spin_left_page.setValue(target_l)
+                    self.spin_left_page.blockSignals(False)
+
+                if hasattr(self, "spin_right_page"):
+                    self.spin_right_page.blockSignals(True)
+                    self.spin_right_page.setValue(target_r)
+                    self.spin_right_page.blockSignals(False)
+                self._update_split_button_labels()
+            elif self._single_roi:
+                sx, sy, sw, sh = self._single_roi
+                crop_s = arr[max(0, sy):min(ph, sy+sh), max(0, sx):min(pw, sx+sw)]
+                if crop_s.size > 0:
+                    res_s = PageNumberValidator.read_page_number_from_image(crop_s)
+                    p_s = res_s.get("page_number")
+                    if p_s is not None and hasattr(self, "spin_page_number"):
+                        self.spin_page_number.setValue(p_s)
+        except Exception:
+            pass
 
     def _generate_dual_roi_crops(self, full_pixmap: QPixmap, left_roi: Tuple, right_roi: Tuple):
         """Extracts and scales both Left and Right Page Number ROI crops for visual comparison."""
@@ -927,19 +1210,87 @@ class SequenceCorrectionDialog(QDialog):
             self.split_right_page = self.spin_right_page.value()
         self.accept()
 
+    def rotate_image_and_refresh(self, angle: int):
+        """
+        Rotates the document image on disk by angle (90, 180, 270)
+        and refreshes the canvas, ROI positions, close-up crops, and page number detection.
+        """
+        if not self.image_path or not os.path.exists(self.image_path) or cv2 is None:
+            return
+        try:
+            img = cv2.imread(self.image_path)
+            if img is None:
+                return
+            if angle == 90:
+                rotated = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
+            elif angle == 180:
+                rotated = cv2.rotate(img, cv2.ROTATE_180)
+            elif angle == 270:
+                rotated = cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
+            else:
+                return
+            cv2.imwrite(self.image_path, rotated)
+            self._load_document_image()
+            self._reocr_current_rois()
+        except Exception as e:
+            logger.warning(f"Failed to rotate image: {e}")
+
     def _on_rescan_page(self):
-        """Action B: Confirms discard and rescan."""
-        confirm = QMessageBox.question(
-            self,
-            "Confirm Rescan",
-            f"Are you sure you want to discard Scan #{self.scan_idx} and rescan this page?\n\n"
-            "This image will be removed from the draft booklet PDF so you can capture the correct page.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes
+        """Action B: Confirms discard and rescan with custom dark-themed message dialog."""
+        msg_box = QMessageBox(self)
+        msg_box.setWindowTitle("Confirm Rescan")
+        msg_box.setText(
+            f"<b>Discard Scan #{self.scan_idx} and rescan this page?</b><br><br>"
+            "This scan image will be removed from the draft booklet so you can place and capture the correct page from the scanner."
         )
-        if confirm == QMessageBox.StandardButton.Yes:
+        msg_box.setIcon(QMessageBox.Icon.Question)
+        btn_discard = msg_box.addButton("Yes, Discard", QMessageBox.ButtonRole.YesRole)
+        btn_cancel = msg_box.addButton("Cancel", QMessageBox.ButtonRole.NoRole)
+        btn_discard.setStyleSheet("""
+            QPushButton {
+                background-color: #dc2626;
+                color: #ffffff;
+                font-weight: bold;
+                border: none;
+                border-radius: 6px;
+                padding: 6px 16px;
+                min-width: 90px;
+                min-height: 26px;
+            }
+            QPushButton:hover {
+                background-color: #b91c1c;
+            }
+        """)
+        btn_cancel.setStyleSheet("""
+            QPushButton {
+                background-color: #334155;
+                color: #f8fafc;
+                font-weight: 600;
+                border: 1px solid #475569;
+                border-radius: 6px;
+                padding: 6px 16px;
+                min-width: 80px;
+                min-height: 26px;
+            }
+            QPushButton:hover {
+                background-color: #475569;
+            }
+        """)
+        msg_box.setDefaultButton(btn_discard)
+        msg_box.exec()
+        if msg_box.clickedButton() == btn_discard:
             self.result_action = "RESCAN"
             self.accept()
+
+    def _on_recapture_page(self):
+        """Action D: Requests recapture of page directly from scanner."""
+        self.result_action = "RECAPTURE"
+        self.accept()
+
+    def _on_open_full_workflow(self):
+        """Action E: Requests opening full booklet correction workflow."""
+        self.result_action = "FULL_WORKFLOW"
+        self.accept()
 
     def _on_ignore_warning(self):
         """Action C: Ignores warning and keeps scan as-is."""

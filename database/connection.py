@@ -494,6 +494,48 @@ class DatabaseManager:
             );
             """)
 
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS candidate_roster (
+                roster_id INT PRIMARY KEY AUTO_INCREMENT,
+                project_id INT DEFAULT NULL,
+                paper_id INT DEFAULT NULL,
+                roll_number VARCHAR(100) NOT NULL,
+                candidate_name VARCHAR(255) DEFAULT '',
+                exam_center_code VARCHAR(100) DEFAULT '',
+                subject_code VARCHAR(100) DEFAULT '',
+                category VARCHAR(50) DEFAULT 'REGULAR',
+                attendance_status VARCHAR(50) DEFAULT 'PRESENT',
+                scanned_barcode VARCHAR(100) DEFAULT NULL,
+                is_scanned BOOLEAN DEFAULT FALSE,
+                pdf_record_id INT DEFAULT NULL,
+                scanned_at DATETIME DEFAULT NULL,
+                status INT DEFAULT 1,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                INDEX idx_roster_roll (roll_number),
+                INDEX idx_roster_bc (scanned_barcode),
+                INDEX idx_roster_proj (project_id)
+            );
+            """)
+
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS master_question_papers (
+                id INT PRIMARY KEY AUTO_INCREMENT,
+                paper_id INT NOT NULL,
+                paper_code VARCHAR(100) NOT NULL,
+                subject_id INT DEFAULT NULL,
+                question_paper_path VARCHAR(500) DEFAULT NULL,
+                answer_key_path VARCHAR(500) DEFAULT NULL,
+                marking_scheme_path VARCHAR(500) DEFAULT NULL,
+                max_marks INT DEFAULT 100,
+                total_questions INT DEFAULT 10,
+                notes TEXT DEFAULT NULL,
+                uploaded_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                INDEX idx_mqp_paper (paper_id)
+            );
+            """)
+
             # Ensure new columns exist on existing tables (Non-destructive additive migration check)
             try:
                 # Ensure ProjectPaperId exists (migrating from PaperId if needed)
@@ -510,6 +552,9 @@ class DatabaseManager:
                 cursor.execute("SHOW COLUMNS FROM project_configuration LIKE 'updated_at'")
                 if not cursor.fetchone():
                     cursor.execute("ALTER TABLE project_configuration ADD COLUMN updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP")
+                cursor.execute("SHOW COLUMNS FROM project_configuration LIKE 'ocr_validation_mode'")
+                if not cursor.fetchone():
+                    cursor.execute("ALTER TABLE project_configuration ADD COLUMN ocr_validation_mode VARCHAR(50) DEFAULT 'on_scan'")
 
                 # Check projects columns
                 cursor.execute("SHOW COLUMNS FROM projects LIKE 'SessionId'")
@@ -566,6 +611,23 @@ class DatabaseManager:
                 cursor.execute("SHOW COLUMNS FROM template_configuration LIKE 'first_spread_inside_cover'")
                 if not cursor.fetchone():
                     cursor.execute("ALTER TABLE template_configuration ADD COLUMN first_spread_inside_cover BOOLEAN DEFAULT FALSE")
+                cursor.execute("SHOW COLUMNS FROM template_configuration LIKE 'ocr_validation_mode'")
+                if not cursor.fetchone():
+                    cursor.execute("ALTER TABLE template_configuration ADD COLUMN ocr_validation_mode VARCHAR(50) DEFAULT 'on_scan'")
+                cursor.execute("SHOW COLUMNS FROM template_configuration LIKE 'right_page_no_position'")
+                if not cursor.fetchone():
+                    cursor.execute("ALTER TABLE template_configuration ADD COLUMN right_page_no_position VARCHAR(255) DEFAULT NULL")
+
+                # Check barcode_configuration for syntax mask, checksum algorithm, and roster cross-matching
+                cursor.execute("SHOW COLUMNS FROM barcode_configuration LIKE 'barcode_mask'")
+                if not cursor.fetchone():
+                    cursor.execute("ALTER TABLE barcode_configuration ADD COLUMN barcode_mask VARCHAR(100) DEFAULT NULL")
+                cursor.execute("SHOW COLUMNS FROM barcode_configuration LIKE 'checksum_algorithm'")
+                if not cursor.fetchone():
+                    cursor.execute("ALTER TABLE barcode_configuration ADD COLUMN checksum_algorithm VARCHAR(50) DEFAULT 'NONE'")
+                cursor.execute("SHOW COLUMNS FROM barcode_configuration LIKE 'validate_roster'")
+                if not cursor.fetchone():
+                    cursor.execute("ALTER TABLE barcode_configuration ADD COLUMN validate_roster BOOLEAN DEFAULT TRUE")
 
                 # Check subjects and paper_codes for updated_at and UniversityId
                 cursor.execute("SHOW COLUMNS FROM subjects LIKE 'updated_at'")
@@ -623,6 +685,15 @@ class DatabaseManager:
                     cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'pdf_id'")
                     if not cursor.fetchone():
                         cursor.execute("ALTER TABLE pdf_records ADD COLUMN pdf_id VARCHAR(36) DEFAULT NULL")
+                    cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'sha256_hash'")
+                    if not cursor.fetchone():
+                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN sha256_hash VARCHAR(64) DEFAULT NULL")
+                    cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'glare_score'")
+                    if not cursor.fetchone():
+                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN glare_score FLOAT DEFAULT 0.0")
+                    cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'roster_matched'")
+                    if not cursor.fetchone():
+                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN roster_matched BOOLEAN DEFAULT FALSE")
             except Exception as e:
                 logger.warning(f"Migration column check: {e}")
 
@@ -849,6 +920,10 @@ class DatabaseManager:
                 r["auto_split_facing"] = (r.get("pages_per_image") == 2)
             if r.get("first_spread_inside_cover") is None:
                 r["first_spread_inside_cover"] = False
+            if not r.get("ocr_validation_mode"):
+                r["ocr_validation_mode"] = "on_scan" if r.get("has_page_number", 1) else "off"
+            if not r.get("right_page_no_position"):
+                r["right_page_no_position"] = None
         return rows
 
     def get_template_by_id(self, template_id: int) -> Optional[Dict[str, Any]]:
@@ -872,6 +947,10 @@ class DatabaseManager:
                 r["auto_split_facing"] = (r.get("pages_per_image") == 2)
             if r.get("first_spread_inside_cover") is None:
                 r["first_spread_inside_cover"] = False
+            if not r.get("ocr_validation_mode"):
+                r["ocr_validation_mode"] = "on_scan" if r.get("has_page_number", 1) else "off"
+            if not r.get("right_page_no_position"):
+                r["right_page_no_position"] = None
         return r
 
     def save_template(self, data: Dict[str, Any]) -> int:
@@ -885,11 +964,12 @@ class DatabaseManager:
         try:
             sql = """
             INSERT INTO template_configuration 
-            (template_name, barcode_dimensions, page_dimension, page_no_position, barcode_position, total_pages, page_range, has_barcode, has_page_number, skip_pages, blur_area, blur_pages_count, dpi, quality, brightness, brightness_pages, pages_per_image, page_layout, auto_split_facing, first_spread_inside_cover, status, created_at, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
+            (template_name, barcode_dimensions, page_dimension, page_no_position, barcode_position, total_pages, page_range, has_barcode, has_page_number, skip_pages, blur_area, blur_pages_count, dpi, quality, brightness, brightness_pages, pages_per_image, page_layout, auto_split_facing, first_spread_inside_cover, ocr_validation_mode, right_page_no_position, status, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
             """
             pages_per_img = int(data.get("pages_per_image", 1) or 1)
             layout_str = str(data.get("page_layout") or ("facing_spread" if pages_per_img == 2 else "single"))
+            ocr_mode = str(data.get("ocr_validation_mode") or ("on_scan" if data.get("has_page_number", True) else "off"))
             values = (
                 data.get("template_name", "Untitled Template"),
                 data.get("barcode_dimensions", "1200,100,600,200"),
@@ -898,8 +978,8 @@ class DatabaseManager:
                 data.get("barcode_position") or data.get("barcode_availability", "Top-Right"),
                 int(data.get("total_pages", 32)),
                 data.get("page_range", "1-32"),
-                1 if data.get("has_barcode", True) else 0,
-                1 if data.get("has_page_number", True) else 0,
+                1 if (data.get("has_barcode", True) and ocr_mode != "off") else (1 if data.get("has_barcode", True) else 0),
+                1 if (ocr_mode != "off" and data.get("has_page_number", True)) else 0,
                 int(data.get("skip_pages", 0)),
                 data.get("blur_area"),
                 int(data.get("blur_pages_count", 1)),
@@ -911,6 +991,8 @@ class DatabaseManager:
                 layout_str,
                 1 if data.get("auto_split_facing", False) else 0,
                 1 if data.get("first_spread_inside_cover", False) else 0,
+                ocr_mode,
+                data.get("right_page_no_position"),
                 1
             )
             cursor.execute(sql, values)
@@ -946,11 +1028,14 @@ class DatabaseManager:
                 page_layout = %s,
                 auto_split_facing = %s,
                 first_spread_inside_cover = %s,
+                ocr_validation_mode = %s,
+                right_page_no_position = %s,
                 updated_at = NOW()
             WHERE template_id = %s
             """
             pages_per_img = int(data.get("pages_per_image", 1) or 1)
             layout_str = str(data.get("page_layout") or ("facing_spread" if pages_per_img == 2 else "single"))
+            ocr_mode = str(data.get("ocr_validation_mode") or ("on_scan" if data.get("has_page_number", True) else "off"))
             values = (
                 data.get("template_name", "Untitled Template"),
                 data.get("barcode_dimensions", "1200,100,600,200"),
@@ -960,7 +1045,7 @@ class DatabaseManager:
                 int(data.get("total_pages", 32)),
                 data.get("page_range", "1-32"),
                 1 if data.get("has_barcode", True) else 0,
-                1 if data.get("has_page_number", True) else 0,
+                1 if (ocr_mode != "off" and data.get("has_page_number", True)) else 0,
                 int(data.get("skip_pages", 0)),
                 data.get("blur_area"),
                 int(data.get("blur_pages_count", 1)),
@@ -972,6 +1057,8 @@ class DatabaseManager:
                 layout_str,
                 1 if data.get("auto_split_facing", False) else 0,
                 1 if data.get("first_spread_inside_cover", False) else 0,
+                ocr_mode,
+                data.get("right_page_no_position"),
                 int(template_id)
             )
             cursor.execute(sql, values)
@@ -1253,10 +1340,10 @@ class DatabaseManager:
     def get_project_configuration(self, project_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         base_q = """
         SELECT pc.ProjectConfigId, pc.ProjectId, pc.TemplateId, pc.BarcodeId, pc.ProjectPaperId,
-               pc.input_folder, pc.output_folder,
+               pc.input_folder, pc.output_folder, pc.ocr_validation_mode,
                pc.status, pc.created_at, pc.updated_at,
                p.ProjectName,
-               t.template_name, t.total_pages, t.page_range,
+               t.template_name, t.total_pages, t.page_range, COALESCE(t.ocr_validation_mode, 'on_scan') AS template_ocr_mode,
                COALESCE(b.Barcode, 'EXAM_STD') AS BarcodeText,
                COALESCE(b.subject_code, 'CODE128') AS BarcodeType,
                COALESCE(b.prefix, 'EXAM') AS BarcodePrefix,
@@ -1276,7 +1363,9 @@ class DatabaseManager:
             row_dict["PaperId"] = ppid
             row_dict["paper_id"] = ppid
             row_dict["project_paper_id"] = ppid
-            row_dict["enable_ocr_validation"] = True
+            mode = row_dict.get("ocr_validation_mode") or row_dict.get("template_ocr_mode") or "on_scan"
+            row_dict["ocr_validation_mode"] = mode
+            row_dict["enable_ocr_validation"] = (mode != "off")
             row_dict["enable_manual_correction"] = True
             return row_dict
 
@@ -1309,13 +1398,16 @@ class DatabaseManager:
             
             raw_out = (data.get("output_folder") or "").strip()
             db_output_folder = self.format_relative_db_path(raw_out) if raw_out else f"OSM/{project_id}/{proj_paper_id}/copies"
+            ocr_mode = data.get("ocr_validation_mode")
+            if not ocr_mode:
+                ocr_mode = "on_scan" if data.get("enable_ocr_validation", True) else "off"
 
             if row:
                 config_id = row[0]
                 upd_q = """
                 UPDATE project_configuration
                 SET TemplateId = %s, BarcodeId = %s, ProjectPaperId = %s,
-                    input_folder = %s, output_folder = %s, updated_at = NOW()
+                    input_folder = %s, output_folder = %s, ocr_validation_mode = %s, updated_at = NOW()
                 WHERE ProjectConfigId = %s
                 """
                 cursor.execute(upd_q, (
@@ -1324,6 +1416,7 @@ class DatabaseManager:
                     proj_paper_id,
                     data.get("input_folder"),
                     db_output_folder,
+                    ocr_mode,
                     config_id
                 ))
                 conn.commit()
@@ -1331,8 +1424,8 @@ class DatabaseManager:
             else:
                 ins_q = """
                 INSERT INTO project_configuration
-                (ProjectId, TemplateId, BarcodeId, ProjectPaperId, input_folder, output_folder, status, created_at, updated_at)
-                VALUES (%s, %s, %s, %s, %s, %s, 1, NOW(), NOW())
+                (ProjectId, TemplateId, BarcodeId, ProjectPaperId, input_folder, output_folder, ocr_validation_mode, status, created_at, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, 1, NOW(), NOW())
                 """
                 cursor.execute(ins_q, (
                     project_id,
@@ -1340,7 +1433,8 @@ class DatabaseManager:
                     data.get("barcode_id"),
                     proj_paper_id,
                     data.get("input_folder"),
-                    db_output_folder
+                    db_output_folder,
+                    ocr_mode
                 ))
                 conn.commit()
                 return cursor.lastrowid
@@ -1457,7 +1551,10 @@ class DatabaseManager:
         project_paper_id: Optional[int] = None,
         projectpaperid: Optional[int] = None,
         roll_number: Optional[str] = None,
-        remarks: Optional[str] = None
+        remarks: Optional[str] = None,
+        sha256_hash: Optional[str] = None,
+        glare_score: Optional[float] = None,
+        roster_matched: Optional[int] = None
     ) -> int:
         conn = self.get_raw_connection()
         cursor = conn.cursor()
@@ -1519,6 +1616,20 @@ class DatabaseManager:
 
             conn.commit()
             rec_id = cursor.lastrowid
+
+            # Update cryptographic hash & telemetry if provided
+            if rec_id and (sha256_hash or glare_score is not None or roster_matched is not None):
+                try:
+                    cursor.execute("""
+                        UPDATE pdf_records 
+                        SET sha256_hash = COALESCE(%s, sha256_hash),
+                            glare_score = COALESCE(%s, glare_score),
+                            roster_matched = COALESCE(%s, roster_matched)
+                        WHERE id = %s
+                    """, (sha256_hash, glare_score, roster_matched, rec_id))
+                    conn.commit()
+                except Exception as e_up:
+                    logger.debug(f"Telemetry update skipped: {e_up}")
 
             # Decouple PDF generation hot path from synchronous network I/O: trigger async sync
             self._trigger_background_sync()
@@ -1694,6 +1805,27 @@ class DatabaseManager:
             except Exception as e:
                 logger.error(f"Error parsing PBKDF2 hash: {e}")
                 return False, False
+
+        # ASP.NET Core Identity PBKDF2 verification (Base64-encoded binary payload starting with AQAAAA...)
+        try:
+            raw_bytes = base64.b64decode(stored_hash)
+            if len(raw_bytes) >= 13 and raw_bytes[0] == 0x01:
+                import struct
+                prf, iter_count, salt_len = struct.unpack(">III", raw_bytes[1:13])
+                salt = raw_bytes[13:13 + salt_len]
+                sub = raw_bytes[13 + salt_len:]
+                hash_name = "sha512" if prf == 2 else ("sha256" if prf == 1 else "sha1")
+                computed = hashlib.pbkdf2_hmac(hash_name, password.encode("utf-8"), salt, iter_count, dklen=len(sub))
+                if hmac.compare_digest(computed, sub):
+                    return True, False
+            elif len(raw_bytes) == 49 and raw_bytes[0] == 0x00:
+                salt = raw_bytes[1:17]
+                sub = raw_bytes[17:]
+                computed = hashlib.pbkdf2_hmac("sha1", password.encode("utf-8"), salt, 1000, dklen=32)
+                if hmac.compare_digest(computed, sub):
+                    return True, False
+        except Exception:
+            pass
 
         # Legacy Base64-encoded SHA-256 verification (allows transparent upgrade)
         try:
@@ -2245,6 +2377,240 @@ class DatabaseManager:
         except Exception as e:
             logger.error(f"Error fetching scanning machines: {e}")
             return []
+        finally:
+            cursor.close()
+            conn.close()
+
+
+    # -------------------------------------------------------------
+    # Candidate Rosters & Center Attendance Logs (Centralized Ingestion)
+    # -------------------------------------------------------------
+    def get_candidate_roster(
+        self,
+        project_id: Optional[int] = None,
+        paper_id: Optional[int] = None,
+        search: Optional[str] = None,
+        attendance_filter: Optional[str] = None,
+        scanned_filter: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        conditions = ["status = 1"]
+        params = []
+        if project_id:
+            conditions.append("(project_id = %s OR project_id IS NULL)")
+            params.append(int(project_id))
+        if paper_id:
+            conditions.append("(paper_id = %s OR paper_id IS NULL)")
+            params.append(int(paper_id))
+        if attendance_filter and attendance_filter != "ALL":
+            conditions.append("attendance_status = %s")
+            params.append(attendance_filter)
+        if scanned_filter == "SCANNED":
+            conditions.append("is_scanned = 1")
+        elif scanned_filter == "PENDING":
+            conditions.append("is_scanned = 0")
+        if search:
+            conditions.append("(roll_number LIKE %s OR candidate_name LIKE %s OR exam_center_code LIKE %s OR scanned_barcode LIKE %s)")
+            p_s = f"%{search}%"
+            params.extend([p_s, p_s, p_s, p_s])
+
+        where_clause = " WHERE " + " AND ".join(conditions)
+        sql = f"SELECT * FROM candidate_roster {where_clause} ORDER BY exam_center_code, roll_number"
+        return self._fetch_all(sql, tuple(params) if params else None)
+
+    def import_candidate_roster(self, records: List[Dict[str, Any]]) -> int:
+        """Batch inserts or updates candidate roster enrollment & attendance records."""
+        if not records:
+            return 0
+        conn = self.get_raw_connection()
+        cursor = conn.cursor()
+        count = 0
+        try:
+            sql = """
+            INSERT INTO candidate_roster 
+            (project_id, paper_id, roll_number, candidate_name, exam_center_code, subject_code, category, attendance_status, status, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 1, NOW(), NOW())
+            """
+            for r in records:
+                roll = str(r.get("roll_number") or r.get("RollNumber") or r.get("roll") or "").strip()
+                if not roll:
+                    continue
+                proj_id = r.get("project_id") or r.get("ProjectId")
+                paper_id = r.get("paper_id") or r.get("PaperId")
+                name = str(r.get("candidate_name") or r.get("Name") or "").strip()
+                center = str(r.get("exam_center_code") or r.get("Center") or "").strip()
+                subj = str(r.get("subject_code") or r.get("Subject") or "").strip()
+                cat = str(r.get("category") or "REGULAR").strip()
+                att = str(r.get("attendance_status") or r.get("Attendance") or "PRESENT").strip().upper()
+                if att not in ("PRESENT", "ABSENT", "MALPRACTICE", "EXPELLED"):
+                    att = "PRESENT"
+                cursor.execute(sql, (proj_id, paper_id, roll, name, center, subj, cat, att))
+                count += 1
+            conn.commit()
+            return count
+        finally:
+            cursor.close()
+            conn.close()
+
+    def update_candidate_attendance(self, roster_id: int, attendance_status: str) -> bool:
+        conn = self.get_raw_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute("UPDATE candidate_roster SET attendance_status = %s, updated_at = NOW() WHERE roster_id = %s", (attendance_status, int(roster_id)))
+            conn.commit()
+            return cursor.rowcount > 0
+        finally:
+            cursor.close()
+            conn.close()
+
+    def lookup_candidate_by_barcode(self, barcode_or_roll: str, project_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        clean_code = str(barcode_or_roll or "").strip()
+        if not clean_code:
+            return None
+        conds = ["(roll_number = %s OR scanned_barcode = %s)", "status = 1"]
+        params = [clean_code, clean_code]
+        if project_id:
+            conds.append("(project_id = %s OR project_id IS NULL)")
+            params.append(int(project_id))
+        sql = f"SELECT * FROM candidate_roster WHERE {' AND '.join(conds)} LIMIT 1"
+        return self._fetch_one(sql, tuple(params))
+
+    def mark_candidate_scanned(self, barcode_or_roll: str, pdf_record_id: Optional[int] = None, project_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        cand = self.lookup_candidate_by_barcode(barcode_or_roll, project_id=project_id)
+        if not cand:
+            return None
+        conn = self.get_raw_connection()
+        cursor = conn.cursor()
+        try:
+            sql = """
+            UPDATE candidate_roster SET
+                is_scanned = 1,
+                scanned_barcode = %s,
+                pdf_record_id = %s,
+                scanned_at = NOW(),
+                updated_at = NOW()
+            WHERE roster_id = %s
+            """
+            cursor.execute(sql, (barcode_or_roll, pdf_record_id, cand["roster_id"]))
+            conn.commit()
+            cand["is_scanned"] = True
+            cand["scanned_barcode"] = barcode_or_roll
+            cand["pdf_record_id"] = pdf_record_id
+            return cand
+        finally:
+            cursor.close()
+            conn.close()
+
+    # -------------------------------------------------------------
+    # Missing Booklet Triangulation Audit
+    # -------------------------------------------------------------
+    def get_triangulation_audit_metrics(self, project_id: Optional[int] = None, paper_id: Optional[int] = None) -> Dict[str, Any]:
+        """
+        Calculates Pre-Marking Triangulation reconciliation between:
+        1. Registered candidate enrollment roster
+        2. Center attendance logs (Present / Absent)
+        3. Scanned answer booklets
+        """
+        roster_items = self.get_candidate_roster(project_id=project_id, paper_id=paper_id)
+        total_registered = len(roster_items)
+        present_count = sum(1 for r in roster_items if str(r.get("attendance_status", "")).upper() == "PRESENT")
+        absent_count = sum(1 for r in roster_items if str(r.get("attendance_status", "")).upper() == "ABSENT")
+        malpractice_count = sum(1 for r in roster_items if str(r.get("attendance_status", "")).upper() in ("MALPRACTICE", "EXPELLED"))
+        scanned_present = sum(1 for r in roster_items if r.get("is_scanned") and str(r.get("attendance_status", "")).upper() == "PRESENT")
+        missing_count = sum(1 for r in roster_items if not r.get("is_scanned") and str(r.get("attendance_status", "")).upper() == "PRESENT")
+
+        # Check proxy / unregistered scripts in pdf_records
+        proxy_count = 0
+        try:
+            conds = ["status != 'deleted'"]
+            params = []
+            if project_id:
+                conds.append("project_id = %s")
+                params.append(int(project_id))
+            sql = f"SELECT barcode FROM pdf_records WHERE {' AND '.join(conds)}"
+            rows = self._fetch_all(sql, tuple(params) if params else None)
+            roster_rolls = set(str(r.get("roll_number", "")).strip() for r in roster_items)
+            roster_bcs = set(str(r.get("scanned_barcode", "")).strip() for r in roster_items if r.get("scanned_barcode"))
+            for r in rows:
+                bc = str(r.get("barcode") or "").strip()
+                if bc and (bc not in roster_rolls and bc not in roster_bcs):
+                    proxy_count += 1
+        except Exception:
+            pass
+
+        rec_rate = (float(scanned_present) / float(max(1, present_count))) * 100.0 if present_count > 0 else 0.0
+        return {
+            "total_registered": total_registered,
+            "registered": total_registered,
+            "marked_present": present_count,
+            "present": present_count,
+            "marked_absent": absent_count,
+            "absent": absent_count,
+            "marked_malpractice": malpractice_count,
+            "malpractice": malpractice_count,
+            "scanned_count": scanned_present,
+            "scanned": scanned_present,
+            "missing_count": missing_count,
+            "missing": missing_count,
+            "proxy_unregistered_count": proxy_count,
+            "proxy_conflict": proxy_count,
+            "proxy_conflicts": proxy_count,
+            "reconciliation_rate": round(rec_rate, 1)
+        }
+
+    def get_missing_booklets(self, project_id: Optional[int] = None, paper_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Returns list of candidate physical booklets marked Present but not yet scanned."""
+        roster_items = self.get_candidate_roster(project_id=project_id, paper_id=paper_id)
+        return [r for r in roster_items if not r.get("is_scanned") and str(r.get("attendance_status", "")).upper() == "PRESENT"]
+
+    # -------------------------------------------------------------
+    # Master Question Papers & Model Marking Schemes
+    # -------------------------------------------------------------
+    def get_master_question_papers(self, paper_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        sql = """
+        SELECT m.*, p.PaperName, p.PaperCode as course_code
+        FROM master_question_papers m
+        LEFT JOIN papers p ON m.paper_id = p.PaperId
+        """
+        params = None
+        if paper_id:
+            sql += " WHERE m.paper_id = %s"
+            params = (int(paper_id),)
+        sql += " ORDER BY m.uploaded_at DESC"
+        return self._fetch_all(sql, params)
+
+    def save_master_question_paper(self, data: Dict[str, Any]) -> int:
+        conn = self.get_raw_connection()
+        cursor = conn.cursor()
+        try:
+            sql = """
+            INSERT INTO master_question_papers
+            (paper_id, paper_code, subject_id, question_paper_path, answer_key_path, marking_scheme_path, max_marks, total_questions, notes, uploaded_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
+            """
+            cursor.execute(sql, (
+                int(data.get("paper_id", 0)),
+                str(data.get("paper_code", "")),
+                data.get("subject_id"),
+                data.get("question_paper_path"),
+                data.get("answer_key_path"),
+                data.get("marking_scheme_path"),
+                int(data.get("max_marks", 100)),
+                int(data.get("total_questions", 10)),
+                data.get("notes")
+            ))
+            conn.commit()
+            return cursor.lastrowid
+        finally:
+            cursor.close()
+            conn.close()
+
+    def delete_master_question_paper(self, record_id: int) -> bool:
+        conn = self.get_raw_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute("DELETE FROM master_question_papers WHERE id = %s", (int(record_id),))
+            conn.commit()
+            return cursor.rowcount > 0
         finally:
             cursor.close()
             conn.close()

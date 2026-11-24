@@ -236,3 +236,179 @@ class BarcodeReader:
             return f"{clean_prefix}-{clean_booklet}-P{page_num:02d}"
         return f"{clean_prefix}-{clean_booklet}"
 
+    @classmethod
+    def validate_barcode_syntax(cls, code: str, mask: Optional[str] = None) -> Tuple[bool, str]:
+        """
+        Validates structural format against institutional roll number / barcode mask.
+        Supports standard regex expressions or length/alphanumeric checks.
+        """
+        code = str(code or "").strip()
+        if not code:
+            return False, "Empty barcode"
+        if not mask or mask.upper() in ("NONE", "ANY", "*", ""):
+            if len(code) < 3:
+                return False, f"Barcode '{code}' too short (<3 chars)"
+            return True, "Valid syntax (standard)"
+
+        try:
+            pattern = mask if mask.startswith("^") else f"^{mask}$"
+            if re.match(pattern, code):
+                return True, f"Matches mask '{mask}'"
+            return False, f"Syntax mismatch: does not match mask '{mask}'"
+        except Exception as e:
+            return True, f"Mask pattern check skipped: {e}"
+
+    @classmethod
+    def verify_checksum(cls, code: str, algorithm: str = "NONE") -> Tuple[bool, str]:
+        """
+        Verifies checksum parity (Luhn / Modulo-10 or Modulo-11) for institutional roll numbers.
+        """
+        code = str(code or "").strip()
+        algorithm = str(algorithm or "NONE").upper()
+        if algorithm in ("NONE", "", "FALSE", "0"):
+            return True, "Checksum validation disabled"
+
+        digits = [int(c) for c in code if c.isdigit()]
+        if not digits:
+            return False, "No numeric digits found for checksum verification"
+
+        if algorithm in ("MOD10", "LUHN", "MODULO10", "MODULO-10"):
+            # Standard Luhn algorithm
+            total = 0
+            reverse_digits = digits[::-1]
+            for i, d in enumerate(reverse_digits):
+                if i % 2 == 1:
+                    doubled = d * 2
+                    total += doubled - 9 if doubled > 9 else doubled
+                else:
+                    total += d
+            if total % 10 == 0:
+                return True, "Luhn / Modulo-10 checksum verified"
+            return False, f"Modulo-10 checksum failed (sum={total})"
+
+        elif algorithm in ("MOD11", "MODULO11", "MODULO-11"):
+            # Weighted modulo 11 check
+            total = 0
+            weights = [2, 3, 4, 5, 6, 7]
+            for idx, d in enumerate(reversed(digits[:-1])):
+                w = weights[idx % len(weights)]
+                total += d * w
+            rem = total % 11
+            check_digit = 0 if rem == 0 else 11 - rem
+            if check_digit == 10:
+                check_digit = 0
+            if digits[-1] == check_digit:
+                return True, "Modulo-11 checksum verified"
+            return False, f"Modulo-11 checksum failed (expected {check_digit}, got {digits[-1]})"
+
+        return True, f"Algorithm '{algorithm}' accepted"
+
+    @classmethod
+    def cross_match_roster(cls, code: str, project_id: Optional[int] = None) -> Dict[str, Any]:
+        """
+        Cross-references decoded candidate roll number against master candidate roster.
+        Isolates unregistered candidates, mistyped barcodes, or incorrect exam center allocations.
+        """
+        code = str(code or "").strip()
+        if not code:
+            return {
+                "in_roster": False,
+                "candidate": None,
+                "attendance_status": "NONE",
+                "is_valid": False,
+                "status_message": "Empty barcode"
+            }
+
+        try:
+            from database.connection import get_db_connection
+            db = get_db_connection()
+            cand = db.lookup_candidate_by_barcode(code, project_id=project_id)
+            if not cand:
+                return {
+                    "in_roster": False,
+                    "candidate": None,
+                    "attendance_status": "UNREGISTERED",
+                    "is_valid": False,
+                    "status_message": f"Candidate '{code}' not registered in roster"
+                }
+
+            att = str(cand.get("attendance_status", "PRESENT")).upper()
+            if att == "ABSENT":
+                return {
+                    "in_roster": True,
+                    "candidate": cand,
+                    "attendance_status": "ABSENT",
+                    "is_valid": False,
+                    "status_message": f"Conflict: Candidate '{code}' was recorded ABSENT in center log!"
+                }
+            elif att in ("MALPRACTICE", "EXPELLED"):
+                return {
+                    "in_roster": True,
+                    "candidate": cand,
+                    "attendance_status": att,
+                    "is_valid": False,
+                    "status_message": f"Warning: Candidate '{code}' flagged for {att}!"
+                }
+
+            return {
+                "in_roster": True,
+                "candidate": cand,
+                "attendance_status": "PRESENT",
+                "is_valid": True,
+                "status_message": f"Verified: {cand.get('candidate_name', 'Student')} (Center: {cand.get('exam_center_code', 'Main')})"
+            }
+        except Exception as e:
+            return {
+                "in_roster": True,
+                "candidate": None,
+                "attendance_status": "UNKNOWN",
+                "is_valid": True,
+                "status_message": f"Roster check bypassed: {e}"
+            }
+
+    @classmethod
+    def audit_barcode(
+        cls,
+        code: str,
+        mask: Optional[str] = None,
+        checksum_algorithm: str = "NONE",
+        project_id: Optional[int] = None,
+        validate_roster: bool = True,
+        checksum_algo: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Comprehensive pre-marking audit of a decoded booklet cover barcode:
+        1. Syntax & mask verification
+        2. Checksum parity validation
+        3. Real-time roster registration cross-matching
+        """
+        if checksum_algo and (not checksum_algorithm or checksum_algorithm == "NONE"):
+            checksum_algorithm = checksum_algo
+        syntax_ok, syntax_msg = cls.validate_barcode_syntax(code, mask=mask)
+        chk_ok, chk_msg = cls.verify_checksum(code, algorithm=checksum_algorithm)
+
+        roster_info = cls.cross_match_roster(code, project_id=project_id) if validate_roster else {"in_roster": True, "is_valid": True, "attendance_status": "SKIPPED", "status_message": "Roster check disabled"}
+
+        passed = syntax_ok and chk_ok and roster_info["is_valid"]
+        warnings = []
+        if not syntax_ok:
+            warnings.append(syntax_msg)
+        if not chk_ok:
+            warnings.append(chk_msg)
+        if not roster_info["is_valid"]:
+            warnings.append(roster_info["status_message"])
+
+        return {
+            "code": code,
+            "passed": passed,
+            "valid": passed,
+            "syntax_valid": syntax_ok,
+            "syntax_ok": syntax_ok,
+            "syntax_message": syntax_msg,
+            "checksum_valid": chk_ok,
+            "checksum_ok": chk_ok,
+            "checksum_message": chk_msg,
+            "roster_info": roster_info,
+            "warning": " • ".join(warnings) if warnings else "Barcode validated"
+        }
+

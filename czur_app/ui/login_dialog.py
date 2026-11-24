@@ -48,7 +48,12 @@ class LoginDialog(QDialog):
         self.setWindowTitle("Sign In - OSM Scanner Studio")
         self.setWindowIcon(get_app_icon())
         self.setFixedSize(480, 580)
-        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.CustomizeWindowHint | Qt.WindowType.WindowTitleHint | Qt.WindowType.WindowCloseButtonHint)
+        self.setWindowFlags(
+            Qt.WindowType.Window |
+            Qt.WindowType.WindowTitleHint |
+            Qt.WindowType.WindowCloseButtonHint |
+            Qt.WindowType.WindowMinimizeButtonHint
+        )
 
         self.settings = QSettings("OSMScannerStudio", "Auth")
         self._is_first_run = False
@@ -78,11 +83,6 @@ class LoginDialog(QDialog):
         header_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
         header_box.setSpacing(4)
 
-        icon_lbl = QLabel("🛡️")
-        icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        icon_lbl.setStyleSheet("font-size: 40px; margin-bottom: 2px;")
-        header_box.addWidget(icon_lbl)
-
         title_lbl = QLabel("<b>OSM</b> Scanner Studio")
         title_lbl.setObjectName("brandTitle")
         title_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -101,7 +101,7 @@ class LoginDialog(QDialog):
         if self._is_first_run:
             first_run_box = QVBoxLayout()
             first_run_box.setSpacing(4)
-            fr_lbl = QLabel("👑 <b>First-Run Setup: Initial Administrator</b>")
+            fr_lbl = QLabel("<b>First-Run Setup: Initial Administrator</b>")
             fr_lbl.setStyleSheet("font-size: 12px; color: #38bdf8; font-weight: bold; background: rgba(56, 189, 248, 0.12); padding: 6px 10px; border-radius: 6px;")
             fr_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             first_run_box.addWidget(fr_lbl)
@@ -159,7 +159,7 @@ class LoginDialog(QDialog):
         card_layout.addWidget(self.lbl_error)
 
         # Login / Setup Action Button
-        btn_text = "🛡️ Create Administrator & Sign In" if self._is_first_run else "🚀 Sign In to Studio"
+        btn_text = "Create Administrator & Sign In" if self._is_first_run else "Sign In to Studio"
         self.btn_login = QPushButton(btn_text)
         self.btn_login.setObjectName("primaryButton")
         self.btn_login.setFixedHeight(42)
@@ -179,37 +179,38 @@ class LoginDialog(QDialog):
 
     def _toggle_theme(self):
         theme_manager.toggle_theme()
-        self.btn_theme_toggle.setText("☀️ Light" if theme_manager.is_dark else "🌙 Dark")
+        self.btn_theme_toggle.setText("Light" if theme_manager.is_dark else "Dark")
 
     def _load_remembered_credentials(self):
-        remember = self.settings.value("remember", False, type=bool)
-        if remember and not self._is_first_run:
-            saved_user = self.settings.value("username", "", type=str)
-            self.txt_username.setText(saved_user)
-            self.chk_remember.setChecked(True)
-            if saved_user:
-                self.txt_password.setFocus()
+        remember = self.settings.value("remember", True, type=bool)
+        saved_user = self.settings.value("username", "", type=str)
+        if not saved_user and not self._is_first_run:
+            saved_user = "admin@osm.com"
+        self.txt_username.setText(saved_user)
+        self.chk_remember.setChecked(remember)
+        if saved_user:
+            self.txt_password.setFocus()
 
     def _do_login(self):
         username = self.txt_username.text().strip()
         password = self.txt_password.text()
 
         self.btn_login.setEnabled(False)
-        self.btn_login.setText("⏳ Processing...")
+        self.btn_login.setText("Processing...")
         self.lbl_error.setVisible(False)
 
         # Handle first-run administrator account initialization
         if self._is_first_run:
             if not username or not password:
                 self.btn_login.setEnabled(True)
-                self.btn_login.setText("🛡️ Create Administrator & Sign In")
-                self.lbl_error.setText("✖ Please provide an administrator email and password.")
+                self.btn_login.setText("Create Administrator & Sign In")
+                self.lbl_error.setText("Please provide an administrator email and password.")
                 self.lbl_error.setVisible(True)
                 return
             if len(password) < 8:
                 self.btn_login.setEnabled(True)
-                self.btn_login.setText("🛡️ Create Administrator & Sign In")
-                self.lbl_error.setText("✖ Administrator password must be at least 8 characters.")
+                self.btn_login.setText("Create Administrator & Sign In")
+                self.lbl_error.setText("Administrator password must be at least 8 characters.")
                 self.lbl_error.setVisible(True)
                 return
             try:
@@ -218,8 +219,8 @@ class LoginDialog(QDialog):
                 self._is_first_run = False
             except Exception as e:
                 self.btn_login.setEnabled(True)
-                self.btn_login.setText("🛡️ Create Administrator & Sign In")
-                self.lbl_error.setText(f"✖ Setup error: {e}")
+                self.btn_login.setText("Create Administrator & Sign In")
+                self.lbl_error.setText(f"Setup error: {e}")
                 self.lbl_error.setVisible(True)
                 return
 
@@ -238,6 +239,6 @@ class LoginDialog(QDialog):
             self.accept()
         else:
             self.btn_login.setEnabled(True)
-            self.btn_login.setText("🛡️ Create Administrator & Sign In" if self._is_first_run else "🚀 Sign In to Studio")
-            self.lbl_error.setText(f"✖ {msg}")
+            self.btn_login.setText("Create Administrator & Sign In" if self._is_first_run else "Sign In to Studio")
+            self.lbl_error.setText(msg)
             self.lbl_error.setVisible(True)

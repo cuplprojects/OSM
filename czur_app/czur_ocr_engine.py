@@ -101,6 +101,25 @@ class OCRBlock:
         }
 
 
+def _get_easyocr_dirs() -> Tuple[str, str]:
+    """Finds the local EasyOCR model directory and user_network directory to avoid permission issues and ensure offline readiness."""
+    candidates = [
+        os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "models", "easyocr")),
+        os.path.abspath("models/easyocr"),
+    ]
+    model_dir = candidates[0]
+    for d in candidates:
+        if os.path.isdir(d) and os.path.exists(os.path.join(d, "craft_mlt_25k.pth")):
+            model_dir = d
+            break
+    user_net_dir = os.path.join(model_dir, "user_network")
+    try:
+        os.makedirs(user_net_dir, exist_ok=True)
+    except Exception:
+        pass
+    return model_dir, user_net_dir
+
+
 class CZUROCREngine:
     """
     State-of-the-art OCR Engine for scanned documents and books.
@@ -138,9 +157,16 @@ class CZUROCREngine:
             self._is_initialized = True
             return
 
+        model_dir, user_net_dir = _get_easyocr_dirs()
         try:
-            logger.info(f"Initializing EasyOCR Reader (langs={self.languages}, gpu={self.use_gpu})...")
-            self._reader = easyocr.Reader(self.languages, gpu=self.use_gpu)
+            logger.info(f"Initializing EasyOCR Reader (langs={self.languages}, gpu={self.use_gpu}, model_dir={model_dir})...")
+            self._reader = easyocr.Reader(
+                self.languages,
+                gpu=self.use_gpu,
+                model_storage_directory=model_dir,
+                user_network_directory=user_net_dir,
+                download_enabled=False
+            )
             CZUROCREngine._readers_cache[cache_key] = self._reader
             self._is_initialized = True
             logger.info(f"EasyOCR Reader initialized successfully on {get_ocr_device_name() if self.use_gpu else 'CPU'}")
@@ -150,7 +176,13 @@ class CZUROCREngine:
                 try:
                     self.use_gpu = False
                     cpu_key = f"{','.join(sorted(self.languages))}_gpu_False"
-                    self._reader = easyocr.Reader(self.languages, gpu=False)
+                    self._reader = easyocr.Reader(
+                        self.languages,
+                        gpu=False,
+                        model_storage_directory=model_dir,
+                        user_network_directory=user_net_dir,
+                        download_enabled=False
+                    )
                     CZUROCREngine._readers_cache[cpu_key] = self._reader
                     self._is_initialized = True
                 except Exception as ex:

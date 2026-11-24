@@ -7,7 +7,7 @@ import logging
 import os
 import sys
 import time
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 
 logger = logging.getLogger("OSM_MAIN")
 
@@ -18,7 +18,7 @@ from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QLineEdit, QComboBox, QTabWidget, QGroupBox, QRadioButton, QCheckBox, QButtonGroup,
     QStatusBar, QFileDialog, QMessageBox, QSplitter, QProgressBar, QScrollArea, QFrame,
-    QMenu, QSlider
+    QMenu, QSlider, QSizePolicy, QListWidget, QListWidgetItem
 )
 
 try:
@@ -29,7 +29,7 @@ except ImportError:
     np = None
 
 from ..app_icon import get_app_icon, set_windows_app_id
-from ..theme import theme_manager
+from ..theme import theme_manager, CHEVRON_DOWN_DARK, CHEVRON_DOWN_DARK_HOVER, CHEVRON_DOWN_DARK_DISABLED
 from ..usb_button_service import USBButtonManager
 from ..czur_sdk_client import CZURSDKClient
 from ..czur_dll_bridge import CZURDLLBridge
@@ -45,6 +45,13 @@ from .roles_permissions_dialog import RolesPermissionsDialog
 from .database_sync_dialog import DatabaseSyncDialog
 from services.auth_manager import auth_manager
 from services.machine_service import machine_service
+from .icons import (
+    get_svg_icon, SVG_DASHBOARD, SVG_FOLDER, SVG_PLAY_SCAN, SVG_AUDIT,
+    SVG_SHIELD_CHECK, SVG_FILE_CODE, SVG_BARCODE, SVG_LAYOUT, SVG_KEY,
+    SVG_BOOKLET, SVG_CAMERA, SVG_GALLERY, SVG_OCR, SVG_CONSOLE,
+    SVG_USER_SHIELD, SVG_REFRESH, SVG_SETTINGS, SVG_DATABASE, SVG_SEARCH,
+    SVG_PLUS, SVG_SAVE, SVG_CHEVRON_DOWN, SVG_CHEVRON_RIGHT, SVG_CHEVRON_LEFT
+)
 
 SVG_DB_SYNC_ICON = """<svg viewBox="0 0 24 24" fill="none" stroke="#0ea5e9" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
   <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
@@ -87,7 +94,7 @@ class CollapsibleSection(QWidget):
     """
     A sleek, modern collapsible accordion section card with an expandable body.
     """
-    def __init__(self, title: str, parent=None, is_expanded: bool = True):
+    def __init__(self, title: str, parent=None, is_expanded: bool = False):
         super().__init__(parent)
         self.is_expanded = is_expanded
         self._title = title
@@ -99,7 +106,8 @@ class CollapsibleSection(QWidget):
         layout.setSpacing(0)
 
         # Header Toggle Button
-        self.toggle_btn = QPushButton(f"{'▼' if self.is_expanded else '▶'}  {self._title}")
+        self.toggle_btn = QPushButton(f"  {self._title}")
+        self.toggle_btn.setIcon(get_svg_icon(SVG_CHEVRON_DOWN if self.is_expanded else SVG_CHEVRON_RIGHT, "#0284c7", 12))
         self.toggle_btn.setObjectName("collapsibleSectionBtn")
         self.toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.toggle_btn.clicked.connect(self.toggle)
@@ -117,7 +125,7 @@ class CollapsibleSection(QWidget):
     def toggle(self):
         self.is_expanded = not self.is_expanded
         self.content_widget.setVisible(self.is_expanded)
-        self.toggle_btn.setText(f"{'▼' if self.is_expanded else '▶'}  {self._title}")
+        self.toggle_btn.setIcon(get_svg_icon(SVG_CHEVRON_DOWN if self.is_expanded else SVG_CHEVRON_RIGHT, "#0284c7", 12))
 
     def addWidget(self, widget: QWidget):
         self.content_layout.addWidget(widget)
@@ -137,7 +145,8 @@ class MainWindow(QMainWindow):
         set_windows_app_id()
         self.setWindowTitle("CZUR Scanner Controller & Processing Suite")
         self.setWindowIcon(get_app_icon())
-        self.setMinimumSize(1200, 800)
+        self.setMinimumSize(900, 600)
+        self.resize(1200, 800)
 
         self._sidebar_user_expanded = False
 
@@ -151,12 +160,19 @@ class MainWindow(QMainWindow):
         self._settings = QSettings("OSM", "CZUR_Scanner")
         self.min_brightness_threshold = float(self._settings.value("min_brightness_threshold", 22.0))
         self.block_low_light = bool(int(self._settings.value("block_low_light", 1)))
-        self.auto_rotate_template = bool(int(self._settings.value("auto_rotate_template", 1)))
-        self.scan_orientation = str(self._settings.value("scan_orientation", "landscape")).lower()
-        if self.scan_orientation not in ("portrait", "landscape", "auto"):
-            self.scan_orientation = "landscape"
-        self.default_color_mode = str(self._settings.value("output_color_mode", ColorMode.ORIGINAL))
-        self.default_enh_preset = str(self._settings.value("enhancement_preset", "raw"))
+        self.auto_rotate_template = bool(int(self._settings.value("auto_rotate_template", 0)))
+        saved_orient = str(self._settings.value("scan_orientation", "landscape")).lower()
+        if saved_orient not in ("landscape", "portrait", "auto") or saved_orient == "portrait":
+            saved_orient = "landscape"
+            self._settings.setValue("scan_orientation", "landscape")
+        self.scan_orientation = saved_orient
+        saved_color = ColorMode.COLOR_ENHANCED
+        self._settings.setValue("output_color_mode", ColorMode.COLOR_ENHANCED)
+        self.default_color_mode = saved_color
+
+        saved_preset = "auto"
+        self._settings.setValue("enhancement_preset", "auto")
+        self.default_enh_preset = saved_preset
         self.play_beep_enabled = bool(int(self._settings.value("play_scan_beep", 1)))
         self.current_brightness = 0.0
 
@@ -250,44 +266,46 @@ class MainWindow(QMainWindow):
         main_layout.setSpacing(10)
 
         # -------------------------------------------------------------
-        # TOP HEADER BAR (Clean & Organized)
+        # TOP HEADER BAR (Clean, Modern & Responsive)
         # -------------------------------------------------------------
         header_bar = QHBoxLayout()
-        header_bar.setSpacing(8)
+        header_bar.setContentsMargins(0, 0, 0, 4)
+        header_bar.setSpacing(6)
 
         # Brand Logo & App Title (Clean standalone container)
         brand_box = QHBoxLayout()
         brand_box.setSpacing(6)
-        brand_icon = QLabel("🛡️")
-        brand_icon.setStyleSheet("font-size: 18px;")
-        brand_lbl = QLabel("<b>OSM</b> Scanner Studio")
-        brand_lbl.setObjectName("brandTitle")
-        brand_lbl.setStyleSheet("font-size: 14px; font-weight: bold;")
-        brand_box.addWidget(brand_icon)
-        brand_box.addWidget(brand_lbl)
+        brand_icon_btn = QPushButton()
+        brand_icon_btn.setIcon(get_svg_icon(SVG_BOOKLET, "#0284c7", 20))
+        brand_icon_btn.setFixedSize(26, 26)
+        brand_icon_btn.setStyleSheet("border: none; background: transparent;")
+        self.brand_lbl = QLabel("<b>OSM</b> Scanner Studio")
+        self.brand_lbl.setObjectName("brandTitle")
+        self.brand_lbl.setStyleSheet("font-size: 13px; font-weight: bold; color: #0284c7;")
+        brand_box.addWidget(brand_icon_btn)
+        brand_box.addWidget(self.brand_lbl)
         header_bar.addLayout(brand_box)
         header_bar.addSpacing(2)
 
         # Single, Clean Sidebar Toggle Button in Top Header
         self.btn_sidebar_toggle = QPushButton()
         self.btn_sidebar_toggle.setObjectName("sidebarToggleBtn")
-        self.btn_sidebar_toggle.setIcon(_make_svg_icon(SVG_SIDEBAR_TOGGLE_RIGHT, size=20))
-        self.btn_sidebar_toggle.setIconSize(QSize(20, 20))
-        self.btn_sidebar_toggle.setFixedSize(36, 36)
+        self.btn_sidebar_toggle.setIcon(_make_svg_icon(SVG_SIDEBAR_TOGGLE_RIGHT, size=18))
+        self.btn_sidebar_toggle.setIconSize(QSize(18, 18))
+        self.btn_sidebar_toggle.setFixedSize(34, 34)
         self.btn_sidebar_toggle.setToolTip("Expand Control Sidebar (Ctrl+B)")
         self.btn_sidebar_toggle.clicked.connect(self._toggle_sidebar)
         header_bar.addWidget(self.btn_sidebar_toggle)
-        header_bar.addSpacing(4)
 
         # App Status Indicator Pill
         status_pill = QFrame()
         status_pill.setObjectName("statusPill")
         pill_layout = QHBoxLayout(status_pill)
-        pill_layout.setContentsMargins(8, 3, 10, 3)
-        pill_layout.setSpacing(6)
+        pill_layout.setContentsMargins(6, 2, 8, 2)
+        pill_layout.setSpacing(5)
 
         self.status_dot = QLabel("●")
-        self.status_dot.setStyleSheet("color: #eab308; font-size: 14px;")
+        self.status_dot.setStyleSheet("color: #eab308; font-size: 12px;")
         pill_layout.addWidget(self.status_dot)
 
         self.conn_label = QLabel("Connecting...")
@@ -296,30 +314,34 @@ class MainWindow(QMainWindow):
         pill_layout.addWidget(self.conn_label)
 
         header_bar.addWidget(status_pill)
-        header_bar.addSpacing(6)
 
         # Device Selector Group
         self.device_combo = QComboBox()
-        self.device_combo.setMinimumWidth(200)
-        self.device_combo.setMaximumWidth(280)
+        self.device_combo.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.device_combo.setMinimumWidth(240)
+        self.device_combo.setMaximumWidth(360)
+        self.device_combo.setFixedHeight(34)
+        self.device_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.device_combo.view().setMinimumWidth(320)
         self.device_combo.addItem("Scanning for CZUR devices...", None)
         self.device_combo.currentIndexChanged.connect(self._on_device_selection_changed)
         header_bar.addWidget(self.device_combo)
 
         self.btn_refresh_dev = QPushButton()
-        self.btn_refresh_dev.setIcon(_make_svg_icon(SVG_REFRESH_ICON, size=18))
-        self.btn_refresh_dev.setIconSize(QSize(18, 18))
-        self.btn_refresh_dev.setFixedSize(36, 36)
+        self.btn_refresh_dev.setIcon(_make_svg_icon(SVG_REFRESH_ICON, size=16))
+        self.btn_refresh_dev.setIconSize(QSize(16, 16))
+        self.btn_refresh_dev.setFixedSize(34, 34)
         self.btn_refresh_dev.setToolTip("Refresh Connected Devices")
         self.btn_refresh_dev.clicked.connect(self._probe_devices)
         header_bar.addWidget(self.btn_refresh_dev)
 
         self.btn_toggle_device = QPushButton("Open Camera")
-        self.btn_toggle_device.setFixedHeight(36)
+        self.btn_toggle_device.setFixedHeight(34)
+        self.btn_toggle_device.setStyleSheet("padding: 4px 10px; font-size: 11px; font-weight: 600;")
         self.btn_toggle_device.clicked.connect(self._toggle_device_connection)
         header_bar.addWidget(self.btn_toggle_device)
 
-        header_bar.addStretch()
+        header_bar.addStretch(1)
 
         # Orientation Selector (Prominent option before Scan)
         self.lbl_orient_hdr = QLabel("Orientation:")
@@ -327,61 +349,64 @@ class MainWindow(QMainWindow):
         header_bar.addWidget(self.lbl_orient_hdr)
 
         self.combo_orientation_header = QComboBox()
-        self.combo_orientation_header.addItem("📱 Portrait", "portrait")
-        self.combo_orientation_header.addItem("💻 Landscape", "landscape")
-        self.combo_orientation_header.addItem("🔄 Auto", "auto")
-        self.combo_orientation_header.setFixedHeight(36)
-        self.combo_orientation_header.setMinimumWidth(125)
-        self.combo_orientation_header.setToolTip("Target document scan orientation: Portrait (Vertical) or Landscape (Horizontal)")
+        self.combo_orientation_header.addItem("Landscape", "landscape")
+        self.combo_orientation_header.addItem("Portrait", "portrait")
+        self.combo_orientation_header.addItem("Auto", "auto")
+        self.combo_orientation_header.setFixedHeight(34)
+        self.combo_orientation_header.setMinimumWidth(95)
+        self.combo_orientation_header.setToolTip("Target document scan orientation: Landscape (Horizontal) or Portrait (Vertical)")
         idx_hdr = self.combo_orientation_header.findData(self.scan_orientation)
         if idx_hdr != -1:
             self.combo_orientation_header.setCurrentIndex(idx_hdr)
+        else:
+            self.combo_orientation_header.setCurrentIndex(0)
         self.combo_orientation_header.currentIndexChanged.connect(self._on_orientation_changed)
         header_bar.addWidget(self.combo_orientation_header)
 
         # Quick Preview Rotation Tool
-        self.btn_rotate_preview = QPushButton("⟳ Rotate")
-        self.btn_rotate_preview.setFixedHeight(36)
+        self.btn_rotate_preview = QPushButton()
+        self.btn_rotate_preview.setIcon(get_svg_icon(SVG_REFRESH, "#0284c7", 16))
+        self.btn_rotate_preview.setFixedSize(34, 34)
         self.btn_rotate_preview.setToolTip("Rotate live camera preview by 90° clockwise")
         self.btn_rotate_preview.clicked.connect(lambda: self.camera_view.rotate_view(90))
         header_bar.addWidget(self.btn_rotate_preview)
 
-        header_bar.addSpacing(6)
-
         # Capture Button (Prominent CTA, automatically shown on camera tab)
-        self.btn_scan = QPushButton("📸 SCAN (Space)")
+        self.btn_scan = QPushButton("SCAN")
+        self.btn_scan.setIcon(get_svg_icon(SVG_CAMERA, "#ffffff", 16))
         self.btn_scan.setObjectName("primaryButton")
-        self.btn_scan.setMinimumWidth(160)
-        self.btn_scan.setFixedHeight(38)
+        self.btn_scan.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.btn_scan.setMinimumWidth(95)
+        self.btn_scan.setFixedHeight(34)
+        self.btn_scan.setStyleSheet("padding: 4px 14px; font-weight: bold; font-size: 12px;")
+        self.btn_scan.setToolTip("Capture document scan (Space)")
         self.btn_scan.clicked.connect(self.trigger_capture)
         header_bar.addWidget(self.btn_scan)
 
-        header_bar.addSpacing(6)
-
         # Settings Button with SVG Icon
         self.btn_settings = QPushButton()
-        self.btn_settings.setIcon(_make_svg_icon(SVG_SETTINGS_ICON, size=18))
-        self.btn_settings.setIconSize(QSize(18, 18))
-        self.btn_settings.setFixedSize(36, 36)
+        self.btn_settings.setIcon(_make_svg_icon(SVG_SETTINGS_ICON, size=16))
+        self.btn_settings.setIconSize(QSize(16, 16))
+        self.btn_settings.setFixedSize(34, 34)
         self.btn_settings.setToolTip("Scanner & System Settings")
         self.btn_settings.clicked.connect(self._open_settings)
         header_bar.addWidget(self.btn_settings)
 
         # Database Sync & Connection Button (Admin Level)
         self.btn_db_sync = QPushButton()
-        self.btn_db_sync.setIcon(_make_svg_icon(SVG_DB_SYNC_ICON, size=18))
-        self.btn_db_sync.setIconSize(QSize(18, 18))
-        self.btn_db_sync.setFixedSize(36, 36)
+        self.btn_db_sync.setIcon(_make_svg_icon(SVG_DB_SYNC_ICON, size=16))
+        self.btn_db_sync.setIconSize(QSize(16, 16))
+        self.btn_db_sync.setFixedSize(34, 34)
         self.btn_db_sync.setToolTip("Database Synchronization & Connection (Admin)")
         self.btn_db_sync.clicked.connect(self._open_database_sync)
         header_bar.addWidget(self.btn_db_sync)
 
-        header_bar.addSpacing(4)
-
         # User Profile Pill Button
         self.btn_user_profile = QPushButton(f"{auth_manager.get_role_badge()} {auth_manager.get_display_name()}")
+        self.btn_user_profile.setIcon(get_svg_icon(SVG_USER_SHIELD, "#ffffff", 15))
         self.btn_user_profile.setObjectName("accentButton")
-        self.btn_user_profile.setFixedHeight(36)
+        self.btn_user_profile.setFixedHeight(34)
+        self.btn_user_profile.setStyleSheet("padding: 4px 10px; font-size: 11px; font-weight: 600;")
         self.btn_user_profile.setToolTip("Click to view user profile, permissions & accounts")
         self.btn_user_profile.clicked.connect(self._open_user_menu)
         header_bar.addWidget(self.btn_user_profile)
@@ -401,9 +426,10 @@ class MainWindow(QMainWindow):
         self.sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.sidebar_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.sidebar_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.sidebar_scroll.setFixedWidth(310)
+        self.sidebar_scroll.setFixedWidth(200)
 
         sidebar = QWidget()
+        sidebar.setObjectName("sidebarContent")
         sidebar_layout = QVBoxLayout(sidebar)
         sidebar_layout.setContentsMargins(6, 6, 6, 8)
         sidebar_layout.setSpacing(8)
@@ -411,66 +437,39 @@ class MainWindow(QMainWindow):
         # ---------------------------------------------------------
         # Section 1: Capture Mode & Image Processing
         # ---------------------------------------------------------
-        sec_mode = CollapsibleSection("⚙️ Mode & Image Processing", parent=sidebar, is_expanded=True)
+        sec_mode = CollapsibleSection("Scan Mode", parent=sidebar, is_expanded=False)
         
-        lbl_mode = QLabel("Scan Mode:")
-        lbl_mode.setStyleSheet("font-weight: 600; font-size: 11px; color: #94a3b8;")
+        # Underlying hidden QComboBox for backward compatibility & tests
         self.combo_scan_mode = QComboBox()
-        self.combo_scan_mode.addItem("📄 Single Page (Flat)", "single")
-        self.combo_scan_mode.addItem("📖 Facing Pages (Book)", "book")
+        self.combo_scan_mode.addItem("Single Page (Flat)", "single")
+        self.combo_scan_mode.addItem("Facing Pages (Book)", "book")
+        self.combo_scan_mode.setVisible(False)
         self.combo_scan_mode.currentIndexChanged.connect(self._on_scan_mode_changed)
-        sec_mode.addWidget(lbl_mode)
-        sec_mode.addWidget(self.combo_scan_mode)
 
-        lbl_orient_side = QLabel("Page Orientation:")
-        lbl_orient_side.setStyleSheet("font-weight: 600; font-size: 11px; color: #94a3b8;")
-        self.combo_orientation_sidebar = QComboBox()
-        self.combo_orientation_sidebar.addItem("📱 Portrait (Vertical)", "portrait")
-        self.combo_orientation_sidebar.addItem("💻 Landscape (Horizontal)", "landscape")
-        self.combo_orientation_sidebar.addItem("🔄 Auto / Sensor Default", "auto")
-        idx_side = self.combo_orientation_sidebar.findData(self.scan_orientation)
-        if idx_side != -1:
-            self.combo_orientation_sidebar.setCurrentIndex(idx_side)
-        self.combo_orientation_sidebar.currentIndexChanged.connect(self._on_orientation_changed)
-        sec_mode.addWidget(lbl_orient_side)
-        sec_mode.addWidget(self.combo_orientation_sidebar)
+        # Segmented Icon Buttons for Scan Mode (Space Utilization)
+        mode_btn_row = QHBoxLayout()
+        mode_btn_row.setContentsMargins(0, 2, 0, 2)
+        mode_btn_row.setSpacing(4)
 
-        lbl_color = QLabel("Output Color Filter:")
-        lbl_color.setStyleSheet("font-weight: 600; font-size: 11px; color: #94a3b8;")
-        self.sidebar_color_combo = QComboBox()
-        self.sidebar_color_combo.addItem("🎨 Original Colors (Raw Feed)", ColorMode.ORIGINAL)
-        self.sidebar_color_combo.addItem("✨ Color Enhanced (Scanner Quality)", ColorMode.COLOR_ENHANCED)
-        self.sidebar_color_combo.addItem("📄 Document B&W", ColorMode.DOCUMENT_BW)
-        self.sidebar_color_combo.addItem("🌓 Grayscale", ColorMode.GRAYSCALE)
-        self.sidebar_color_combo.addItem("🔴 Stamp Preserve", ColorMode.STAMP_PRESERVE)
-        idx_color = self.sidebar_color_combo.findData(self.default_color_mode)
-        if idx_color != -1:
-            self.sidebar_color_combo.setCurrentIndex(idx_color)
-        else:
-            self.sidebar_color_combo.setCurrentIndex(0)
-        self.sidebar_color_combo.currentIndexChanged.connect(self._on_sidebar_color_changed)
-        sec_mode.addWidget(lbl_color)
-        sec_mode.addWidget(self.sidebar_color_combo)
+        self.btn_mode_single = QPushButton("Flat")
+        self.btn_mode_single.setIcon(get_svg_icon(SVG_AUDIT, "#0284c7", 14))
+        self.btn_mode_single.setToolTip("Single Page (Flat Document)")
+        self.btn_mode_single.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_mode_single.clicked.connect(lambda: self._set_scan_mode_by_key("single"))
 
-        lbl_enh = QLabel("AI Enhancement Preset:")
-        lbl_enh.setStyleSheet("font-weight: 600; font-size: 11px; color: #94a3b8;")
-        self.combo_enh_preset = QComboBox()
-        self.combo_enh_preset.addItem("🚫 Raw Feed (No Corrections)", "raw")
-        self.combo_enh_preset.addItem("✨ Auto (Deskew & Clean Scan)", "auto")
-        self.combo_enh_preset.addItem("📖 Book (Flatten & Erase)", "book")
-        self.combo_enh_preset.addItem("📄 Clean Document (B&W)", "clean_bw")
-        self.combo_enh_preset.addItem("🛠 Custom Filters...", "custom")
-        idx_enh = self.combo_enh_preset.findData(self.default_enh_preset)
-        if idx_enh != -1:
-            self.combo_enh_preset.setCurrentIndex(idx_enh)
-        else:
-            self.combo_enh_preset.setCurrentIndex(0)
-        self.combo_enh_preset.currentIndexChanged.connect(self._on_enh_preset_changed)
-        sec_mode.addWidget(lbl_enh)
-        sec_mode.addWidget(self.combo_enh_preset)
+        self.btn_mode_book = QPushButton("Book")
+        self.btn_mode_book.setIcon(get_svg_icon(SVG_BOOKLET, "#0284c7", 14))
+        self.btn_mode_book.setToolTip("Facing Pages (Book Spread)")
+        self.btn_mode_book.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_mode_book.clicked.connect(lambda: self._set_scan_mode_by_key("book"))
+
+        mode_btn_row.addWidget(self.btn_mode_single, 1)
+        mode_btn_row.addWidget(self.btn_mode_book, 1)
+        sec_mode.addLayout(mode_btn_row)
 
         # Expandable Fine-Tuning Drawer for Checkboxes
-        self.btn_toggle_adv = QPushButton("▾ Fine-Tune AI Filters")
+        self.btn_toggle_adv = QPushButton("Filters")
+        self.btn_toggle_adv.setIcon(get_svg_icon(SVG_SETTINGS, "#0284c7", 14))
         self.btn_toggle_adv.setObjectName("advOptionsBtn")
         self.btn_toggle_adv.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_toggle_adv.clicked.connect(self._toggle_adv_enh_drawer)
@@ -478,26 +477,25 @@ class MainWindow(QMainWindow):
 
         self.adv_drawer = QWidget()
         adv_layout = QVBoxLayout(self.adv_drawer)
-        adv_layout.setContentsMargins(4, 4, 4, 4)
+        adv_layout.setContentsMargins(2, 2, 2, 2)
         adv_layout.setSpacing(4)
         
-        # Checkboxes default to False when preset is "raw"
-        is_raw_default = (self.default_enh_preset == "raw")
-        self.chk_finger_removal = QCheckBox("Finger / Thumb Cot Erase")
-        self.chk_finger_removal.setChecked(not is_raw_default)
-        self.chk_auto_deskew = QCheckBox("Auto Deskew & Alignment")
-        self.chk_auto_deskew.setChecked(not is_raw_default)
-        self.chk_auto_rotate_template = QCheckBox("Auto-Rotate by Template")
+        # Raw feed defaults: all artificial filter corrections disabled
+        self.chk_finger_removal = QCheckBox("Finger Cot Erase")
+        self.chk_finger_removal.setChecked(False)
+        self.chk_auto_deskew = QCheckBox("Auto Deskew")
+        self.chk_auto_deskew.setChecked(True)
+        self.chk_auto_rotate_template = QCheckBox("Auto-Rotate")
         self.chk_auto_rotate_template.setChecked(self.auto_rotate_template)
         self.chk_auto_rotate_template.setToolTip("Automatically rotates page upright based on template Barcode & Page Number positions")
         self.chk_auto_rotate_template.toggled.connect(self._on_auto_rotate_toggled)
-        self.chk_block_low_light = QCheckBox("Block Capture in Low Light")
+        self.chk_block_low_light = QCheckBox("Low Light Block")
         self.chk_block_low_light.setChecked(self.block_low_light)
         self.chk_block_low_light.setToolTip("Blocks camera and foot pedal capture when lighting is insufficient")
         self.chk_block_low_light.toggled.connect(self._on_block_low_light_toggled)
-        self.chk_auto_crop = QCheckBox("Auto Edge Crop")
-        self.chk_auto_crop.setChecked(not is_raw_default)
-        self.chk_flatten = QCheckBox("Book Curve Flattening")
+        self.chk_auto_crop = QCheckBox("Auto Crop")
+        self.chk_auto_crop.setChecked(True)
+        self.chk_flatten = QCheckBox("Flatten Curve")
         self.chk_flatten.setChecked(False)
 
         adv_layout.addWidget(self.chk_finger_removal)
@@ -512,97 +510,34 @@ class MainWindow(QMainWindow):
         sidebar_layout.addWidget(sec_mode)
 
         # ---------------------------------------------------------
-        # Section 1b: Resolution, Quality & Brightness Controls
-        # ---------------------------------------------------------
-        sec_quality = CollapsibleSection("🎯 Resolution, Quality & Brightness", parent=sidebar, is_expanded=True)
-
-        lbl_dpi = QLabel("Scan & PDF Resolution (DPI):")
-        lbl_dpi.setObjectName("sidebarFieldLabel")
-        self.sidebar_combo_dpi = QComboBox()
-        self.sidebar_combo_dpi.addItem("150 DPI (Draft / Fast)", 150)
-        self.sidebar_combo_dpi.addItem("200 DPI (Compact Document)", 200)
-        self.sidebar_combo_dpi.addItem("300 DPI (Standard Exam / OCR)", 300)
-        self.sidebar_combo_dpi.addItem("400 DPI (High Detail)", 400)
-        self.sidebar_combo_dpi.addItem("600 DPI (Ultra Archival)", 600)
-        idx_dpi = self.sidebar_combo_dpi.findData(self.scan_dpi)
-        if idx_dpi != -1:
-            self.sidebar_combo_dpi.setCurrentIndex(idx_dpi)
-        else:
-            self.sidebar_combo_dpi.setCurrentIndex(2)
-        self.sidebar_combo_dpi.currentIndexChanged.connect(self._on_dpi_changed)
-        sec_quality.addWidget(lbl_dpi)
-        sec_quality.addWidget(self.sidebar_combo_dpi)
-
-        # Quality Control: Header Row (Title + Badge) + Full-Width Slider
-        h_qual_hdr = QHBoxLayout()
-        h_qual_hdr.setContentsMargins(0, 4, 0, 0)
-        lbl_qual = QLabel("Compression Quality:")
-        lbl_qual.setObjectName("sidebarFieldLabel")
-        self.sidebar_lbl_quality = QLabel(f"{self.image_quality}%")
-        self.sidebar_lbl_quality.setObjectName("sidebarValueBadge")
-        self.sidebar_lbl_quality.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        h_qual_hdr.addWidget(lbl_qual)
-        h_qual_hdr.addStretch()
-        h_qual_hdr.addWidget(self.sidebar_lbl_quality)
-
-        self.sidebar_slider_quality = QSlider(Qt.Orientation.Horizontal)
-        self.sidebar_slider_quality.setRange(50, 100)
-        self.sidebar_slider_quality.setValue(self.image_quality)
-        self.sidebar_slider_quality.setTickPosition(QSlider.TickPosition.TicksBelow)
-        self.sidebar_slider_quality.setTickInterval(10)
-        self.sidebar_slider_quality.valueChanged.connect(self._on_quality_changed)
-        sec_quality.addLayout(h_qual_hdr)
-        sec_quality.addWidget(self.sidebar_slider_quality)
-
-        # Brightness Control: Header Row (Title + Badge + Reset Button) + Full-Width Slider
-        h_bright_hdr = QHBoxLayout()
-        h_bright_hdr.setContentsMargins(0, 4, 0, 0)
-        h_bright_hdr.setSpacing(6)
-        lbl_bright = QLabel("Brightness Compensation:")
-        lbl_bright.setObjectName("sidebarFieldLabel")
-        bright_txt = f"{self.image_brightness:+d}" if self.image_brightness != 0 else "0"
-        self.sidebar_lbl_brightness = QLabel(bright_txt)
-        self.sidebar_lbl_brightness.setObjectName("sidebarValueBadge")
-        self.sidebar_lbl_brightness.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        self.sidebar_btn_reset_bright = QPushButton()
-        self.sidebar_btn_reset_bright.setObjectName("miniResetBtn")
-        self.sidebar_btn_reset_bright.setIcon(_make_svg_icon(SVG_REFRESH_ICON, size=13))
-        self.sidebar_btn_reset_bright.setIconSize(QSize(13, 13))
-        self.sidebar_btn_reset_bright.setFixedSize(22, 22)
-        self.sidebar_btn_reset_bright.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.sidebar_btn_reset_bright.setToolTip("Reset brightness compensation to 0")
-        self.sidebar_btn_reset_bright.clicked.connect(self.reset_brightness)
-
-        h_bright_hdr.addWidget(lbl_bright)
-        h_bright_hdr.addStretch()
-        h_bright_hdr.addWidget(self.sidebar_lbl_brightness)
-        h_bright_hdr.addWidget(self.sidebar_btn_reset_bright)
-
-        self.sidebar_slider_brightness = QSlider(Qt.Orientation.Horizontal)
-        self.sidebar_slider_brightness.setRange(-100, 100)
-        self.sidebar_slider_brightness.setValue(self.image_brightness)
-        self.sidebar_slider_brightness.setTickPosition(QSlider.TickPosition.TicksBelow)
-        self.sidebar_slider_brightness.setTickInterval(25)
-        self.sidebar_slider_brightness.valueChanged.connect(self._on_brightness_changed)
-
-        sec_quality.addLayout(h_bright_hdr)
-        sec_quality.addWidget(self.sidebar_slider_brightness)
-
-        sidebar_layout.addWidget(sec_quality)
-
-        # ---------------------------------------------------------
         # Section 2: Automation Trigger
         # ---------------------------------------------------------
-        sec_trigger = CollapsibleSection("⚡ Automation Triggers", parent=sidebar, is_expanded=True)
-        lbl_trig = QLabel("Scan Trigger Method:")
-        lbl_trig.setStyleSheet("font-weight: 600; font-size: 11px; color: #94a3b8;")
+        sec_trigger = CollapsibleSection("Trigger", parent=sidebar, is_expanded=False)
+
+        # Underlying hidden QComboBox for backward compatibility & tests
         self.combo_trigger_mode = QComboBox()
-        self.combo_trigger_mode.addItem("🔘 Manual (Pedal / Key / Click)", "manual")
-        self.combo_trigger_mode.addItem("⚡ Auto Page-Turn Trigger", "auto_turn")
+        self.combo_trigger_mode.addItem("Manual (Pedal / Key / Click)", "manual")
+        self.combo_trigger_mode.addItem("Auto Page-Turn Trigger", "auto_turn")
+        self.combo_trigger_mode.setVisible(False)
         self.combo_trigger_mode.currentIndexChanged.connect(self._on_trigger_mode_changed)
-        sec_trigger.addWidget(lbl_trig)
-        sec_trigger.addWidget(self.combo_trigger_mode)
+
+        trig_btn_row = QHBoxLayout()
+        trig_btn_row.setContentsMargins(0, 2, 0, 2)
+        trig_btn_row.setSpacing(4)
+
+        self.btn_trig_manual = QPushButton("Manual")
+        self.btn_trig_manual.setToolTip("Manual Trigger (Pedal / Key / Space)")
+        self.btn_trig_manual.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_trig_manual.clicked.connect(lambda: self._set_trigger_mode_by_key("manual"))
+
+        self.btn_trig_auto = QPushButton("Auto")
+        self.btn_trig_auto.setToolTip("Auto Page-Turn Trigger")
+        self.btn_trig_auto.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_trig_auto.clicked.connect(lambda: self._set_trigger_mode_by_key("auto_turn"))
+
+        trig_btn_row.addWidget(self.btn_trig_manual, 1)
+        trig_btn_row.addWidget(self.btn_trig_auto, 1)
+        sec_trigger.addLayout(trig_btn_row)
 
         self.chk_auto_turn = QCheckBox("Auto Page-Turn Trigger")
         self.chk_auto_turn.setVisible(False)
@@ -612,49 +547,94 @@ class MainWindow(QMainWindow):
         sidebar_layout.addWidget(sec_trigger)
 
         # ---------------------------------------------------------
-        # Section 3: Scan Storage Folder
+        # Section 3: All Scanned Pages List in Sidebar
         # ---------------------------------------------------------
-        sec_storage = CollapsibleSection("📁 Scan Save Location", parent=sidebar, is_expanded=True)
-        self.txt_save_folder = QLineEdit(self.doc_manager.workspace_dir)
-        self.txt_save_folder.setReadOnly(True)
-        self.txt_save_folder.setToolTip(self.doc_manager.workspace_dir)
-        sec_storage.addWidget(self.txt_save_folder)
+        self.sidebar_pages_card = QFrame()
+        self.sidebar_pages_card.setObjectName("sidebarPagesCard")
+        self.sidebar_pages_card.setStyleSheet("""
+            QFrame#sidebarPagesCard {
+                background: #0f172a;
+                border: 1px solid #334155;
+                border-radius: 8px;
+            }
+        """)
+        pages_card_layout = QVBoxLayout(self.sidebar_pages_card)
+        pages_card_layout.setContentsMargins(4, 6, 4, 6)
+        pages_card_layout.setSpacing(4)
 
-        btn_storage_row = QHBoxLayout()
-        btn_storage_row.setSpacing(6)
-        self.btn_change_storage = QPushButton("📁 Change")
-        self.btn_change_storage.setObjectName("infoButton")
-        self.btn_change_storage.setToolTip("Select custom folder to save scanned images")
-        self.btn_change_storage.clicked.connect(self._choose_scan_save_folder)
+        header_row = QHBoxLayout()
+        header_row.setContentsMargins(4, 2, 4, 2)
+        self.lbl_sidebar_pages_title = QLabel("Pages (0)")
+        self.lbl_sidebar_pages_title.setStyleSheet("color: #38bdf8; font-size: 11px; font-weight: bold; background: transparent;")
+        header_row.addWidget(self.lbl_sidebar_pages_title)
+        header_row.addStretch()
 
-        self.btn_open_storage = QPushButton("📂 Open")
-        self.btn_open_storage.setToolTip("Open current scan storage folder in File Explorer")
-        self.btn_open_storage.clicked.connect(self._open_scan_save_folder)
+        self.btn_sidebar_view_all = QPushButton("Gallery ↗")
+        self.btn_sidebar_view_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_sidebar_view_all.setStyleSheet("""
+            QPushButton {
+                background: transparent;
+                color: #94a3b8;
+                font-size: 10px;
+                border: none;
+                padding: 1px 4px;
+            }
+            QPushButton:hover { color: #38bdf8; text-decoration: underline; }
+        """)
+        self.btn_sidebar_view_all.clicked.connect(lambda: self.tabs.setCurrentWidget(self.gallery_view) if hasattr(self, "gallery_view") else None)
+        header_row.addWidget(self.btn_sidebar_view_all)
+        pages_card_layout.addLayout(header_row)
 
-        btn_storage_row.addWidget(self.btn_change_storage, 1)
-        btn_storage_row.addWidget(self.btn_open_storage, 1)
-        sec_storage.addLayout(btn_storage_row)
+        self.sidebar_page_list = QListWidget()
+        self.sidebar_page_list.setObjectName("sidebarPageList")
+        self.sidebar_page_list.setViewMode(QListWidget.ViewMode.IconMode)
+        self.sidebar_page_list.setFlow(QListWidget.Flow.TopToBottom)
+        self.sidebar_page_list.setWrapping(False)
+        self.sidebar_page_list.setMovement(QListWidget.Movement.Static)
+        self.sidebar_page_list.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.sidebar_page_list.setIconSize(QSize(130, 160))
+        self.sidebar_page_list.setGridSize(QSize(155, 195))
+        self.sidebar_page_list.setSpacing(6)
+        self.sidebar_page_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.sidebar_page_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.sidebar_page_list.setMinimumHeight(420)
+        self.sidebar_page_list.setStyleSheet("""
+            QListWidget#sidebarPageList {
+                background: #020617;
+                border: 1px solid #1e293b;
+                border-radius: 6px;
+                outline: none;
+            }
+            QListWidget#sidebarPageList::item {
+                background: #0f172a;
+                border: 1.5px solid #334155;
+                border-radius: 6px;
+                color: #e2e8f0;
+                font-size: 11px;
+                font-weight: 600;
+                padding: 4px;
+                margin-bottom: 4px;
+            }
+            QListWidget#sidebarPageList::item:hover {
+                border: 1.5px solid #0284c7;
+                background: #1e293b;
+            }
+            QListWidget#sidebarPageList::item:selected {
+                background: #0369a1;
+                border: 1.5px solid #38bdf8;
+                color: #ffffff;
+            }
+        """)
+        self.sidebar_page_list.itemClicked.connect(self._on_sidebar_page_clicked)
+        pages_card_layout.addWidget(self.sidebar_page_list, 1)
 
-        sidebar_layout.addWidget(sec_storage)
+        # Compatibility attributes
+        self.last_scan_card = self.sidebar_pages_card
+        self.lbl_last_scan_title = self.lbl_sidebar_pages_title
+        self.lbl_last_scan_img = QLabel()
+        self.lbl_last_scan_img.setVisible(False)
 
-        # ---------------------------------------------------------
-        # Section 4: Quick Export (Dropdown + Action Button)
-        # ---------------------------------------------------------
-        sec_export = CollapsibleSection("🚀 Quick Export", parent=sidebar, is_expanded=True)
-        lbl_exp = QLabel("Export Format:")
-        lbl_exp.setStyleSheet("font-weight: 600; font-size: 11px; color: #94a3b8;")
-        self.combo_export_format = QComboBox()
-        self.combo_export_format.addItem("📑 Multi-Page PDF", "pdf")
-        self.combo_export_format.addItem("🔍 Searchable PDF (OCR)", "ocr_pdf")
-        self.combo_export_format.addItem("📝 Microsoft Word (.docx)", "docx")
-        self.combo_export_format.addItem("🖼 Scanned Images (Folder)", "images")
-        sec_export.addWidget(lbl_exp)
-        sec_export.addWidget(self.combo_export_format)
-
-        self.btn_do_export = QPushButton("🚀 Export Document")
-        self.btn_do_export.setObjectName("exportActionBtn")
-        self.btn_do_export.clicked.connect(self._execute_quick_export)
-        sec_export.addWidget(self.btn_do_export)
+        sidebar_layout.addWidget(self.sidebar_pages_card, 1)
 
         # Hidden buttons kept for backward-compatibility & permissions
         self.btn_exp_pdf = QPushButton()
@@ -670,7 +650,6 @@ class MainWindow(QMainWindow):
         self.btn_exp_imgs.setVisible(False)
         self.btn_exp_imgs.clicked.connect(self._export_images)
 
-        sidebar_layout.addWidget(sec_export)
         sidebar_layout.addStretch()
 
         self.sidebar_scroll.setWidget(sidebar)
@@ -710,7 +689,11 @@ class MainWindow(QMainWindow):
         self.body_splitter.addWidget(self.tabs)
         self.body_splitter.setStretchFactor(0, 0)
         self.body_splitter.setStretchFactor(1, 1)
-        self.body_splitter.setSizes([330, 870])
+        self.body_splitter.setSizes([200, 1000])
+
+        self._update_scan_mode_buttons()
+        self._update_trigger_mode_buttons()
+        self.refresh_sidebar_pages(select_last=True)
 
         main_layout.addWidget(self.body_splitter)
 
@@ -720,7 +703,7 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage("Ready. CZUR SDK Daemon probing on 127.0.0.1:17090...")
 
         # Machine Identity Permanent Widget
-        self.lbl_machine_id = QLabel(f"🖥️ Machine: {machine_service.machine_name} [{machine_service.machine_id[:8]}...]")
+        self.lbl_machine_id = QLabel(f"Machine: {machine_service.machine_name} [{machine_service.machine_id[:8]}...]")
         self.lbl_machine_id.setStyleSheet("color: #64748b; font-size: 11px; padding-right: 8px;")
         self.lbl_machine_id.setToolTip(
             f"Machine ID: {machine_service.machine_id}\n"
@@ -748,7 +731,21 @@ class MainWindow(QMainWindow):
             self.osm_view.live_session_finalized.connect(self._on_osm_session_finalized)
             if hasattr(self.osm_view, "combo_project_select"):
                 self.osm_view.combo_project_select.currentIndexChanged.connect(lambda _idx: self._sync_banner_projects())
+            if hasattr(self.osm_view, "combo_paper_code"):
+                self.osm_view.combo_paper_code.currentIndexChanged.connect(lambda _idx: self._sync_banner_papers())
             self._sync_banner_projects()
+            self._sync_banner_papers()
+
+        # Synchronize gallery changes to sidebar page list
+        if hasattr(self, "gallery_view") and self.gallery_view:
+            if hasattr(self.gallery_view, "btn_clear"):
+                self.gallery_view.btn_clear.clicked.connect(lambda: self.refresh_sidebar_pages(select_last=False))
+            if hasattr(self.gallery_view, "btn_delete"):
+                self.gallery_view.btn_delete.clicked.connect(lambda: self.refresh_sidebar_pages(select_last=False))
+            if hasattr(self.gallery_view, "btn_rot_left"):
+                self.gallery_view.btn_rot_left.clicked.connect(lambda: self.refresh_sidebar_pages(select_last=False))
+            if hasattr(self.gallery_view, "btn_rot_right"):
+                self.gallery_view.btn_rot_right.clicked.connect(lambda: self.refresh_sidebar_pages(select_last=False))
 
     def _setup_project_scan_banner(self):
         """Constructs the Project Scanning & PDF On-The-Go control banner in Camera View."""
@@ -764,7 +761,7 @@ class MainWindow(QMainWindow):
         # Info text column
         info_col = QVBoxLayout()
         info_col.setSpacing(1)
-        self.lbl_banner_title = QLabel("Mode: 📄 Standard Scanning (Scan first, then generate PDF)")
+        self.lbl_banner_title = QLabel("Mode: Standard Scanning (Scan first, then generate PDF)")
         self.lbl_banner_title.setStyleSheet("font-weight: 600; font-size: 12px; color: #f1f5f9; background: transparent;")
         self.lbl_banner_detail = QLabel("Pages are scanned into the gallery. Export PDF anytime from gallery or sidebar.")
         self.lbl_banner_detail.setStyleSheet("font-size: 11px; color: #94a3b8; background: transparent;")
@@ -772,29 +769,126 @@ class MainWindow(QMainWindow):
         info_col.addWidget(self.lbl_banner_detail)
         banner_layout.addLayout(info_col, 1)
 
+        banner_combo_style = f"""
+            QComboBox#comboBannerProject, QComboBox#comboBannerPaper {{
+                background-color: #1e293b;
+                color: #f8fafc;
+                border: 1px solid #334155;
+                border-radius: 6px;
+                padding: 4px 28px 4px 10px;
+                font-size: 12px;
+                font-weight: 500;
+                min-height: 28px;
+            }}
+            QComboBox#comboBannerProject:hover, QComboBox#comboBannerPaper:hover {{
+                border-color: #475569;
+                background-color: #243247;
+            }}
+            QComboBox#comboBannerProject:focus, QComboBox#comboBannerPaper:focus {{
+                border: 1px solid #0284c7;
+                background-color: #0f172a;
+            }}
+            QComboBox#comboBannerProject:disabled, QComboBox#comboBannerPaper:disabled {{
+                background-color: #1e293b;
+                color: #64748b;
+                border-color: #2d3748;
+            }}
+            QComboBox#comboBannerProject::drop-down, QComboBox#comboBannerPaper::drop-down {{
+                subcontrol-origin: padding;
+                subcontrol-position: top right;
+                width: 24px;
+                border: none;
+                background: transparent;
+            }}
+            QComboBox#comboBannerProject::down-arrow, QComboBox#comboBannerPaper::down-arrow {{
+                image: url({CHEVRON_DOWN_DARK});
+                width: 13px;
+                height: 13px;
+            }}
+            QComboBox#comboBannerProject::down-arrow:hover, QComboBox#comboBannerPaper::down-arrow:hover {{
+                image: url({CHEVRON_DOWN_DARK_HOVER});
+            }}
+            QComboBox#comboBannerProject::down-arrow:disabled, QComboBox#comboBannerPaper::down-arrow:disabled {{
+                image: url({CHEVRON_DOWN_DARK_DISABLED});
+            }}
+            QComboBox#comboBannerProject QAbstractItemView, QComboBox#comboBannerPaper QAbstractItemView {{
+                background-color: #1e293b;
+                color: #f8fafc;
+                border: 1px solid #334155;
+                border-radius: 6px;
+                selection-background-color: #0284c7;
+                selection-color: #ffffff;
+                padding: 4px;
+                outline: none;
+            }}
+        """
+
         # Quick Project Selector right in Camera Preview banner
-        lbl_banner_proj = QLabel("Project:")
-        lbl_banner_proj.setStyleSheet("font-weight: 600; font-size: 12px; color: #cbd5e1; background: transparent;")
-        banner_layout.addWidget(lbl_banner_proj)
+        self.lbl_banner_proj = QLabel("Project:")
+        self.lbl_banner_proj.setStyleSheet("font-weight: 600; font-size: 12px; color: #94a3b8; background: transparent; margin-left: 4px;")
+        banner_layout.addWidget(self.lbl_banner_proj)
 
         self.combo_banner_project = QComboBox()
-        self.combo_banner_project.setMinimumWidth(190)
-        self.combo_banner_project.setToolTip("Select the project you want to work on")
+        self.combo_banner_project.setObjectName("comboBannerProject")
+        self.combo_banner_project.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.combo_banner_project.setMinimumWidth(110)
+        self.combo_banner_project.setMaximumWidth(190)
+        self.combo_banner_project.setToolTip("Select active examination project")
+        self.combo_banner_project.setStyleSheet(banner_combo_style)
         self.combo_banner_project.currentIndexChanged.connect(self._on_banner_project_changed)
         banner_layout.addWidget(self.combo_banner_project)
 
+        # Quick Paper Code Selector right in Camera Preview banner
+        self.lbl_banner_paper = QLabel("Paper Code:")
+        self.lbl_banner_paper.setStyleSheet("font-weight: 600; font-size: 12px; color: #94a3b8; background: transparent; margin-left: 4px;")
+        banner_layout.addWidget(self.lbl_banner_paper)
+
+        self.combo_banner_paper = QComboBox()
+        self.combo_banner_paper.setObjectName("comboBannerPaper")
+        self.combo_banner_paper.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.combo_banner_paper.setMinimumWidth(130)
+        self.combo_banner_paper.setMaximumWidth(220)
+        self.combo_banner_paper.setToolTip("Select active paper code for scanning")
+        self.combo_banner_paper.setStyleSheet(banner_combo_style)
+        self.combo_banner_paper.currentIndexChanged.connect(self._on_banner_paper_changed)
+        banner_layout.addWidget(self.combo_banner_paper)
+
         if hasattr(self, "osm_view") and hasattr(self.osm_view, "combo_project_select"):
             self.osm_view.combo_project_select.currentIndexChanged.connect(lambda _idx: self._sync_banner_projects())
+        if hasattr(self, "osm_view") and hasattr(self.osm_view, "combo_paper_code"):
+            self.osm_view.combo_paper_code.currentIndexChanged.connect(lambda _idx: self._sync_banner_papers())
 
         # Standard Mode Action Button
-        self.btn_banner_config_project = QPushButton("⚡ Configure Project & Scan On-The-Go")
-        self.btn_banner_config_project.setObjectName("infoButton")
+        self.btn_banner_config_project = QPushButton("Start Project Scan")
+        self.btn_banner_config_project.setIcon(get_svg_icon(SVG_PLAY_SCAN, "#ffffff", 14))
+        self.btn_banner_config_project.setObjectName("btnBannerConfigProject")
         self.btn_banner_config_project.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_banner_config_project.setToolTip("Configure template & start continuous PDF on-the-go scanning")
+        self.btn_banner_config_project.setStyleSheet("""
+            QPushButton#btnBannerConfigProject {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0284c7, stop:1 #0369a1);
+                color: #ffffff;
+                font-weight: 600;
+                font-size: 12px;
+                padding: 5px 14px;
+                border: 1px solid #38bdf8;
+                border-radius: 6px;
+                min-height: 28px;
+            }
+            QPushButton#btnBannerConfigProject:hover {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0369a1, stop:1 #075985);
+                border-color: #7dd3fc;
+            }
+            QPushButton#btnBannerConfigProject:pressed {
+                background-color: #0c4a6e;
+            }
+        """)
         self.btn_banner_config_project.clicked.connect(self._on_banner_configure_or_start_project)
         banner_layout.addWidget(self.btn_banner_config_project)
 
         # Sequence OCR ON / OFF Toggle Button (always visible for instant 1-click toggle)
-        self.btn_banner_toggle_ocr = QPushButton("🔍 Sequence OCR: ON")
+        self.btn_banner_toggle_ocr = QPushButton("OCR: On Every Scan")
+        self.btn_banner_toggle_ocr.setIcon(get_svg_icon(SVG_OCR, "#ecfdf5", 14))
         self.btn_banner_toggle_ocr.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_banner_toggle_ocr.setToolTip("Click to toggle Page Number Sequence OCR validation ON or OFF anytime")
         self.btn_banner_toggle_ocr.clicked.connect(self._on_banner_toggle_ocr_clicked)
@@ -802,48 +896,103 @@ class MainWindow(QMainWindow):
         banner_layout.addWidget(self.btn_banner_toggle_ocr)
 
         # Active Session Action Buttons (initially hidden)
-        self.btn_banner_correct = QPushButton("✏ Correct Page")
+        self.btn_banner_correct = QPushButton("Correct Page")
+        self.btn_banner_correct.setObjectName("btnBannerCorrect")
         self.btn_banner_correct.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_banner_correct.setStyleSheet("""
-            QPushButton {
-                background-color: #991b1b;
+            QPushButton#btnBannerCorrect {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #b91c1c, stop:1 #991b1b);
                 color: #fecaca;
-                font-weight: bold;
+                font-weight: 600;
                 font-size: 12px;
-                padding: 4px 12px;
+                padding: 5px 12px;
                 border: 1px solid #ef4444;
-                border-radius: 4px;
+                border-radius: 6px;
+                min-height: 28px;
             }
-            QPushButton:hover {
-                background-color: #b91c1c;
-                color: white;
+            QPushButton#btnBannerCorrect:hover {
+                background-color: #dc2626;
+                color: #ffffff;
             }
         """)
         self.btn_banner_correct.setVisible(False)
         self.btn_banner_correct.clicked.connect(self._on_banner_correct_clicked)
         banner_layout.addWidget(self.btn_banner_correct)
 
-        self.btn_banner_finalize = QPushButton("📑 Finalize & Save PDF")
-        self.btn_banner_finalize.setObjectName("accentButton")
+        self.btn_banner_finalize = QPushButton("Finalize & Save PDF")
+        self.btn_banner_finalize.setIcon(get_svg_icon(SVG_SAVE, "#ffffff", 14))
+        self.btn_banner_finalize.setObjectName("btnBannerFinalize")
         self.btn_banner_finalize.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_banner_finalize.setStyleSheet("""
+            QPushButton#btnBannerFinalize {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #16a34a, stop:1 #15803d);
+                color: #ffffff;
+                font-weight: 600;
+                font-size: 12px;
+                padding: 5px 14px;
+                border: 1px solid #4ade80;
+                border-radius: 6px;
+                min-height: 28px;
+            }
+            QPushButton#btnBannerFinalize:hover {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #15803d, stop:1 #166534);
+                border-color: #86efac;
+            }
+        """)
         self.btn_banner_finalize.clicked.connect(lambda: self.osm_view._compile_live_booklet())
         self.btn_banner_finalize.setVisible(False)
         banner_layout.addWidget(self.btn_banner_finalize)
 
-        self.btn_banner_view_table = QPushButton("📊 Live Table")
+        self.btn_banner_view_table = QPushButton("Live Table")
+        self.btn_banner_view_table.setIcon(get_svg_icon(SVG_AUDIT, "#38bdf8", 16))
+        self.btn_banner_view_table.setObjectName("btnBannerViewTable")
         self.btn_banner_view_table.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_banner_view_table.setStyleSheet("""
+            QPushButton#btnBannerViewTable {
+                background-color: #1e293b;
+                color: #e2e8f0;
+                font-weight: 600;
+                font-size: 12px;
+                padding: 5px 12px;
+                border: 1px solid #475569;
+                border-radius: 6px;
+                min-height: 28px;
+            }
+            QPushButton#btnBannerViewTable:hover {
+                background-color: #334155;
+                border-color: #64748b;
+                color: #ffffff;
+            }
+        """)
         self.btn_banner_view_table.clicked.connect(self._on_banner_view_table)
         self.btn_banner_view_table.setVisible(False)
         banner_layout.addWidget(self.btn_banner_view_table)
 
-        self.btn_banner_stop_session = QPushButton("⏹ Stop Session")
-        self.btn_banner_stop_session.setObjectName("dangerButton")
+        self.btn_banner_stop_session = QPushButton("Stop Session")
+        self.btn_banner_stop_session.setObjectName("btnBannerStopSession")
         self.btn_banner_stop_session.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_banner_stop_session.setStyleSheet("""
+            QPushButton#btnBannerStopSession {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #dc2626, stop:1 #b91c1c);
+                color: #ffffff;
+                font-weight: 600;
+                font-size: 12px;
+                padding: 5px 14px;
+                border: 1px solid #f87171;
+                border-radius: 6px;
+                min-height: 28px;
+            }
+            QPushButton#btnBannerStopSession:hover {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #b91c1c, stop:1 #991b1b);
+                border-color: #fca5a5;
+            }
+        """)
         self.btn_banner_stop_session.clicked.connect(lambda: self.osm_view._stop_live_scan_session())
         self.btn_banner_stop_session.setVisible(False)
         banner_layout.addWidget(self.btn_banner_stop_session)
 
         self._sync_banner_projects()
+        self._sync_banner_papers()
         self._update_banner_ui_standard()
 
     def _sync_banner_projects(self):
@@ -865,6 +1014,27 @@ class MainWindow(QMainWindow):
         elif src_combo.currentIndex() >= 0:
             self.combo_banner_project.setCurrentIndex(src_combo.currentIndex())
         self.combo_banner_project.blockSignals(False)
+        self._sync_banner_papers()
+
+    def _sync_banner_papers(self):
+        """Syncs the Camera View paper code selector with OSMScannerView's paper code list."""
+        if not hasattr(self, "combo_banner_paper") or not hasattr(self, "osm_view"):
+            return
+        src_combo = getattr(self.osm_view, "combo_paper_code", None)
+        if src_combo is None:
+            return
+        self.combo_banner_paper.blockSignals(True)
+        self.combo_banner_paper.clear()
+        for i in range(src_combo.count()):
+            self.combo_banner_paper.addItem(src_combo.itemText(i), src_combo.itemData(i))
+        curr_data = src_combo.currentData()
+        if curr_data is not None:
+            idx = self.combo_banner_paper.findData(curr_data)
+            if idx != -1:
+                self.combo_banner_paper.setCurrentIndex(idx)
+        elif src_combo.currentIndex() >= 0:
+            self.combo_banner_paper.setCurrentIndex(src_combo.currentIndex())
+        self.combo_banner_paper.blockSignals(False)
 
     def _on_banner_project_changed(self, index: int):
         """Propagates project selection from Camera View banner to OSMScannerView."""
@@ -877,77 +1047,140 @@ class MainWindow(QMainWindow):
         idx = src_combo.findData(proj_id) if proj_id is not None else index
         if idx != -1 and src_combo.currentIndex() != idx:
             src_combo.setCurrentIndex(idx)
+        self._sync_banner_papers()
         self.status_bar.showMessage(f"Selected project: {self.combo_banner_project.currentText()}", 3000)
 
-    def _update_ocr_toggle_ui(self, is_enabled: bool):
-        """Updates the banner Sequence OCR toggle button styling and text."""
+    def _on_banner_paper_changed(self, index: int):
+        """Propagates paper code selection from Camera View banner to OSMScannerView."""
+        if index < 0 or not hasattr(self, "osm_view"):
+            return
+        src_combo = getattr(self.osm_view, "combo_paper_code", None)
+        if src_combo is None:
+            return
+        paper_id = self.combo_banner_paper.itemData(index)
+        idx = src_combo.findData(paper_id) if paper_id is not None else index
+        if idx != -1 and src_combo.currentIndex() != idx:
+            src_combo.setCurrentIndex(idx)
+        self.status_bar.showMessage(f"Selected paper: {self.combo_banner_paper.currentText()}", 3000)
+
+    def _update_ocr_toggle_ui(self, mode_or_val):
+        """Updates the banner Sequence OCR toggle button styling and text for all 3 modes."""
         if not hasattr(self, "btn_banner_toggle_ocr"):
             return
-        if is_enabled:
-            self.btn_banner_toggle_ocr.setText("🔍 Sequence OCR: ON")
-            self.btn_banner_toggle_ocr.setToolTip("Sequence OCR is ON (validating page numbers on every scan). Click to turn OFF.")
-            self.btn_banner_toggle_ocr.setStyleSheet("""
-                QPushButton {
-                    background-color: #14532d;
-                    color: #86efac;
-                    font-weight: bold;
-                    font-size: 11px;
-                    padding: 4px 11px;
-                    border: 1.5px solid #22c55e;
-                    border-radius: 4px;
-                }
-                QPushButton:hover {
-                    background-color: #166534;
-                    color: white;
-                }
+
+        if isinstance(mode_or_val, bool):
+            mode = "on_scan" if mode_or_val else "off"
+        else:
+            mode = str(mode_or_val).lower().strip()
+
+        base_style = """
+            font-weight: 600;
+            font-size: 12px;
+            padding: 5px 12px;
+            border-radius: 6px;
+            min-height: 28px;
+        """
+
+        if mode == "on_scan":
+            self.btn_banner_toggle_ocr.setText("OCR: On Every Scan")
+            self.btn_banner_toggle_ocr.setIcon(get_svg_icon(SVG_OCR, "#ecfdf5", 14))
+            self.btn_banner_toggle_ocr.setToolTip("Mode: On Sequence (Real-time page check after every scan). Click to switch to 'On Booklet Complete'.")
+            self.btn_banner_toggle_ocr.setStyleSheet(f"""
+                QPushButton {{
+                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #065f46, stop:1 #047857);
+                    color: #ecfdf5;
+                    border: 1px solid #10b981;
+                    {base_style}
+                }}
+                QPushButton:hover {{
+                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #047857, stop:1 #0f766e);
+                    border-color: #34d399;
+                    color: #ffffff;
+                }}
+            """)
+        elif mode == "after_booklet":
+            self.btn_banner_toggle_ocr.setText("OCR: On Booklet Complete")
+            self.btn_banner_toggle_ocr.setIcon(get_svg_icon(SVG_AUDIT, "#eff6ff", 14))
+            self.btn_banner_toggle_ocr.setToolTip("Mode: Batch Verification (Fast continuous scanning; sequence verified on completion). Click to turn OFF.")
+            self.btn_banner_toggle_ocr.setStyleSheet(f"""
+                QPushButton {{
+                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1e40af, stop:1 #1d4ed8);
+                    color: #eff6ff;
+                    border: 1px solid #3b82f6;
+                    {base_style}
+                }}
+                QPushButton:hover {{
+                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1d4ed8, stop:1 #2563eb);
+                    border-color: #60a5fa;
+                    color: #ffffff;
+                }}
             """)
         else:
-            self.btn_banner_toggle_ocr.setText("⚪ Sequence OCR: OFF")
-            self.btn_banner_toggle_ocr.setToolTip("Sequence OCR is OFF (continuous fast scan without sequence checking). Click to turn ON.")
-            self.btn_banner_toggle_ocr.setStyleSheet("""
-                QPushButton {
+            self.btn_banner_toggle_ocr.setText("OCR: OFF (Disabled)")
+            self.btn_banner_toggle_ocr.setIcon(QIcon())
+            self.btn_banner_toggle_ocr.setToolTip("Mode: Sequence OCR Disabled (OFF). Click to switch to 'On Every Scan'.")
+            self.btn_banner_toggle_ocr.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: #1e293b;
+                    color: #94a3b8;
+                    border: 1px solid #475569;
+                    {base_style}
+                }}
+                QPushButton:hover {{
                     background-color: #334155;
-                    color: #cbd5e1;
-                    font-weight: bold;
-                    font-size: 11px;
-                    padding: 4px 11px;
-                    border: 1.5px solid #64748b;
-                    border-radius: 4px;
-                }
-                QPushButton:hover {
-                    background-color: #475569;
-                    color: #f8fafc;
-                }
+                    color: #f1f5f9;
+                    border-color: #64748b;
+                }}
             """)
 
     def _on_banner_toggle_ocr_clicked(self):
-        """Toggles Sequence OCR validation ON or OFF with immediate visual feedback."""
-        curr_state = True
-        if hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_ocr_val"):
-            curr_state = self.osm_view.chk_enable_ocr_val.isChecked()
-        new_state = not curr_state
-        if hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_ocr_val"):
-            self.osm_view.chk_enable_ocr_val.setChecked(new_state)
-        self._update_ocr_toggle_ui(new_state)
-        msg = "🔍 Sequence OCR is now ON (Validating page numbers on every scan)" if new_state else "⚪ Sequence OCR is now OFF (Continuous fast scanning without sequence verification)"
+        """Cycles Sequence OCR mode: on_scan -> after_booklet -> off -> on_scan."""
+        curr_mode = "on_scan"
+        if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_ocr_validation_mode"):
+            curr_mode = self.osm_view._get_ocr_validation_mode()
+        elif hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_ocr_val"):
+            curr_mode = "on_scan" if self.osm_view.chk_enable_ocr_val.isChecked() else "off"
+
+        # Cycle to next mode
+        if curr_mode == "on_scan":
+            new_mode = "after_booklet"
+            msg = "Sequence OCR mode set to: After Booklet Completed (Fast continuous scanning; sequence verified on completion)"
+        elif curr_mode == "after_booklet":
+            new_mode = "off"
+            msg = "Sequence OCR is now OFF (Continuous fast scanning without sequence verification)"
+        else:
+            new_mode = "on_scan"
+            msg = "Sequence OCR mode set to: On Every Scan (Real-time page number check)"
+
+        if hasattr(self, "osm_view") and hasattr(self.osm_view, "set_ocr_validation_mode"):
+            self.osm_view.set_ocr_validation_mode(new_mode)
+        elif hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_ocr_val"):
+            self.osm_view.chk_enable_ocr_val.setChecked(new_mode != "off")
+
+        self._update_ocr_toggle_ui(new_mode)
         self.status_bar.showMessage(msg, 4500)
 
     def _update_banner_ui_standard(self):
         """Renders banner in standard scan mode (first scan, then generate PDF)."""
         self.project_scan_banner.setStyleSheet("""
             QFrame#projectScanBanner {
-                background-color: #0f172a;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                    stop:0 #0f172a, stop:1 #1e293b);
                 border: 1px solid #334155;
-                border-radius: 6px;
+                border-radius: 8px;
             }
         """)
         self.lbl_banner_dot.setStyleSheet("color: #38bdf8; font-size: 14px; background: transparent;")
-        self.lbl_banner_title.setText("Mode: 📄 Standard Scanning (Scan first, then generate PDF)")
+        self.lbl_banner_title.setText("Mode: Standard Scanning (Scan first, then generate PDF)")
         self.lbl_banner_detail.setText("Pages are scanned into the gallery. Export PDF anytime from gallery or sidebar.")
         self.btn_banner_config_project.setVisible(True)
         if hasattr(self, "combo_banner_project"):
             self.combo_banner_project.setEnabled(True)
-        if hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_ocr_val"):
+        if hasattr(self, "combo_banner_paper"):
+            self.combo_banner_paper.setEnabled(True)
+        if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_ocr_validation_mode"):
+            self._update_ocr_toggle_ui(self.osm_view._get_ocr_validation_mode())
+        elif hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_ocr_val"):
             self._update_ocr_toggle_ui(self.osm_view.chk_enable_ocr_val.isChecked())
         self.btn_banner_finalize.setVisible(False)
         self.btn_banner_correct.setVisible(False)
@@ -964,9 +1197,9 @@ class MainWindow(QMainWindow):
         self.project_scan_banner.setStyleSheet("""
             QFrame#projectScanBanner {
                 background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                    stop:0 #052e16, stop:1 #14532d);
-                border: 1.5px solid #16a34a;
-                border-radius: 6px;
+                    stop:0 #052e16, stop:1 #064e3b);
+                border: 1.5px solid #10b981;
+                border-radius: 8px;
             }
         """)
         self.lbl_banner_dot.setStyleSheet("color: #22c55e; font-size: 14px; background: transparent;")
@@ -979,10 +1212,15 @@ class MainWindow(QMainWindow):
         if hasattr(self, "combo_banner_project"):
             self._sync_banner_projects()
             self.combo_banner_project.setEnabled(False)
+        if hasattr(self, "combo_banner_paper"):
+            self._sync_banner_papers()
+            self.combo_banner_paper.setEnabled(False)
         self.btn_banner_finalize.setVisible(True)
         self.btn_banner_view_table.setVisible(True)
         self.btn_banner_stop_session.setVisible(True)
-        if hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_ocr_val"):
+        if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_ocr_validation_mode"):
+            self._update_ocr_toggle_ui(self.osm_view._get_ocr_validation_mode())
+        elif hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_ocr_val"):
             self._update_ocr_toggle_ui(self.osm_view.chk_enable_ocr_val.isChecked())
 
         # Synchronize combo_scan_mode to match template layout (single vs facing spread)
@@ -1020,10 +1258,12 @@ class MainWindow(QMainWindow):
             self.osm_view.switch_to_page(self.osm_view.tab_live)
 
     def _on_banner_correct_clicked(self):
-        """Opens sequence correction dialog for the active sequence error."""
+        """Opens sequence correction dialog for the active sequence error or booklet correction."""
         if hasattr(self, "_last_sequence_error_data") and self._last_sequence_error_data:
             if hasattr(self, "osm_view"):
                 self.osm_view.show_sequence_correction_dialog(self._last_sequence_error_data, parent=self)
+        elif hasattr(self, "osm_view"):
+            self.osm_view.open_page_correction_workflow()
 
     def _on_osm_session_started(self, data: dict):
         self._update_banner_ui_active(data)
@@ -1143,6 +1383,7 @@ class MainWindow(QMainWindow):
     def _on_device_selection_changed(self, index: int):
         if index < 0:
             return
+        self.device_combo.setToolTip(self.device_combo.itemText(index))
         # If camera is currently streaming, cleanly switch to the new device
         if self.sdk_client._cv_running or self.sdk_client.is_video_running:
             self.sdk_client.stop_cv_camera()
@@ -1203,15 +1444,19 @@ class MainWindow(QMainWindow):
                     if idx != czur_cam_idx:
                         other_devices.append((f"Webcam / Auxiliary Camera (Index {idx} - {w}x{h})", {"type": "direct_cv", "index": idx, "width": 1280, "height": 720}))
 
+            cam_icon_primary = get_svg_icon(SVG_CAMERA, "#0284c7", 16)
+            cam_icon_sec = get_svg_icon(SVG_CAMERA, "#64748b", 16)
+
             if czur_cam_idx is not None:
                 dev_label = dshow_names[czur_cam_idx] if czur_cam_idx < len(dshow_names) else "CZUR Scanner"
                 self.device_combo.addItem(
-                    f"⭐ {dev_label} - Camera {czur_cam_idx} (1080p HD + Still Button)",
+                    cam_icon_primary,
+                    f"{dev_label} - Camera {czur_cam_idx} (1080p HD)",
                     {"type": "direct_cv", "index": czur_cam_idx, "width": 1920, "height": 1080}
                 )
 
             for text, data in other_devices:
-                self.device_combo.addItem(text, data)
+                self.device_combo.addItem(cam_icon_sec, text, data)
 
             self.device_combo.blockSignals(False)
 
@@ -1223,6 +1468,7 @@ class MainWindow(QMainWindow):
                 return
 
             self.device_combo.setCurrentIndex(0)
+            self.device_combo.setToolTip(self.device_combo.currentText())
             self.status_dot.setStyleSheet("color: #22c55e; font-size: 14px;")
             self.conn_label.setText("Ready (USB)")
             self.status_bar.showMessage(f"CZUR Scanner detected on Camera {czur_cam_idx} (Ready)!")
@@ -1286,15 +1532,19 @@ class MainWindow(QMainWindow):
                 self.last_frame_raw = img
                 self.last_frame_time = time.time()
 
-        # Real-time frame illumination level calculation (subsampled for zero UI lag)
+        # Real-time frame illumination & optical glare telemetry
         if self.last_frame_raw is not None:
-            self.current_brightness = CZURImageProcessor.calculate_brightness(self.last_frame_raw[::8, ::8])
+            telemetry = CZURImageProcessor.detect_glare_and_telemetry(self.last_frame_raw[::4, ::4])
+            self.current_brightness = telemetry["luminance_pct"]
             if self.current_brightness >= 1.0:
                 self.last_valid_frame_raw = self.last_frame_raw
                 self.last_valid_frame_time = time.time()
             if meta is None:
                 meta = {}
             meta["brightness"] = self.current_brightness
+            meta["glare_pct"] = telemetry["glare_pct"]
+            meta["has_excessive_glare"] = telemetry["has_excessive_glare"]
+            meta["illumination_status"] = telemetry["status"]
 
         # Synchronize threshold rules to preview
         self.camera_view._min_brightness_threshold = self.min_brightness_threshold
@@ -1312,58 +1562,144 @@ class MainWindow(QMainWindow):
         self.adv_drawer.setVisible(is_vis)
         self.btn_toggle_adv.setText("▴ Fine-Tune AI Filters" if is_vis else "▾ Fine-Tune AI Filters")
 
+    def _set_scan_mode_by_key(self, key: str):
+        idx = 1 if key == "book" else 0
+        if hasattr(self, "combo_scan_mode"):
+            if self.combo_scan_mode.currentIndex() != idx:
+                self.combo_scan_mode.setCurrentIndex(idx)
+            else:
+                self._update_scan_mode_buttons()
+
+    def _update_scan_mode_buttons(self):
+        curr_key = self.combo_scan_mode.currentData() if hasattr(self, "combo_scan_mode") else "single"
+        is_book = (curr_key == "book")
+        active_style = """
+            QPushButton {
+                background: #0284c7;
+                color: white;
+                font-weight: 600;
+                font-size: 11px;
+                border: 1px solid #0369a1;
+                border-radius: 5px;
+                padding: 5px 6px;
+            }
+            QPushButton:hover { background: #0369a1; }
+        """
+        inactive_style = """
+            QPushButton {
+                background: #f1f5f9;
+                color: #334155;
+                font-size: 11px;
+                border: 1px solid #cbd5e1;
+                border-radius: 5px;
+                padding: 5px 6px;
+            }
+            QPushButton:hover { background: #e2e8f0; }
+        """
+        if hasattr(self, "btn_mode_single"):
+            self.btn_mode_single.setStyleSheet(inactive_style if is_book else active_style)
+        if hasattr(self, "btn_mode_book"):
+            self.btn_mode_book.setStyleSheet(active_style if is_book else inactive_style)
+
+    def _set_trigger_mode_by_key(self, key: str):
+        idx = 1 if key == "auto_turn" else 0
+        if hasattr(self, "combo_trigger_mode"):
+            if self.combo_trigger_mode.currentIndex() != idx:
+                self.combo_trigger_mode.setCurrentIndex(idx)
+            else:
+                self._update_trigger_mode_buttons()
+
+    def _update_trigger_mode_buttons(self):
+        curr_key = self.combo_trigger_mode.currentData() if hasattr(self, "combo_trigger_mode") else "manual"
+        is_auto = (curr_key == "auto_turn")
+        active_style = """
+            QPushButton {
+                background: #0284c7;
+                color: white;
+                font-weight: 600;
+                font-size: 11px;
+                border: 1px solid #0369a1;
+                border-radius: 5px;
+                padding: 5px 6px;
+            }
+            QPushButton:hover { background: #0369a1; }
+        """
+        inactive_style = """
+            QPushButton {
+                background: #f1f5f9;
+                color: #334155;
+                font-size: 11px;
+                border: 1px solid #cbd5e1;
+                border-radius: 5px;
+                padding: 5px 6px;
+            }
+            QPushButton:hover { background: #e2e8f0; }
+        """
+        if hasattr(self, "btn_trig_manual"):
+            self.btn_trig_manual.setStyleSheet(inactive_style if is_auto else active_style)
+        if hasattr(self, "btn_trig_auto"):
+            self.btn_trig_auto.setStyleSheet(active_style if is_auto else inactive_style)
+
     def _on_scan_mode_changed(self, index: int):
+        self._update_scan_mode_buttons()
         mode = self.combo_scan_mode.currentData()
         if mode == "book":
             self.chk_flatten.setChecked(True)
 
-    def _on_sidebar_color_changed(self, index: int):
-        mode = self.sidebar_color_combo.currentData()
-        if mode:
-            self._settings.setValue("output_color_mode", str(mode))
-
-    def _on_enh_preset_changed(self, index: int):
-        preset = self.combo_enh_preset.currentData()
-        if preset:
-            self._settings.setValue("enhancement_preset", str(preset))
-        if preset == "auto":
-            self.chk_finger_removal.setChecked(True)
-            self.chk_auto_deskew.setChecked(True)
-            self.chk_auto_crop.setChecked(True)
-            self.chk_flatten.setChecked(False)
-            idx = self.sidebar_color_combo.findData(ColorMode.COLOR_ENHANCED)
-            if idx != -1:
-                self.sidebar_color_combo.setCurrentIndex(idx)
-        elif preset == "book":
-            self.chk_finger_removal.setChecked(True)
-            self.chk_auto_deskew.setChecked(True)
-            self.chk_auto_crop.setChecked(True)
-            self.chk_flatten.setChecked(True)
-            idx = self.combo_scan_mode.findData("book")
-            if idx != -1:
-                self.combo_scan_mode.setCurrentIndex(idx)
-        elif preset == "clean_bw":
-            self.chk_finger_removal.setChecked(True)
-            self.chk_auto_deskew.setChecked(True)
-            self.chk_auto_crop.setChecked(True)
-            self.chk_flatten.setChecked(False)
-            idx = self.sidebar_color_combo.findData(ColorMode.DOCUMENT_BW)
-            if idx != -1:
-                self.sidebar_color_combo.setCurrentIndex(idx)
-        elif preset == "raw":
-            self.chk_finger_removal.setChecked(False)
-            self.chk_auto_deskew.setChecked(False)
-            self.chk_auto_crop.setChecked(False)
-            self.chk_flatten.setChecked(False)
-            idx = self.sidebar_color_combo.findData(ColorMode.ORIGINAL)
-            if idx != -1:
-                self.sidebar_color_combo.setCurrentIndex(idx)
-
     def _on_trigger_mode_changed(self, index: int):
+        self._update_trigger_mode_buttons()
         is_auto = (self.combo_trigger_mode.currentData() == "auto_turn")
         self.chk_auto_turn.setChecked(is_auto)
 
+    def _on_sidebar_page_clicked(self, item: QListWidgetItem):
+        idx = item.data(Qt.ItemDataRole.UserRole)
+        if idx is not None and hasattr(self, "gallery_view") and hasattr(self, "tabs"):
+            self.tabs.setCurrentWidget(self.gallery_view)
+            if hasattr(self.gallery_view, "thumb_list"):
+                self.gallery_view.thumb_list.setCurrentRow(idx)
+
+    def refresh_sidebar_pages(self, select_last: bool = True):
+        """Refreshes the sidebar page list to display every scanned page."""
+        if not hasattr(self, "sidebar_page_list"):
+            return
+        self.sidebar_page_list.clear()
+        pages = self.doc_manager.pages
+        total = len(pages)
+        if hasattr(self, "lbl_sidebar_pages_title"):
+            self.lbl_sidebar_pages_title.setText(f"📑 Pages ({total})")
+
+        for idx, page in enumerate(pages):
+            item = QListWidgetItem()
+            item.setText(f"Page {page.page_num}")
+            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            item.setData(Qt.ItemDataRole.UserRole, idx)
+
+            thumb_p = page.thumbnail_path or page.processed_path or page.raw_path
+            if thumb_p and os.path.exists(thumb_p):
+                pix = QPixmap(thumb_p)
+                if not pix.isNull():
+                    scaled_pix = pix.scaled(
+                        130, 160,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation
+                    )
+                    item.setIcon(QIcon(scaled_pix))
+            self.sidebar_page_list.addItem(item)
+
+        if total > 0:
+            target_idx = (total - 1) if select_last else 0
+            self.sidebar_page_list.setCurrentRow(target_idx)
+            it = self.sidebar_page_list.item(target_idx)
+            if it:
+                self.sidebar_page_list.scrollToItem(it)
+
+    def _update_last_scan_preview(self, img_or_path=None, page_num: int = 1):
+        """Compatibility wrapper that refreshes all pages in the sidebar."""
+        self.refresh_sidebar_pages(select_last=True)
+
     def _execute_quick_export(self):
+        if not hasattr(self, "combo_export_format"):
+            return
         fmt = self.combo_export_format.currentData()
         if fmt == "pdf":
             self._export_pdf()
@@ -1456,8 +1792,8 @@ class MainWindow(QMainWindow):
             # Flash animation
             self.camera_view.trigger_flash()
 
-            # Capture Options
-            color_mode = self.sidebar_color_combo.currentData()
+            # Capture Options (Professional Scan Pages Quality)
+            color_mode = ColorMode.COLOR_ENHANCED
             remove_fingers = self.chk_finger_removal.isChecked()
             auto_deskew = self.chk_auto_deskew.isChecked()
             auto_crop = self.chk_auto_crop.isChecked()
@@ -1514,6 +1850,10 @@ class MainWindow(QMainWindow):
 
             self.gallery_view.refresh_gallery(select_last=True)
             total_pages = len(self.doc_manager.pages)
+            if new_pages:
+                self.refresh_sidebar_pages(select_last=True)
+                if hasattr(self, "camera_view"):
+                    self.camera_view.trigger_flash()
             if not getattr(self.osm_view, "_live_session_active", False):
                 self.status_bar.showMessage(
                     f"✓ Page {total_pages} scanned! Ready for Page {total_pages + 1} (Turn page / Space / Pedal)"
@@ -1525,6 +1865,64 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage(f"Capture error: {e}")
         finally:
             self.is_capturing = False
+
+    def capture_frame_for_correction(self, target_page_num: Optional[int] = None) -> Tuple[Optional[str], Optional[Any], str]:
+        """
+        Captures and processes a single frame from the live scanner for page replacement.
+        Used by the Answer Booklet Page Correction Workflow.
+        Returns (saved_processed_image_path, raw_frame_ndarray, status_message).
+        """
+        if self.last_frame_raw is None:
+            return None, None, "No active camera frame received from scanner device."
+
+        capture_frame = self.last_frame_raw.copy()
+        try:
+            active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
+            auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
+
+            ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
+            target_pg = target_page_num or 1
+            raw_filename = f"correction_raw_p{target_pg}_{ts}.jpg"
+            proc_filename = f"correction_proc_p{target_pg}_{ts}.jpg"
+
+            save_dir = getattr(self.doc_manager, "raw_dir", "scratch")
+            proc_dir = getattr(self.doc_manager, "processed_dir", "scratch")
+            os.makedirs(save_dir, exist_ok=True)
+            os.makedirs(proc_dir, exist_ok=True)
+
+            raw_path = os.path.join(save_dir, raw_filename).replace("\\", "/")
+            proc_path = os.path.join(proc_dir, proc_filename).replace("\\", "/")
+
+            if cv2 is not None:
+                cv2.imwrite(raw_path, capture_frame)
+
+            remove_fingers = self.chk_finger_removal.isChecked() if hasattr(self, "chk_finger_removal") else True
+            auto_deskew = self.chk_auto_deskew.isChecked() if hasattr(self, "chk_auto_deskew") else True
+            auto_crop = self.chk_auto_crop.isChecked() if hasattr(self, "chk_auto_crop") else True
+            flatten_curve = self.chk_flatten.isChecked() if hasattr(self, "chk_flatten") else False
+
+            processed = CZURImageProcessor.process_document_image(
+                capture_frame,
+                color_mode=ColorMode.COLOR_ENHANCED,
+                remove_fingers=remove_fingers,
+                auto_deskew=auto_deskew,
+                auto_crop=auto_crop,
+                flatten_curve=flatten_curve
+            )
+
+            if auto_rotate and active_tpl and cv2 is not None:
+                processed = CZURImageProcessor.auto_rotate_for_template(processed, active_tpl, target_page_num=target_pg)
+
+            if cv2 is not None:
+                cv2.imwrite(proc_path, processed if processed is not None else capture_frame)
+
+            if hasattr(self, "camera_view"):
+                self.camera_view.trigger_flash()
+            self.play_scan_beep()
+
+            return proc_path, capture_frame, "OK"
+        except Exception as e:
+            return None, None, f"Capture error: {e}"
 
     def _on_usb_button_triggered(self, payload: Dict[str, Any]):
         """Unified handler for configured USB press-and-scan button, foot pedal, or CZUR hardware button."""
@@ -1584,7 +1982,7 @@ class MainWindow(QMainWindow):
                             return
 
                 self.camera_view.trigger_flash()
-                color_mode = self.sidebar_color_combo.currentData()
+                color_mode = ColorMode.COLOR_ENHANCED
                 remove_fingers = self.chk_finger_removal.isChecked()
                 auto_deskew = self.chk_auto_deskew.isChecked()
                 auto_crop = self.chk_auto_crop.isChecked()
@@ -1627,6 +2025,10 @@ class MainWindow(QMainWindow):
 
                 self.gallery_view.refresh_gallery(select_last=True)
                 total_pages = len(self.doc_manager.pages)
+                if new_hw_pages:
+                    self.refresh_sidebar_pages(select_last=True)
+                    if hasattr(self, "camera_view"):
+                        self.camera_view.trigger_flash()
                 self.status_bar.showMessage(
                     f"✓ Hardware Button: Page {total_pages} saved! Ready for Page {total_pages + 1}."
                 )
@@ -1673,6 +2075,10 @@ class MainWindow(QMainWindow):
 
             self.gallery_view.refresh_gallery(select_last=True)
             total_pages = len(self.doc_manager.pages)
+            if new_sdk_pages:
+                self.refresh_sidebar_pages(select_last=True)
+                if hasattr(self, "camera_view"):
+                    self.camera_view.trigger_flash()
             self.status_bar.showMessage(f"Page {total_pages} captured from SDK!")
             # Audio confirmation beep AFTER scan processing & saving is complete
             self.play_scan_beep()
@@ -1697,7 +2103,7 @@ class MainWindow(QMainWindow):
         self._sync_storage_ui()
         self.min_brightness_threshold = float(self._settings.value("min_brightness_threshold", 22.0))
         self.block_low_light = bool(int(self._settings.value("block_low_light", 1)))
-        self.auto_rotate_template = bool(int(self._settings.value("auto_rotate_template", 1)))
+        self.auto_rotate_template = bool(int(self._settings.value("auto_rotate_template", 0)))
         self.play_beep_enabled = bool(int(self._settings.value("play_scan_beep", 1)))
         self.scan_orientation = str(self._settings.value("scan_orientation", "landscape")).lower()
         if self.scan_orientation not in ("portrait", "landscape", "auto"):
@@ -1716,13 +2122,6 @@ class MainWindow(QMainWindow):
                 self.combo_orientation_header.blockSignals(True)
                 self.combo_orientation_header.setCurrentIndex(idx)
                 self.combo_orientation_header.blockSignals(False)
-
-        if hasattr(self, "combo_orientation_sidebar"):
-            idx = self.combo_orientation_sidebar.findData(self.scan_orientation)
-            if idx != -1:
-                self.combo_orientation_sidebar.blockSignals(True)
-                self.combo_orientation_sidebar.setCurrentIndex(idx)
-                self.combo_orientation_sidebar.blockSignals(False)
 
         if hasattr(self, "sidebar_combo_dpi"):
             idx_d = self.sidebar_combo_dpi.findData(self.scan_dpi)
@@ -1756,20 +2155,6 @@ class MainWindow(QMainWindow):
             self.chk_auto_rotate_template.setChecked(self.auto_rotate_template)
             self.chk_auto_rotate_template.blockSignals(False)
 
-        if hasattr(self, "sidebar_color_combo"):
-            idx_c = self.sidebar_color_combo.findData(self.default_color_mode)
-            if idx_c != -1:
-                self.sidebar_color_combo.blockSignals(True)
-                self.sidebar_color_combo.setCurrentIndex(idx_c)
-                self.sidebar_color_combo.blockSignals(False)
-
-        if hasattr(self, "combo_enh_preset"):
-            idx_e = self.combo_enh_preset.findData(self.default_enh_preset)
-            if idx_e != -1:
-                self.combo_enh_preset.blockSignals(True)
-                self.combo_enh_preset.setCurrentIndex(idx_e)
-                self.combo_enh_preset.blockSignals(False)
-
         if hasattr(self, "camera_view"):
             self.camera_view._min_brightness_threshold = self.min_brightness_threshold
             self.camera_view._block_low_light = self.block_low_light
@@ -1783,6 +2168,8 @@ class MainWindow(QMainWindow):
             self.doc_manager.brightness = self.image_brightness
 
     def _on_dpi_changed(self, index: int):
+        if not hasattr(self, "sidebar_combo_dpi"):
+            return
         val = self.sidebar_combo_dpi.itemData(index)
         if val is not None:
             self.scan_dpi = int(val)
@@ -1815,26 +2202,19 @@ class MainWindow(QMainWindow):
         self._on_brightness_changed(0)
 
     def _on_orientation_changed(self, index: int):
-        """Handler when user selects Portrait / Landscape / Auto orientation before scanning."""
+        """Handler when user selects Landscape / Portrait / Auto orientation before scanning."""
         sender = self.sender()
-        new_orient = sender.currentData() if sender else "portrait"
+        new_orient = sender.currentData() if sender else "landscape"
         self.scan_orientation = new_orient
         self._settings.setValue("scan_orientation", new_orient)
 
-        # Synchronize header and sidebar combos
+        # Synchronize header combo if triggered programmatically
         if hasattr(self, "combo_orientation_header") and sender != self.combo_orientation_header:
             idx = self.combo_orientation_header.findData(new_orient)
             if idx != -1:
                 self.combo_orientation_header.blockSignals(True)
                 self.combo_orientation_header.setCurrentIndex(idx)
                 self.combo_orientation_header.blockSignals(False)
-
-        if hasattr(self, "combo_orientation_sidebar") and sender != self.combo_orientation_sidebar:
-            idx = self.combo_orientation_sidebar.findData(new_orient)
-            if idx != -1:
-                self.combo_orientation_sidebar.blockSignals(True)
-                self.combo_orientation_sidebar.setCurrentIndex(idx)
-                self.combo_orientation_sidebar.blockSignals(False)
 
         if hasattr(self, "camera_view"):
             self.camera_view.set_orientation(new_orient)
@@ -1876,8 +2256,9 @@ class MainWindow(QMainWindow):
 
     def _sync_storage_ui(self):
         curr_path = self.doc_manager.workspace_dir
-        self.txt_save_folder.setText(curr_path)
-        self.txt_save_folder.setToolTip(curr_path)
+        if hasattr(self, "txt_save_folder"):
+            self.txt_save_folder.setText(curr_path)
+            self.txt_save_folder.setToolTip(curr_path)
 
     # -------------------------------------------------------------
     # Document Export Handlers
@@ -1984,7 +2365,8 @@ class MainWindow(QMainWindow):
             bg = "#475569"  # Slate
 
         self.btn_user_profile.setText(f"{badge} {name}")
-        self.btn_user_profile.setStyleSheet(f"background-color: {bg}; color: white; padding: 6px 14px; font-weight: bold; font-size: 12px; border-radius: 6px; border: none;")
+        self.btn_user_profile.setIcon(get_svg_icon(SVG_USER_SHIELD, "#ffffff", 15))
+        self.btn_user_profile.setStyleSheet(f"background-color: {bg}; color: white; padding: 4px 10px; font-weight: bold; font-size: 11px; border-radius: 6px; border: none;")
 
         # Hardware & Settings permissions
         can_settings = auth_manager.has_permission("MANAGE_SETTINGS")
@@ -2011,22 +2393,28 @@ class MainWindow(QMainWindow):
         if hasattr(self, "tabs"):
             cam_widget = getattr(self, "camera_tab_wrapper", None) or self.camera_view
             tab_definitions = [
-                (cam_widget, "📹 Live Camera Preview", can_preview or can_scan),
-                (self.gallery_view, "🖼 Scanned Pages & Gallery", can_gallery),
-                (self.ocr_view, "🔍 OCR Text Extractor", can_ocr),
-                (self.osm_view, "📚 OSM Booklet Engine", can_osm),
-                (self.rpc_view, "🛠 SDK Console", can_console),
+                (self.osm_view, get_svg_icon(SVG_BOOKLET, "#0284c7", 18), "OSM Booklet Engine", can_osm),
+                (cam_widget, get_svg_icon(SVG_CAMERA, "#0284c7", 18), "Live Camera Preview", can_preview or can_scan),
+                (self.gallery_view, get_svg_icon(SVG_GALLERY, "#0284c7", 18), "Scanned Pages Gallery", can_gallery),
+                (self.ocr_view, get_svg_icon(SVG_OCR, "#0284c7", 18), "OCR Text Extractor", can_ocr),
+                (self.rpc_view, get_svg_icon(SVG_CONSOLE, "#0284c7", 18), "SDK Console", can_console),
             ]
 
             current_widget = self.tabs.currentWidget()
             self.tabs.blockSignals(True)
             self.tabs.clear()
-            for widget, label, is_allowed in tab_definitions:
+            for widget, icon, label, is_allowed in tab_definitions:
                 if is_allowed:
-                    self.tabs.addTab(widget, label)
+                    self.tabs.addTab(widget, icon, label)
             self.tabs.blockSignals(False)
 
-            if current_widget and self.tabs.indexOf(current_widget) != -1:
+            if not hasattr(self, "_has_launched_tab"):
+                self._has_launched_tab = True
+                if can_osm and self.tabs.indexOf(self.osm_view) != -1:
+                    self.tabs.setCurrentWidget(self.osm_view)
+                elif self.tabs.count() > 0:
+                    self.tabs.setCurrentIndex(0)
+            elif current_widget and self.tabs.indexOf(current_widget) != -1:
                 self.tabs.setCurrentWidget(current_widget)
             elif self.tabs.count() > 0:
                 self.tabs.setCurrentIndex(0)
@@ -2037,8 +2425,6 @@ class MainWindow(QMainWindow):
         can_export = auth_manager.has_permission("EXPORT_PDF") or can_gallery
         if hasattr(self, "combo_scan_mode"):
             self.combo_scan_mode.setEnabled(can_scan)
-        if hasattr(self, "combo_enh_preset"):
-            self.combo_enh_preset.setEnabled(can_scan)
         if hasattr(self, "combo_trigger_mode"):
             self.combo_trigger_mode.setEnabled(can_scan)
         if hasattr(self, "combo_export_format"):
@@ -2051,9 +2437,9 @@ class MainWindow(QMainWindow):
             self.chk_finger_removal.setEnabled(can_scan)
             self.chk_auto_deskew.setEnabled(can_scan)
             self.chk_auto_crop.setEnabled(can_scan)
-            self.sidebar_color_combo.setEnabled(can_scan)
             self.chk_auto_turn.setEnabled(can_scan)
-            self.btn_change_storage.setEnabled(can_settings)
+            if hasattr(self, "btn_change_storage"):
+                self.btn_change_storage.setEnabled(can_settings)
             self.btn_exp_pdf.setEnabled(auth_manager.has_permission("EXPORT_PDF"))
             self.btn_exp_ocr_pdf.setEnabled(can_ocr and auth_manager.has_permission("EXPORT_PDF"))
             self.btn_exp_docx.setEnabled(can_ocr and auth_manager.has_permission("EXPORT_PDF"))
@@ -2095,7 +2481,7 @@ class MainWindow(QMainWindow):
             if hasattr(self, "combo_orientation_header"):
                 self.combo_orientation_header.setVisible(show_scan_ctrls)
             if hasattr(self, "lbl_orient_hdr"):
-                self.lbl_orient_hdr.setVisible(show_scan_ctrls)
+                self.lbl_orient_hdr.setVisible(show_scan_ctrls and self.width() >= 1180)
             if hasattr(self, "btn_rotate_preview"):
                 self.btn_rotate_preview.setVisible(show_scan_ctrls)
 
@@ -2110,35 +2496,39 @@ class MainWindow(QMainWindow):
         u_email = u.get("Email", "")
         u_role = u.get("RoleName", "Operator")
 
-        action_info = menu.addAction(f"👤 {u_name} ({u_role})")
+        action_info = menu.addAction(f"{u_name} ({u_role})")
+        action_info.setIcon(get_svg_icon(SVG_USER_SHIELD, "#0284c7", 14))
         action_info.setEnabled(False)
         if u_email:
-            action_email = menu.addAction(f"✉ {u_email}")
+            action_email = menu.addAction(f"{u_email}")
             action_email.setEnabled(False)
         menu.addSeparator()
 
         # Roles & Permissions Control Panel - ONLY show if permitted in DB
         can_manage_roles = auth_manager.has_any_permission("READ_ROLE", "READ_USER", "CREATE_USER")
         if can_manage_roles:
-            action_roles = menu.addAction("🛡️ Roles & Permissions Manager...")
+            action_roles = menu.addAction("Roles & Permissions Manager...")
+            action_roles.setIcon(get_svg_icon(SVG_SHIELD_CHECK, "#0284c7", 14))
             action_roles.triggered.connect(self._open_roles_permissions)
 
         # Settings - ONLY show if permitted in DB
         can_settings = auth_manager.has_permission("MANAGE_SETTINGS")
         if can_settings:
-            action_settings = menu.addAction("⚙ Scanner & Storage Settings...")
+            action_settings = menu.addAction("Scanner & Storage Settings...")
+            action_settings.setIcon(get_svg_icon(SVG_SETTINGS, "#64748b", 14))
             action_settings.triggered.connect(self._open_settings)
 
         # Database Sync & Connection - ONLY show if Admin / Permitted
         is_admin_user = auth_manager.is_admin() or auth_manager.has_permission("MANAGE_SETTINGS")
         if is_admin_user:
-            action_db = menu.addAction("🔄 Database Sync & Connection...")
+            action_db = menu.addAction("Database Sync & Connection...")
+            action_db.setIcon(get_svg_icon(SVG_DATABASE, "#0284c7", 14))
             action_db.triggered.connect(self._open_database_sync)
 
         menu.addSeparator()
 
         # Logout Action
-        action_logout = menu.addAction("🚪 Sign Out / Switch User...")
+        action_logout = menu.addAction("Sign Out / Switch User...")
         action_logout.triggered.connect(self._logout)
 
         menu.exec(self.btn_user_profile.mapToGlobal(self.btn_user_profile.rect().bottomLeft()))
@@ -2185,13 +2575,17 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage(msg, 6000)
 
     def _logout(self):
-        confirm = QMessageBox.question(
-            self,
-            "Sign Out",
-            "Are you sure you want to sign out of the current session?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        from .osm_scanner_view import StyledConfirmDialog
+        dlg = StyledConfirmDialog(
+            title="Sign Out",
+            headline="Sign Out of Session?",
+            description="Are you sure you want to sign out of your user account?<br>Active hardware streams will be stopped cleanly.",
+            confirm_text="Sign Out",
+            cancel_text="Cancel",
+            is_danger=True,
+            parent=self
         )
-        if confirm == QMessageBox.StandardButton.Yes:
+        if dlg.exec() == QDialog.DialogCode.Accepted:
             # Stop streaming and release camera capture cleanly
             if self.sdk_client.is_video_running or self.sdk_client._cv_running:
                 self.sdk_client.stop_video_stream()
@@ -2217,6 +2611,46 @@ class MainWindow(QMainWindow):
 
     def _on_error(self, category: str, msg: str):
         self.status_bar.showMessage(f"[{category}] {msg}")
+
+    def _is_cam_tab_active(self) -> bool:
+        if not hasattr(self, "tabs"):
+            return True
+        cur_w = self.tabs.currentWidget()
+        cam_widgets = (getattr(self, "camera_tab_wrapper", None), getattr(self, "camera_view", None))
+        can_scan = auth_manager.has_permission("SCANNER_CONTROL")
+        return (cur_w in cam_widgets and can_scan)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        w = event.size().width()
+        is_narrow = (w < 1180)
+        is_compact = (w < 1050)
+
+        # 1. Responsive Header Bar
+        if hasattr(self, "brand_lbl"):
+            self.brand_lbl.setText("<b>OSM</b>" if is_compact else ("<b>OSM</b> Scanner" if is_narrow else "<b>OSM</b> Scanner Studio"))
+        if hasattr(self, "device_combo"):
+            self.device_combo.setMaximumWidth(280 if is_narrow else 380)
+        if hasattr(self, "lbl_orient_hdr"):
+            self.lbl_orient_hdr.setVisible(not is_narrow and self._is_cam_tab_active())
+        if hasattr(self, "btn_scan"):
+            self.btn_scan.setText("SCAN" if is_narrow else "SCAN (Space)")
+        if hasattr(self, "btn_user_profile"):
+            b = auth_manager.get_role_badge()
+            name = auth_manager.get_display_name()
+            if is_compact:
+                self.btn_user_profile.setText(f"{b}")
+            elif is_narrow:
+                short_name = name.split()[0] if name else "User"
+                self.btn_user_profile.setText(f"{b} {short_name}")
+            else:
+                self.btn_user_profile.setText(f"{b} {name}")
+
+        # 2. Responsive Project Scan Banner
+        if hasattr(self, "lbl_banner_detail"):
+            self.lbl_banner_detail.setVisible(not is_compact)
+        if hasattr(self, "btn_banner_config_project"):
+            self.btn_banner_config_project.setText("Start Scan" if is_narrow else "Start Project Scan")
 
     def closeEvent(self, event):
         if hasattr(self, "usb_button_manager") and self.usb_button_manager:

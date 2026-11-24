@@ -22,13 +22,13 @@ from typing import Dict, Any, List, Optional, Tuple
 from PyQt6.QtCore import Qt, QRect, QPoint, QSize, pyqtSignal
 from PyQt6.QtGui import (
     QPainter, QPen, QBrush, QColor, QFont, QPixmap, QImage,
-    QCursor, QMouseEvent, QPaintEvent
+    QCursor, QMouseEvent, QPaintEvent, QIcon
 )
 from PyQt6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QLineEdit, QSpinBox, QCheckBox, QComboBox, QGroupBox, QFormLayout,
     QFileDialog, QMessageBox, QSplitter, QRadioButton, QButtonGroup,
-    QFrame, QScrollArea, QToolTip
+    QFrame, QScrollArea, QToolTip, QTabWidget, QStyle, QApplication
 )
 
 try:
@@ -42,6 +42,13 @@ from database.connection import get_db_connection
 from services.barcode_reader import BarcodeReader
 from services.page_number_validator import PageNumberValidator
 from czur_app.czur_ocr_engine import CZUROCREngine
+from ..theme import CHEVRON_DOWN_DARK, CHEVRON_DOWN_DARK_HOVER
+from czur_app.ui.icons import (
+    get_svg_icon, SVG_FOLDER, SVG_BOOKLET, SVG_CAMERA, SVG_GALLERY,
+    SVG_OCR, SVG_CONSOLE, SVG_USER_SHIELD, SVG_REFRESH, SVG_SETTINGS,
+    SVG_DATABASE, SVG_SEARCH, SVG_PLUS, SVG_SAVE, SVG_CHEVRON_DOWN,
+    SVG_CHEVRON_RIGHT, SVG_CHEVRON_LEFT, SVG_CHECK, SVG_BARCODE, SVG_LAYOUT
+)
 
 logger = logging.getLogger("VisualTemplateEditor")
 
@@ -62,6 +69,7 @@ class TemplateDrawingCanvas(QWidget):
     MODE_NONE = "none"
     MODE_PAGE_CROP = "page_crop"
     MODE_PAGE_NO = "page_no"
+    MODE_RIGHT_PAGE_NO = "right_page_no"
     MODE_BARCODE = "barcode"
     MODE_BLUR = "blur"
 
@@ -85,6 +93,7 @@ class TemplateDrawingCanvas(QWidget):
         # ROIs in Image Coordinate space (x, y, w, h)
         self.roi_page_crop: Optional[Tuple[int, int, int, int]] = (100, 100, 2200, 3000)
         self.roi_page_no: Optional[Tuple[int, int, int, int]] = (1850, 150, 350, 160)
+        self.roi_right_page_no: Optional[Tuple[int, int, int, int]] = None
         self.roi_barcode: Optional[Tuple[int, int, int, int]] = (1200, 120, 600, 220)
         self.roi_blur: Optional[Tuple[int, int, int, int]] = (200, 400, 800, 350)
         self.has_barcode: bool = True
@@ -141,10 +150,14 @@ class TemplateDrawingCanvas(QWidget):
 
         self.cv_image = blank
         self.img_h, self.img_w = h, w
-        self.roi_page_crop = (40, 40, w - 80, h - 80)
-        self.roi_page_no = (w - 380, 70, 320, 140)
-        self.roi_barcode = (w // 2 - 210, 70, 420, 160)
-        self.roi_blur = (90, 270, 480, 240)
+        if self.roi_page_crop is None:
+            self.roi_page_crop = (40, 40, w - 80, h - 80)
+        if self.roi_page_no is None:
+            self.roi_page_no = (w - 380, 70, 320, 140)
+        if self.roi_barcode is None:
+            self.roi_barcode = (w // 2 - 210, 70, 420, 160)
+        if self.roi_blur is None:
+            self.roi_blur = (90, 270, 480, 240)
         self._update_pixmap()
 
     def create_mock_page(self, page_num: int = 1):
@@ -164,11 +177,15 @@ class TemplateDrawingCanvas(QWidget):
             self.current_image_path = image_path
             self.img_h, self.img_w = img.shape[:2]
 
-            # Adjust default ROIs relative to real resolution
-            self.roi_page_crop = (int(self.img_w * 0.03), int(self.img_h * 0.02), int(self.img_w * 0.94), int(self.img_h * 0.96))
-            self.roi_page_no = (int(self.img_w * 0.70), int(self.img_h * 0.02), int(self.img_w * 0.26), int(self.img_h * 0.10))
-            self.roi_barcode = (int(self.img_w * 0.35), int(self.img_h * 0.02), int(self.img_w * 0.32), int(self.img_h * 0.10))
-            self.roi_blur = (int(self.img_w * 0.08), int(self.img_h * 0.10), int(self.img_w * 0.40), int(self.img_h * 0.18))
+            # Only set default boxes if none exist yet (prevents erasing user's annotations when switching pages)
+            if self.roi_page_crop is None:
+                self.roi_page_crop = (int(self.img_w * 0.03), int(self.img_h * 0.02), int(self.img_w * 0.94), int(self.img_h * 0.96))
+            if self.roi_page_no is None:
+                self.roi_page_no = (int(self.img_w * 0.70), int(self.img_h * 0.02), int(self.img_w * 0.26), int(self.img_h * 0.10))
+            if self.roi_barcode is None:
+                self.roi_barcode = (int(self.img_w * 0.35), int(self.img_h * 0.02), int(self.img_w * 0.32), int(self.img_h * 0.10))
+            if self.roi_blur is None:
+                self.roi_blur = (int(self.img_w * 0.08), int(self.img_h * 0.10), int(self.img_w * 0.40), int(self.img_h * 0.18))
 
             self._update_pixmap()
             self.update()
@@ -271,6 +288,8 @@ class TemplateDrawingCanvas(QWidget):
             return self.roi_page_crop
         elif self.current_mode == self.MODE_PAGE_NO and self.has_page_number:
             return self.roi_page_no
+        elif self.current_mode == self.MODE_RIGHT_PAGE_NO and self.has_page_number:
+            return self.roi_right_page_no
         elif self.current_mode == self.MODE_BARCODE and self.has_barcode:
             return self.roi_barcode
         elif self.current_mode == self.MODE_BLUR:
@@ -292,6 +311,8 @@ class TemplateDrawingCanvas(QWidget):
             self.roi_page_crop = norm_roi
         elif self.current_mode == self.MODE_PAGE_NO:
             self.roi_page_no = norm_roi
+        elif self.current_mode == self.MODE_RIGHT_PAGE_NO:
+            self.roi_right_page_no = norm_roi
         elif self.current_mode == self.MODE_BARCODE:
             self.roi_barcode = norm_roi
         elif self.current_mode == self.MODE_BLUR:
@@ -424,54 +445,57 @@ class TemplateDrawingCanvas(QWidget):
                 painter.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, "REDACTED / BLURRED")
                 painter.restore()
 
-        # 1. Draw Page Crop Margin (Green)
+        # 1. Draw Page Boundary (Green)
         self._draw_roi_box(
             painter, self.roi_page_crop,
             color=QColor("#10b981"),
-            label="[5a] Page Dimension Margin",
+            label="Page Boundary",
             is_active=(self.current_mode == self.MODE_PAGE_CROP),
             dashed=True
         )
 
-        # 2. Draw Page Number OCR ROI (Sky Blue)
+        # 2. Draw Page Number OCR Box (Sky Blue)
         if self.has_page_number:
             self._draw_roi_box(
                 painter, self.roi_page_no,
                 color=QColor("#0284c7"),
-                label="[5b] Page No OCR ROI",
+                label="Page Number Box",
                 is_active=(self.current_mode == self.MODE_PAGE_NO)
             )
-            # If facing spread (2 pages per image), draw projected Right Page ROI in Emerald Green
-            if getattr(self, "is_facing_spread", False) and self.roi_page_no:
-                rx, ry, rw, rh = self.roi_page_no
-                cx_l = rx + rw // 2
-                rel_cx = cx_l / float(max(self.img_w, 1))
-                if rel_cx < 0.5:
-                    r_cx = int(self.img_w * 0.5 + cx_l)
-                else:
-                    r_cx = int(self.img_w * 0.73)
-                r_x = max(0, min(r_cx - rw // 2, self.img_w - rw))
-                self._draw_roi_box(
-                    painter, (r_x, ry, rw, rh),
-                    color=QColor("#34d399"),
-                    label="[5b] Projected Right Page # ROI",
-                    is_active=False,
-                    dashed=True
-                )
+            # If facing spread (2 pages per image), draw Right Page Box in Emerald Green
+            if getattr(self, "is_facing_spread", False):
+                if self.roi_right_page_no:
+                    self._draw_roi_box(
+                        painter, self.roi_right_page_no,
+                        color=QColor("#10b981"),
+                        label="Right Page Number Box",
+                        is_active=(self.current_mode == self.MODE_RIGHT_PAGE_NO)
+                    )
+                elif self.roi_page_no:
+                    rx, ry, rw, rh = self.roi_page_no
+                    half_w = int(self.img_w * 0.5)
+                    r_x = max(half_w, min(half_w + rx, self.img_w - rw))
+                    self._draw_roi_box(
+                        painter, (r_x, ry, rw, rh),
+                        color=QColor("#34d399"),
+                        label="Auto-Aligned Right Page Box",
+                        is_active=(self.current_mode == self.MODE_RIGHT_PAGE_NO),
+                        dashed=True
+                    )
 
-        # 3. Draw Barcode ROI (Amber)
+        # 3. Draw Barcode Box (Amber)
         if self.has_barcode:
             self._draw_roi_box(
                 painter, self.roi_barcode,
                 color=QColor("#f59e0b"),
-                label="[5f] Booklet Barcode ROI",
+                label="Barcode Box",
                 is_active=(self.current_mode == self.MODE_BARCODE)
             )
 
-        # 4. Draw Confidential Blur ROI (Rose)
+        # 4. Draw Confidential Mask Box (Rose)
         if self.roi_blur:
             is_full = (self.roi_blur[0] == 0 and self.roi_blur[1] == 0 and self.roi_blur[2] >= self.img_w - 50 and self.roi_blur[3] >= self.img_h - 50)
-            blur_lbl = "[5g] FULL Page Confidential Blur (Page 1 Cover)" if is_full else "[5g] Starting Blur / Mask ROI"
+            blur_lbl = "Full Confidential Mask (Cover)" if is_full else "Confidential Mask Box"
             self._draw_roi_box(
                 painter, self.roi_blur,
                 color=QColor("#f43f5e"),
@@ -531,6 +555,18 @@ class TemplateDrawingCanvas(QWidget):
         painter.restore()
 
 
+def _create_color_icon(color_hex: str, size: int = 14) -> QIcon:
+    pix = QPixmap(size, size)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setBrush(QColor(color_hex))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawRoundedRect(1, 1, size - 2, size - 2, 3, 3)
+    p.end()
+    return QIcon(pix)
+
+
 # =============================================================================
 # Full Visual Template Editor Dialog
 # =============================================================================
@@ -541,7 +577,7 @@ class VisualTemplateEditorDialog(QDialog):
     """
     def __init__(self, template_data: Optional[Dict[str, Any]] = None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("🎨 Interactive Visual Template Editor & Creator (OSM)")
+        self.setWindowTitle("Interactive Visual Template Editor & Creator (OSM)")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMaximizeButtonHint | Qt.WindowType.WindowMinimizeButtonHint)
         self.setMinimumSize(1240, 780)
         self.resize(1320, 840)
@@ -556,6 +592,7 @@ class VisualTemplateEditorDialog(QDialog):
         self._load_initial_data()
 
     def _setup_ui(self):
+        style = self.style()
         main_layout = QHBoxLayout(self)
         main_layout.setContentsMargins(12, 12, 12, 12)
         main_layout.setSpacing(14)
@@ -568,81 +605,153 @@ class VisualTemplateEditorDialog(QDialog):
         canvas_panel = QWidget()
         canvas_layout = QVBoxLayout(canvas_panel)
         canvas_layout.setContentsMargins(0, 0, 0, 0)
-        canvas_layout.setSpacing(8)
+        canvas_layout.setSpacing(6)
 
-        # Top Canvas Toolbar
+        # Top Canvas Toolbar: Sample & Test Bar (Clean & Compact)
         top_bar = QHBoxLayout()
         top_bar.setSpacing(6)
-        self.btn_load_img = QPushButton("📁 Load Sample Scan Image")
-        self.btn_load_img.setStyleSheet("background-color: #334155; color: white; font-weight: bold; padding: 6px 12px;")
+        self.btn_load_img = QPushButton("Load Sample")
+        self.btn_load_img.setIcon(get_svg_icon(SVG_FOLDER, "#ffffff", 16))
+        self.btn_load_img.setToolTip("Select sample scan image(s) from booklet (Cover and Content pages)")
+        self.btn_load_img.setStyleSheet("background-color: #334155; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
         self.btn_load_img.clicked.connect(self._browse_sample_image)
         top_bar.addWidget(self.btn_load_img)
 
-        # Sample Booklet Page Navigator
-        lbl_p = QLabel("📄 Page:")
-        lbl_p.setStyleSheet("font-weight: bold; color: #94a3b8; margin-left: 6px;")
-        self.btn_prev_sample_page = QPushButton("◀")
-        self.btn_prev_sample_page.setToolTip("Previous Booklet Page")
-        self.btn_prev_sample_page.setStyleSheet("background-color: #1e293b; color: white; font-weight: bold; padding: 4px 8px; border: 1px solid #475569;")
-        self.btn_prev_sample_page.clicked.connect(self._prev_sample_page)
+        # Clear, intuitive Page Switcher: [ Prev ]  Page 1 of 4  [ Next ]
+        self.page_nav_widget = QWidget()
+        page_nav_layout = QHBoxLayout(self.page_nav_widget)
+        page_nav_layout.setContentsMargins(0, 0, 0, 0)
+        page_nav_layout.setSpacing(4)
 
+        self.btn_prev_sample_page = QPushButton("Prev")
+        self.btn_prev_sample_page.setIcon(get_svg_icon(SVG_CHEVRON_LEFT, "#ffffff", 14))
+        self.btn_prev_sample_page.setToolTip("Switch to Previous Page (e.g. Cover Page for Barcode & Mask)")
+        self.btn_prev_sample_page.setStyleSheet("""
+            QPushButton {
+                background-color: #0f172a;
+                color: #ffffff;
+                font-weight: bold;
+                font-size: 11px;
+                padding: 5px 10px;
+                border: 1px solid #475569;
+                border-radius: 4px;
+            }
+            QPushButton:hover {
+                background-color: #1e293b;
+            }
+            QPushButton:disabled {
+                background-color: #e2e8f0;
+                color: #94a3b8;
+                border-color: #cbd5e1;
+            }
+        """)
+        self.btn_prev_sample_page.clicked.connect(self._prev_sample_page)
+        self.btn_prev_sample_page.setEnabled(False)
+
+        self.lbl_page_indicator = QLabel("Page 1 of 1")
+        self.lbl_page_indicator.setStyleSheet("color: #0f172a; font-weight: bold; font-size: 12px; padding: 0 4px;")
+
+        self.btn_next_sample_page = QPushButton("Next")
+        self.btn_next_sample_page.setIcon(get_svg_icon(SVG_CHEVRON_RIGHT, "#ffffff", 14))
+        self.btn_next_sample_page.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.btn_next_sample_page.setToolTip("Switch to Next Page (e.g. Content Page for Page Number)")
+        self.btn_next_sample_page.setStyleSheet("""
+            QPushButton {
+                background-color: #0f172a;
+                color: #ffffff;
+                font-weight: bold;
+                font-size: 11px;
+                padding: 5px 10px;
+                border: 1px solid #475569;
+                border-radius: 4px;
+            }
+            QPushButton:hover {
+                background-color: #1e293b;
+            }
+            QPushButton:disabled {
+                background-color: #e2e8f0;
+                color: #94a3b8;
+                border-color: #cbd5e1;
+            }
+        """)
+        self.btn_next_sample_page.clicked.connect(self._next_sample_page)
+        self.btn_next_sample_page.setEnabled(False)
+
+        page_nav_layout.addWidget(self.btn_prev_sample_page)
+        page_nav_layout.addWidget(self.lbl_page_indicator)
+        page_nav_layout.addWidget(self.btn_next_sample_page)
+        top_bar.addWidget(self.page_nav_widget)
+
+        # Hidden combobox preserved for backward compatibility
         self.combo_sample_page = QComboBox()
-        self.combo_sample_page.setToolTip("Select booklet sample page to inspect and test (cover, barcodes, content pages)")
-        self.combo_sample_page.setStyleSheet("background-color: #0f172a; color: #38bdf8; font-weight: bold; min-width: 140px; padding: 2px 6px;")
+        self.combo_sample_page.setVisible(False)
         self.combo_sample_page.currentIndexChanged.connect(self._on_sample_page_changed)
 
-        self.btn_next_sample_page = QPushButton("▶")
-        self.btn_next_sample_page.setToolTip("Next Booklet Page")
-        self.btn_next_sample_page.setStyleSheet("background-color: #1e293b; color: white; font-weight: bold; padding: 4px 8px; border: 1px solid #475569;")
-        self.btn_next_sample_page.clicked.connect(self._next_sample_page)
-
-        top_bar.addWidget(lbl_p)
-        top_bar.addWidget(self.btn_prev_sample_page)
-        top_bar.addWidget(self.combo_sample_page)
-        top_bar.addWidget(self.btn_next_sample_page)
-
-        self.btn_test_ocr = QPushButton("🔍 [5b] Test OCR Page No")
-        self.btn_test_ocr.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 6px 12px;")
-        self.btn_test_ocr.clicked.connect(self._test_ocr_page_number)
-        top_bar.addWidget(self.btn_test_ocr)
-
-        self.btn_test_bc = QPushButton("⚡ [5f] Test Read Barcode")
-        self.btn_test_bc.setStyleSheet("background-color: #d97706; color: white; font-weight: bold; padding: 6px 12px;")
-        self.btn_test_bc.clicked.connect(self._test_read_barcode)
-        top_bar.addWidget(self.btn_test_bc)
-
-        self.chk_preview_blur = QCheckBox("👁 [5g] Preview Blur")
+        self.chk_preview_blur = QCheckBox("Preview Mask")
+        self.chk_preview_blur.setStyleSheet("color: #e11d48; font-weight: bold; font-size: 12px; margin-left: 6px;")
         self.chk_preview_blur.toggled.connect(lambda v: self.canvas.set_preview_blur(v))
         top_bar.addWidget(self.chk_preview_blur)
 
         top_bar.addStretch()
+
+        self.btn_test_ocr = QPushButton("Test OCR")
+        self.btn_test_ocr.setIcon(get_svg_icon(SVG_OCR, "#ffffff", 16))
+        self.btn_test_ocr.setToolTip("Run OCR extraction on the selected Page Number Box")
+        self.btn_test_ocr.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
+        self.btn_test_ocr.clicked.connect(self._test_ocr_page_number)
+        top_bar.addWidget(self.btn_test_ocr)
+
+        self.btn_test_bc = QPushButton("Test Barcode")
+        self.btn_test_bc.setIcon(get_svg_icon(SVG_BARCODE, "#ffffff", 16))
+        self.btn_test_bc.setToolTip("Run barcode decoding on the selected Barcode Box")
+        self.btn_test_bc.setStyleSheet("background-color: #d97706; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
+        self.btn_test_bc.clicked.connect(self._test_read_barcode)
+        top_bar.addWidget(self.btn_test_bc)
+
         canvas_layout.addLayout(top_bar)
 
-        # Mode Selection Bar
+        # Mode Selection Bar (Compact, Never-Clipping Tool Bar)
         mode_bar = QHBoxLayout()
-        mode_lbl = QLabel("Active Draw Tool:")
-        mode_lbl.setStyleSheet("font-weight: bold; color: #94a3b8;")
+        mode_bar.setSpacing(6)
+        mode_lbl = QLabel("Draw Tool:")
+        mode_lbl.setStyleSheet("font-weight: bold; color: #0f172a; font-size: 12px; margin-right: 4px;")
         mode_bar.addWidget(mode_lbl)
 
         self.btn_group_modes = QButtonGroup(self)
 
-        self.rad_page_crop = QRadioButton("🟩 [5a] Page Dimension")
+        self.rad_page_crop = QRadioButton("Page Boundary")
+        self.rad_page_crop.setIcon(_create_color_icon("#10b981"))
+        self.rad_page_crop.setToolTip("Select or draw full page boundary")
+        self.rad_page_crop.setStyleSheet("color: #0f172a; font-weight: bold; font-size: 12px; padding: 2px 4px;")
         self.rad_page_crop.setChecked(True)
         self.rad_page_crop.toggled.connect(lambda c: self._set_canvas_mode(TemplateDrawingCanvas.MODE_PAGE_CROP) if c else None)
         self.btn_group_modes.addButton(self.rad_page_crop)
         mode_bar.addWidget(self.rad_page_crop)
 
-        self.rad_page_no = QRadioButton("🟦 [5b] Page No Area")
+        self.rad_page_no = QRadioButton("Page Number")
+        self.rad_page_no.setIcon(_create_color_icon("#0284c7"))
+        self.rad_page_no.setToolTip("Draw Page Number OCR detection box")
+        self.rad_page_no.setStyleSheet("color: #0f172a; font-weight: bold; font-size: 12px; padding: 2px 4px;")
         self.rad_page_no.toggled.connect(lambda c: self._set_canvas_mode(TemplateDrawingCanvas.MODE_PAGE_NO) if c else None)
         self.btn_group_modes.addButton(self.rad_page_no)
         mode_bar.addWidget(self.rad_page_no)
 
-        self.rad_barcode = QRadioButton("🟧 [5f] Barcode Area")
+        # Hidden for internal compatibility
+        self.rad_right_page_no = QRadioButton()
+        self.rad_right_page_no.setVisible(False)
+
+        self.rad_barcode = QRadioButton("Barcode")
+        self.rad_barcode.setIcon(_create_color_icon("#f59e0b"))
+        self.rad_barcode.setToolTip("Draw candidate barcode detection box")
+        self.rad_barcode.setStyleSheet("color: #0f172a; font-weight: bold; font-size: 12px; padding: 2px 4px;")
         self.rad_barcode.toggled.connect(lambda c: self._set_canvas_mode(TemplateDrawingCanvas.MODE_BARCODE) if c else None)
         self.btn_group_modes.addButton(self.rad_barcode)
         mode_bar.addWidget(self.rad_barcode)
 
-        self.rad_blur = QRadioButton("🟥 [5g] Starting Blur Area")
+        self.rad_blur = QRadioButton("Confidential Mask")
+        self.rad_blur.setIcon(_create_color_icon("#ef4444"))
+        self.rad_blur.setToolTip("Draw confidential redaction/mask box")
+        self.rad_blur.setStyleSheet("color: #0f172a; font-weight: bold; font-size: 12px; padding: 2px 4px;")
         self.rad_blur.toggled.connect(lambda c: self._set_canvas_mode(TemplateDrawingCanvas.MODE_BLUR) if c else None)
         self.btn_group_modes.addButton(self.rad_blur)
         mode_bar.addWidget(self.rad_blur)
@@ -656,176 +765,231 @@ class VisualTemplateEditorDialog(QDialog):
         canvas_layout.addWidget(self.canvas, 1)
 
         # Live Results Feedback Banner
-        self.lbl_feedback = QLabel("💡 Tip: Click and drag on the image canvas to draw or resize margins.")
-        self.lbl_feedback.setStyleSheet("background-color: #1e293b; color: #38bdf8; padding: 6px 12px; border-radius: 4px;")
+        self.lbl_feedback = QLabel("Tip: Click and drag on the image canvas to draw or resize detection boxes.")
+        self.lbl_feedback.setStyleSheet("background-color: #1e293b; color: #38bdf8; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
         canvas_layout.addWidget(self.lbl_feedback)
 
         splitter.addWidget(canvas_panel)
 
         # -------------------------------------------------------------
-        # RIGHT PANEL: Configuration Parameters & Save
+        # RIGHT PANEL: Modern Categorized Tabbed Configuration
         # -------------------------------------------------------------
         right_panel = QWidget()
-        right_panel.setMinimumWidth(500)
+        right_panel.setMinimumWidth(480)
         right_layout = QVBoxLayout(right_panel)
         right_layout.setContentsMargins(4, 0, 4, 0)
-        right_layout.setSpacing(10)
+        right_layout.setSpacing(8)
 
-        # Template Switcher Card
-        selector_card = QGroupBox("📑 Template Selection")
-        selector_layout = QVBoxLayout(selector_card)
-        selector_layout.setContentsMargins(10, 10, 10, 10)
-        selector_layout.setSpacing(8)
+        # Template Switcher Card (Clean & Sleek)
+        selector_card = QFrame()
+        selector_card.setStyleSheet("background-color: #1e293b; border-radius: 6px; border: 1px solid #334155; padding: 6px;")
+        sel_layout = QVBoxLayout(selector_card)
+        sel_layout.setContentsMargins(8, 6, 8, 6)
+        sel_layout.setSpacing(6)
 
         sel_row = QHBoxLayout()
         sel_lbl = QLabel("Template:")
-        sel_lbl.setStyleSheet("font-weight: bold; color: #e2e8f0;")
+        sel_lbl.setStyleSheet("font-weight: bold; color: #f8fafc; font-size: 12px;")
         self.combo_select_template = QComboBox()
         self.combo_select_template.setMinimumHeight(32)
+        self.combo_select_template.setStyleSheet(f"""
+            QComboBox {{
+                background-color: #0f172a;
+                color: #ffffff;
+                font-weight: bold;
+                font-size: 12px;
+                padding: 4px 28px 4px 10px;
+                border: 1px solid #475569;
+                border-radius: 6px;
+            }}
+            QComboBox:hover {{
+                border-color: #0284c7;
+            }}
+            QComboBox::drop-down {{
+                subcontrol-origin: padding;
+                subcontrol-position: top right;
+                width: 24px;
+                border: none;
+                background: transparent;
+            }}
+            QComboBox::down-arrow {{
+                image: url({CHEVRON_DOWN_DARK});
+                width: 13px;
+                height: 13px;
+            }}
+            QComboBox::down-arrow:hover {{
+                image: url({CHEVRON_DOWN_DARK_HOVER});
+            }}
+            QComboBox QAbstractItemView {{
+                background-color: #0f172a;
+                color: #ffffff;
+                selection-background-color: #0284c7;
+                selection-color: #ffffff;
+            }}
+        """)
         self.combo_select_template.currentIndexChanged.connect(self._on_template_selector_changed)
 
-        self.btn_new_tpl_mode = QPushButton("➕ Create New")
-        self.btn_new_tpl_mode.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 6px 12px;")
+        self.btn_new_tpl_mode = QPushButton("New")
+        self.btn_new_tpl_mode.setIcon(get_svg_icon(SVG_PLUS, "#ffffff", 14))
+        self.btn_new_tpl_mode.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 4px 12px; border-radius: 4px;")
         self.btn_new_tpl_mode.clicked.connect(self._reset_to_new_template)
 
         sel_row.addWidget(sel_lbl)
         sel_row.addWidget(self.combo_select_template, 1)
         sel_row.addWidget(self.btn_new_tpl_mode)
-        selector_layout.addLayout(sel_row)
+        sel_layout.addLayout(sel_row)
 
-        self.lbl_mode_badge = QLabel("✏️ Editing Template")
-        self.lbl_mode_badge.setStyleSheet("font-size: 12px; font-weight: bold; color: #38bdf8; padding: 4px 8px; background-color: #0f172a; border-radius: 4px;")
-        selector_layout.addWidget(self.lbl_mode_badge)
+        self.lbl_mode_badge = QLabel("Editing Template")
+        self.lbl_mode_badge.setStyleSheet("font-size: 11px; font-weight: bold; color: #38bdf8; padding: 3px 8px; background-color: #0f172a; border-radius: 4px;")
+        sel_layout.addWidget(self.lbl_mode_badge)
 
         right_layout.addWidget(selector_card)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        # Hidden backward-compatibility widgets
+        self.txt_crop_margin = QLineEdit("100,100,2200,3000")
+        self.txt_crop_margin.setVisible(False)
+        self.txt_crop_margin.textChanged.connect(self._on_txt_crop_changed)
 
-        container = QWidget()
-        form_layout = QFormLayout(container)
-        form_layout.setContentsMargins(10, 10, 10, 10)
-        form_layout.setSpacing(14)
-        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-        form_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.combo_booklet_preset = QComboBox()
+        self.combo_booklet_preset.setVisible(False)
 
-        # Template Header
-        header_lbl = QLabel("⚙ Template Specifications")
-        header_lbl.setStyleSheet("font-size: 15px; font-weight: bold; color: #38bdf8; margin-bottom: 4px;")
-        header_lbl.setWordWrap(True)
-        form_layout.addRow(header_lbl)
+        self.spin_tpl_quality = QSpinBox()
+        self.spin_tpl_quality.setRange(50, 100)
+        self.spin_tpl_quality.setValue(90)
+        self.spin_tpl_quality.setVisible(False)
 
-        # 1. Template Name
+        # Modern Tabbed Configuration Widget
+        self.tab_widget = QTabWidget()
+        self.tab_widget.setUsesScrollButtons(False)
+        if self.tab_widget.tabBar():
+            self.tab_widget.tabBar().setUsesScrollButtons(False)
+            self.tab_widget.tabBar().setExpanding(True)
+
+        self.tab_widget.setStyleSheet("""
+            QTabWidget::pane {
+                border: 1px solid #334155;
+                border-radius: 6px;
+                background-color: #ffffff;
+                padding: 10px;
+            }
+            QTabBar::scroller {
+                width: 0px;
+                height: 0px;
+            }
+            QTabBar QToolButton {
+                width: 0px;
+                height: 0px;
+            }
+            QTabBar::tab {
+                background-color: #0f172a;
+                color: #f1f5f9;
+                font-weight: bold;
+                font-size: 11px;
+                padding: 6px 10px;
+                border-top-left-radius: 5px;
+                border-top-right-radius: 5px;
+                margin-right: 2px;
+            }
+            QTabBar::tab:selected {
+                background-color: #1e293b;
+                color: #38bdf8;
+                border-top: 3px solid #38bdf8;
+            }
+            QTabBar::tab:hover:!selected {
+                background-color: #334155;
+                color: #ffffff;
+            }
+        """)
+
+        # -------------------------------------------------------------
+        # TAB 1: Booklet & Pages
+        # -------------------------------------------------------------
+        tab_booklet = QWidget()
+        tab_booklet_layout = QVBoxLayout(tab_booklet)
+        tab_booklet_layout.setContentsMargins(4, 4, 4, 4)
+        tab_booklet_layout.setSpacing(10)
+
+        booklet_scroll = QScrollArea()
+        booklet_scroll.setWidgetResizable(True)
+        booklet_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        booklet_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        booklet_container = QWidget()
+        form_booklet = QFormLayout(booklet_container)
+        form_booklet.setContentsMargins(6, 6, 6, 6)
+        form_booklet.setSpacing(12)
+        form_booklet.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        form_booklet.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+
         self.txt_tpl_name = QLineEdit("Standard 32-Page Booklet")
         self.txt_tpl_name.setMinimumHeight(32)
-        form_layout.addRow("Template Name:*", self.txt_tpl_name)
+        form_booklet.addRow("Template Name:*", self.txt_tpl_name)
 
-        # 5a. Page Dimension Preset & Crop Coordinates
         self.combo_page_size = QComboBox()
         self.combo_page_size.addItems(["A4", "Letter", "Legal", "Custom Crop"])
         self.combo_page_size.setMinimumHeight(32)
-        form_layout.addRow("Page Preset (5a):", self.combo_page_size)
-
-        self.txt_crop_margin = QLineEdit("100,100,2200,3000")
-        self.txt_crop_margin.setMinimumHeight(32)
-        self.txt_crop_margin.setToolTip("Crop Bounding Box (x,y,w,h) in pixels drawn on canvas")
-        self.txt_crop_margin.textChanged.connect(self._on_txt_crop_changed)
-        form_layout.addRow("Crop Margin (5a):", self.txt_crop_margin)
-
-        # 5b. Page Number Available Checkbox & ROI
-        self.chk_has_page_no = QCheckBox("Page Number Available on Booklet Pages")
-        self.chk_has_page_no.setChecked(True)
-        self.chk_has_page_no.setStyleSheet("font-weight: 600; padding: 2px 0;")
-        self.chk_has_page_no.toggled.connect(self._toggle_page_no_availability)
-        form_layout.addRow("Page No (5b):", self.chk_has_page_no)
-
-        self.txt_page_no_pos = QLineEdit("1850,150,350,160")
-        self.txt_page_no_pos.setMinimumHeight(32)
-        self.txt_page_no_pos.setToolTip("Page Number OCR ROI (x,y,w,h)")
-        self.txt_page_no_pos.textChanged.connect(self._on_txt_page_no_changed)
-        form_layout.addRow("Page Area (5b):", self.txt_page_no_pos)
-
-        # 5c. Total Pages in Booklet (with Quick Booklet Preset & Auto-Set Defaults)
-        pages_box = QVBoxLayout()
-        pages_box.setSpacing(6)
+        form_booklet.addRow("Page Preset:", self.combo_page_size)
 
         row_pages = QHBoxLayout()
-        row_pages.setSpacing(8)
-
+        row_pages.setSpacing(6)
         self.spin_total_pages = QSpinBox()
         self.spin_total_pages.setRange(1, 500)
         self.spin_total_pages.setValue(32)
         self.spin_total_pages.setMinimumHeight(32)
         self.spin_total_pages.valueChanged.connect(self._on_total_or_skip_changed)
 
-        self.combo_booklet_preset = QComboBox()
-        self.combo_booklet_preset.setMinimumHeight(32)
-        self.combo_booklet_preset.addItem("⚡ Quick Size...", 0)
-        for p in [4, 16, 24, 32, 34, 40, 48, 64]:
-            self.combo_booklet_preset.addItem(f"📖 {p} Pages", p)
-        self.combo_booklet_preset.currentIndexChanged.connect(self._on_booklet_preset_selected)
-
-        self.btn_auto_default = QPushButton("⚡ Auto-Set All Defaults")
-        self.btn_auto_default.setMinimumHeight(30)
+        self.btn_auto_default = QPushButton("Auto-Set Defaults")
+        self.btn_auto_default.setIcon(get_svg_icon(SVG_REFRESH, "#ffffff", 14))
+        self.btn_auto_default.setMinimumHeight(32)
         self.btn_auto_default.setStyleSheet("background-color: #0369a1; color: white; font-weight: bold; padding: 4px 10px; border-radius: 4px;")
-        self.btn_auto_default.setToolTip("Automatically configure page range, skip cover pages, confidential blur, DPI (300), Quality (90%), and Brightness (0) for the current total pages")
+        self.btn_auto_default.setToolTip("Auto-configure page range, skip cover, confidential blur, DPI, and brightness for the current total pages")
         self.btn_auto_default.clicked.connect(lambda: self._apply_auto_defaults_for_current_pages())
 
         row_pages.addWidget(self.spin_total_pages, 1)
-        row_pages.addWidget(self.combo_booklet_preset, 2)
-        pages_box.addLayout(row_pages)
-        pages_box.addWidget(self.btn_auto_default)
+        row_pages.addWidget(self.btn_auto_default)
+        form_booklet.addRow("Total Pages:*", row_pages)
 
-        form_layout.addRow("Total Pages (5c):*", pages_box)
-
-        # Page Capture Format (Single Page vs Two Pages in One Image)
+        # Capture Format
         capture_fmt_box = QVBoxLayout()
         capture_fmt_box.setSpacing(4)
-
         self.combo_pages_per_image = QComboBox()
         self.combo_pages_per_image.setMinimumHeight(32)
-        self.combo_pages_per_image.addItem("📄 Single Page (1 Page per Image / Flat)", 1)
-        self.combo_pages_per_image.addItem("📖 Two Pages in One Image (Facing Spread / Booklet)", 2)
+        self.combo_pages_per_image.addItem("Single Page (1 Page per Image / Flat)", 1)
+        self.combo_pages_per_image.addItem("Two Pages in One Image (Facing Spread / Booklet)", 2)
         self.combo_pages_per_image.currentIndexChanged.connect(self._on_pages_per_image_changed)
         capture_fmt_box.addWidget(self.combo_pages_per_image)
 
-        # Sub-options for Two Pages in One Image
         self.two_page_options_widget = QWidget()
         two_page_opt_layout = QVBoxLayout(self.two_page_options_widget)
         two_page_opt_layout.setContentsMargins(4, 2, 4, 2)
         two_page_opt_layout.setSpacing(4)
 
-        self.chk_auto_split_pages = QCheckBox("✂ Auto-Split Spread into 2 Individual Pages in PDF")
+        self.chk_auto_split_pages = QCheckBox("Auto-Split Spread into 2 Pages in PDF")
         self.chk_auto_split_pages.setChecked(True)
         self.chk_auto_split_pages.setToolTip("Automatically splits open booklet spreads down the center spine into Left and Right pages.")
         two_page_opt_layout.addWidget(self.chk_auto_split_pages)
 
-        self.chk_first_spread_inside_cover = QCheckBox("📑 First Opening: Inside Cover on Left (No #) + Page 1 on Right")
+        self.chk_first_spread_inside_cover = QCheckBox("First Opening: Inside Cover on Left (No #) + Page 1 on Right")
         self.chk_first_spread_inside_cover.setChecked(True)
-        self.chk_first_spread_inside_cover.setToolTip("Handles booklets where the inside front cover has instructions/notice and Page 1 begins on the right.")
+        self.chk_first_spread_inside_cover.setToolTip("Handles booklets where inside front cover has instructions and Page 1 begins on the right.")
         two_page_opt_layout.addWidget(self.chk_first_spread_inside_cover)
 
         capture_fmt_box.addWidget(self.two_page_options_widget)
         self.two_page_options_widget.setVisible(False)
+        form_booklet.addRow("Capture Format:*", capture_fmt_box)
 
-        form_layout.addRow("Page Capture Format:*", capture_fmt_box)
-
-        # 5h. Number of pages to skip (where page number is not printed)
+        # Skip Cover Pages
         self.spin_skip_pages = QSpinBox()
         self.spin_skip_pages.setRange(0, 20)
         self.spin_skip_pages.setValue(1)
         self.spin_skip_pages.setMinimumHeight(32)
         self.spin_skip_pages.setToolTip("Number of unnumbered cover/instruction pages to skip from start before counting page 1")
         self.spin_skip_pages.valueChanged.connect(self._on_total_or_skip_changed)
-        form_layout.addRow("Skip Cover (5h):", self.spin_skip_pages)
+        form_booklet.addRow("Skip Cover Pages:", self.spin_skip_pages)
 
-        # 5d. Page Number Range
+        # Page Number Range
         range_box = QHBoxLayout()
-        range_box.setSpacing(8)
+        range_box.setSpacing(6)
         self.spin_range_start = QSpinBox()
         self.spin_range_start.setRange(1, 500)
         self.spin_range_start.setValue(1)
@@ -839,54 +1003,145 @@ class VisualTemplateEditorDialog(QDialog):
         range_box.addWidget(self.spin_range_start, 1)
         range_box.addWidget(range_lbl_to)
         range_box.addWidget(self.spin_range_end, 1)
-        form_layout.addRow("Page Range (5d):*", range_box)
+        form_booklet.addRow("Page Range:*", range_box)
 
-        # 5e. Barcode Available Toggle
+        booklet_scroll.setWidget(booklet_container)
+        tab_booklet_layout.addWidget(booklet_scroll)
+        self.tab_widget.addTab(tab_booklet, get_svg_icon(SVG_BOOKLET, "#38bdf8", 16), "Booklet")
+
+        # -------------------------------------------------------------
+        # TAB 2: Page Number & OCR
+        # -------------------------------------------------------------
+        tab_ocr = QWidget()
+        tab_ocr_layout = QVBoxLayout(tab_ocr)
+        tab_ocr_layout.setContentsMargins(4, 4, 4, 4)
+        tab_ocr_layout.setSpacing(10)
+
+        ocr_scroll = QScrollArea()
+        ocr_scroll.setWidgetResizable(True)
+        ocr_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        ocr_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        ocr_container = QWidget()
+        form_ocr = QFormLayout(ocr_container)
+        form_ocr.setContentsMargins(6, 6, 6, 6)
+        form_ocr.setSpacing(12)
+        form_ocr.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        form_ocr.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+
+        self.chk_has_page_no = QCheckBox("Page Number Available on Booklet Pages")
+        self.chk_has_page_no.setChecked(True)
+        self.chk_has_page_no.setStyleSheet("font-weight: 600; padding: 2px 0;")
+        self.chk_has_page_no.toggled.connect(self._toggle_page_no_availability)
+        form_ocr.addRow("Detection Toggle:", self.chk_has_page_no)
+
+        self.combo_ocr_system = QComboBox()
+        self.combo_ocr_system.setMinimumHeight(32)
+        self.combo_ocr_system.addItem("On Every Scan (Real-Time Sequence Check)", "on_scan")
+        self.combo_ocr_system.addItem("After Answer Book Completed (Batch Verification)", "after_booklet")
+        self.combo_ocr_system.addItem("Disabled (No Sequence OCR)", "off")
+        self.combo_ocr_system.currentIndexChanged.connect(self._on_ocr_system_changed)
+        form_ocr.addRow("Sequence OCR Mode:*", self.combo_ocr_system)
+
+        self.txt_page_no_pos = QLineEdit("1850,150,350,160")
+        self.txt_page_no_pos.setMinimumHeight(32)
+        self.txt_page_no_pos.setToolTip("Page Number Detection Box (x,y,w,h). Drag blue box on canvas to adjust.")
+        self.txt_page_no_pos.textChanged.connect(self._on_txt_page_no_changed)
+        form_ocr.addRow("Page Number Box:", self.txt_page_no_pos)
+
+        # Right Page Number Box (hidden from UI per user request, preserved internally for compatibility)
+        self.txt_right_page_no_pos = QLineEdit()
+        self.txt_right_page_no_pos.setVisible(False)
+        self.txt_right_page_no_pos.textChanged.connect(self._on_txt_right_page_no_changed)
+
+        ocr_scroll.setWidget(ocr_container)
+        tab_ocr_layout.addWidget(ocr_scroll)
+        self.tab_widget.addTab(tab_ocr, get_svg_icon(SVG_OCR, "#38bdf8", 16), "Page No")
+
+        # -------------------------------------------------------------
+        # TAB 3: Barcode & Masking
+        # -------------------------------------------------------------
+        tab_barcode = QWidget()
+        tab_barcode_layout = QVBoxLayout(tab_barcode)
+        tab_barcode_layout.setContentsMargins(4, 4, 4, 4)
+        tab_barcode_layout.setSpacing(10)
+
+        bc_scroll = QScrollArea()
+        bc_scroll.setWidgetResizable(True)
+        bc_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        bc_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        bc_container = QWidget()
+        form_bc = QFormLayout(bc_container)
+        form_bc.setContentsMargins(6, 6, 6, 6)
+        form_bc.setSpacing(12)
+        form_bc.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        form_bc.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+
         self.chk_has_barcode = QCheckBox("Barcode Available on Candidate Page")
         self.chk_has_barcode.setChecked(True)
         self.chk_has_barcode.setStyleSheet("font-weight: 600; padding: 2px 0;")
         self.chk_has_barcode.toggled.connect(self._toggle_barcode_availability)
-        form_layout.addRow("Barcode (5e):", self.chk_has_barcode)
+        form_bc.addRow("Candidate Barcode:", self.chk_has_barcode)
 
-        # 5f. Barcode ROI Block
         self.txt_barcode_pos = QLineEdit("1200,120,600,220")
         self.txt_barcode_pos.setMinimumHeight(32)
-        self.txt_barcode_pos.setToolTip("Booklet candidate barcode ROI (x,y,w,h)")
+        self.txt_barcode_pos.setToolTip("Candidate barcode box (x,y,w,h). Drag amber box on canvas to adjust.")
         self.txt_barcode_pos.textChanged.connect(self._on_txt_barcode_changed)
-        form_layout.addRow("Barcode Area (5f):", self.txt_barcode_pos)
+        form_bc.addRow("Barcode Box:", self.txt_barcode_pos)
 
-        # 5g. Blur / Redact Area from start
+        mask_sep = QLabel("Confidential Masking (Cover Redaction)")
+        mask_sep.setStyleSheet("font-size: 13px; font-weight: bold; color: #f43f5e; margin-top: 10px; margin-bottom: 2px;")
+        form_bc.addRow(mask_sep)
+
         blur_row = QHBoxLayout()
         blur_row.setSpacing(6)
         self.txt_blur_pos = QLineEdit("FULL")
         self.txt_blur_pos.setMinimumHeight(32)
-        self.txt_blur_pos.setToolTip("Area to blur/redact on initial pages (type FULL for whole page or x,y,w,h for custom area)")
+        self.txt_blur_pos.setToolTip("Area to mask on initial pages (type FULL for whole page or x,y,w,h for custom area)")
         self.txt_blur_pos.textChanged.connect(self._on_txt_blur_changed)
 
-        self.btn_blur_full = QPushButton("⬛ Full")
-        self.btn_blur_full.setToolTip("Set confidential blur to mask the entire page")
+        self.btn_blur_full = QPushButton("Full Page")
+        self.btn_blur_full.setToolTip("Set confidential mask to cover the entire page")
         self.btn_blur_full.setStyleSheet("background-color: #334155; color: #f8fafc; font-weight: bold; padding: 4px 10px; font-size: 11px; border-radius: 4px; border: 1px solid #475569;")
         self.btn_blur_full.clicked.connect(lambda: self.txt_blur_pos.setText("FULL"))
 
         blur_row.addWidget(self.txt_blur_pos, 1)
         blur_row.addWidget(self.btn_blur_full)
-        form_layout.addRow("Blur Area (5g):", blur_row)
+        form_bc.addRow("Mask Area:", blur_row)
 
         self.spin_blur_pages = QSpinBox()
         self.spin_blur_pages.setRange(0, 10)
         self.spin_blur_pages.setValue(1)
         self.spin_blur_pages.setMinimumHeight(32)
-        self.spin_blur_pages.setToolTip("Number of starting pages to apply blur masking (e.g. 1 for cover page only)")
+        self.spin_blur_pages.setToolTip("Number of starting pages to apply confidential masking (e.g. 1 for cover page only)")
         self.spin_blur_pages.valueChanged.connect(self._on_blur_pages_changed)
-        form_layout.addRow("Blur Pages (5g):", self.spin_blur_pages)
+        form_bc.addRow("Mask Pages Count:", self.spin_blur_pages)
 
-        # 5i. Scan & PDF Output Quality Tuning (DPI, Compression Quality, Brightness Compensation & Page Targeting)
-        tune_hdr = QLabel("🎚 Output Quality & Illumination Tuning:")
-        tune_hdr.setStyleSheet("font-size: 14px; font-weight: bold; color: #38bdf8; margin-top: 10px; margin-bottom: 2px;")
-        tune_hdr.setWordWrap(True)
-        form_layout.addRow(tune_hdr)
+        bc_scroll.setWidget(bc_container)
+        tab_barcode_layout.addWidget(bc_scroll)
+        self.tab_widget.addTab(tab_barcode, get_svg_icon(SVG_BARCODE, "#38bdf8", 16), "Barcode & Mask")
 
-        # 1. Resolution (DPI)
+        # -------------------------------------------------------------
+        # TAB 4: Output Quality
+        # -------------------------------------------------------------
+        tab_quality = QWidget()
+        tab_quality_layout = QVBoxLayout(tab_quality)
+        tab_quality_layout.setContentsMargins(4, 4, 4, 4)
+        tab_quality_layout.setSpacing(10)
+
+        q_scroll = QScrollArea()
+        q_scroll.setWidgetResizable(True)
+        q_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        q_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        q_container = QWidget()
+        form_q = QFormLayout(q_container)
+        form_q.setContentsMargins(6, 6, 6, 6)
+        form_q.setSpacing(12)
+        form_q.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        form_q.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+
         self.combo_tpl_dpi = QComboBox()
         self.combo_tpl_dpi.setMinimumHeight(32)
         self.combo_tpl_dpi.addItem("150 DPI (Draft)", 150)
@@ -895,26 +1150,10 @@ class VisualTemplateEditorDialog(QDialog):
         self.combo_tpl_dpi.addItem("400 DPI (High Detail)", 400)
         self.combo_tpl_dpi.addItem("600 DPI (Archival)", 600)
         self.combo_tpl_dpi.setCurrentIndex(2)
-        form_layout.addRow("Resolution (DPI):*", self.combo_tpl_dpi)
+        form_q.addRow("Resolution (DPI):*", self.combo_tpl_dpi)
 
-        # 2. Compression Quality
-        qual_box = QHBoxLayout()
-        qual_box.setSpacing(8)
-        self.spin_tpl_quality = QSpinBox()
-        self.spin_tpl_quality.setRange(50, 100)
-        self.spin_tpl_quality.setValue(90)
-        self.spin_tpl_quality.setSuffix(" %")
-        self.spin_tpl_quality.setMinimumHeight(32)
-        lbl_qual_hint = QLabel("(85% - 95%)")
-        lbl_qual_hint.setStyleSheet("color: #94a3b8; font-size: 11px;")
-        qual_box.addWidget(self.spin_tpl_quality, 1)
-        qual_box.addWidget(lbl_qual_hint)
-        form_layout.addRow("Image Quality:*", qual_box)
-
-        # 3. Brightness Selection (Select Brightness)
         bright_box = QHBoxLayout()
-        bright_box.setSpacing(8)
-
+        bright_box.setSpacing(6)
         self.combo_tpl_brightness_preset = QComboBox()
         self.combo_tpl_brightness_preset.setMinimumHeight(32)
         self.combo_tpl_brightness_preset.addItem("0 (Default)", 0)
@@ -935,18 +1174,16 @@ class VisualTemplateEditorDialog(QDialog):
 
         bright_box.addWidget(self.combo_tpl_brightness_preset, 2)
         bright_box.addWidget(self.spin_tpl_brightness, 1)
-        form_layout.addRow("Brightness:*", bright_box)
+        form_q.addRow("Brightness:*", bright_box)
 
-        # 4. Target Pages for Brightness (Select Page)
         page_bright_box = QHBoxLayout()
-        page_bright_box.setSpacing(8)
-
+        page_bright_box.setSpacing(6)
         self.combo_tpl_brightness_pages = QComboBox()
         self.combo_tpl_brightness_pages.setMinimumHeight(32)
-        self.combo_tpl_brightness_pages.addItem("📄 All Pages", "ALL")
-        self.combo_tpl_brightness_pages.addItem("📖 Cover Only (Page 1)", "1")
-        self.combo_tpl_brightness_pages.addItem("📝 Content (Pages 2+)", "2+")
-        self.combo_tpl_brightness_pages.addItem("📑 Custom Pages...", "CUSTOM")
+        self.combo_tpl_brightness_pages.addItem("All Pages", "ALL")
+        self.combo_tpl_brightness_pages.addItem("Cover Only (Page 1)", "1")
+        self.combo_tpl_brightness_pages.addItem("Content (Pages 2+)", "2+")
+        self.combo_tpl_brightness_pages.addItem("Custom Pages...", "CUSTOM")
         self.combo_tpl_brightness_pages.currentIndexChanged.connect(self._on_brightness_pages_selection_changed)
 
         self.txt_tpl_brightness_pages = QLineEdit("ALL")
@@ -956,11 +1193,13 @@ class VisualTemplateEditorDialog(QDialog):
 
         page_bright_box.addWidget(self.combo_tpl_brightness_pages, 2)
         page_bright_box.addWidget(self.txt_tpl_brightness_pages, 1)
-        form_layout.addRow("Brightness Page:*", page_bright_box)
+        form_q.addRow("Target Pages:*", page_bright_box)
 
+        q_scroll.setWidget(q_container)
+        tab_quality_layout.addWidget(q_scroll)
+        self.tab_widget.addTab(tab_quality, get_svg_icon(SVG_SETTINGS, "#38bdf8", 16), "Quality")
 
-        scroll.setWidget(container)
-        right_layout.addWidget(scroll, 1)
+        right_layout.addWidget(self.tab_widget, 1)
 
         # Dialog Buttons
         btn_box = QHBoxLayout()
@@ -969,12 +1208,14 @@ class VisualTemplateEditorDialog(QDialog):
         self.btn_cancel.setMinimumHeight(36)
         self.btn_cancel.clicked.connect(self.reject)
 
-        self.btn_save_as_new = QPushButton("➕ Save as New")
+        self.btn_save_as_new = QPushButton("Save as New")
+        self.btn_save_as_new.setIcon(get_svg_icon(SVG_PLUS, "#ffffff", 16))
         self.btn_save_as_new.setMinimumHeight(36)
         self.btn_save_as_new.setStyleSheet("background-color: #3b82f6; color: white; font-weight: bold; padding: 8px 14px; border-radius: 4px;")
         self.btn_save_as_new.clicked.connect(lambda: self._save_template(as_new=True))
 
-        self.btn_save = QPushButton("💾 Update Template")
+        self.btn_save = QPushButton("Update Template")
+        self.btn_save.setIcon(get_svg_icon(SVG_SAVE, "#ffffff", 16))
         self.btn_save.setMinimumHeight(36)
         self.btn_save.setStyleSheet("background-color: #10b981; color: white; font-weight: bold; padding: 8px 18px; font-size: 13px; border-radius: 4px;")
         self.btn_save.clicked.connect(lambda: self._save_template(as_new=False))
@@ -986,9 +1227,9 @@ class VisualTemplateEditorDialog(QDialog):
         right_layout.addLayout(btn_box)
 
         splitter.addWidget(right_panel)
-        splitter.setStretchFactor(0, 5)
+        splitter.setStretchFactor(0, 6)
         splitter.setStretchFactor(1, 4)
-        splitter.setSizes([700, 560])
+        splitter.setSizes([740, 560])
 
         main_layout.addWidget(splitter)
 
@@ -998,7 +1239,7 @@ class VisualTemplateEditorDialog(QDialog):
     def _populate_template_selector(self):
         self._is_populating = True
         self.combo_select_template.clear()
-        self.combo_select_template.addItem("➕ [Create New Template]", -1)
+        self.combo_select_template.addItem(get_svg_icon(SVG_PLUS, "#38bdf8", 16), "[Create New Template]", -1)
 
         db = get_db_connection()
         templates = db.get_templates()
@@ -1007,7 +1248,7 @@ class VisualTemplateEditorDialog(QDialog):
 
         for idx, tpl in enumerate(templates):
             item_text = f"ID: {tpl['template_id']} - {tpl['template_name']}"
-            self.combo_select_template.addItem(item_text, tpl["template_id"])
+            self.combo_select_template.addItem(get_svg_icon(SVG_LAYOUT, "#94a3b8", 16), item_text, tpl["template_id"])
             if target_id and tpl["template_id"] == target_id:
                 selected_idx = idx + 1
 
@@ -1098,6 +1339,11 @@ class VisualTemplateEditorDialog(QDialog):
 
         if self.template_data.get("page_no_position"):
             self.txt_page_no_pos.setText(str(self.template_data["page_no_position"]))
+        if self.template_data.get("right_page_no_position") and hasattr(self, "txt_right_page_no_pos"):
+            self.txt_right_page_no_pos.setText(str(self.template_data["right_page_no_position"]))
+            r_roi = BarcodeReader.parse_roi(str(self.template_data["right_page_no_position"]))
+            if r_roi:
+                self.canvas.roi_right_page_no = r_roi
         if self.template_data.get("barcode_dimensions"):
             self.txt_barcode_pos.setText(str(self.template_data["barcode_dimensions"]))
 
@@ -1116,6 +1362,15 @@ class VisualTemplateEditorDialog(QDialog):
         has_pno = bool(self.template_data.get("has_page_number", True))
         self.chk_has_page_no.setChecked(has_pno)
         self._toggle_page_no_availability(has_pno)
+
+        ocr_mode = self.template_data.get("ocr_validation_mode")
+        if not ocr_mode:
+            ocr_mode = "on_scan" if has_pno else "off"
+        idx_ocr = self.combo_ocr_system.findData(ocr_mode)
+        if idx_ocr >= 0:
+            self.combo_ocr_system.blockSignals(True)
+            self.combo_ocr_system.setCurrentIndex(idx_ocr)
+            self.combo_ocr_system.blockSignals(False)
 
         has_bc = bool(self.template_data.get("has_barcode", True))
         self.chk_has_barcode.setChecked(has_bc)
@@ -1177,14 +1432,14 @@ class VisualTemplateEditorDialog(QDialog):
 
         # Update UI state & button captions
         if tpl_id:
-            self.lbl_mode_badge.setText(f"✏️ Editing Template: {name} (ID: {tpl_id})")
+            self.lbl_mode_badge.setText(f"Editing Template: {name} (ID: {tpl_id})")
             self.lbl_mode_badge.setStyleSheet("font-size: 12px; font-weight: bold; color: #38bdf8; padding: 4px 8px; background-color: #0f172a; border: 1px solid #0284c7; border-radius: 4px;")
-            self.btn_save.setText("💾 Update Template")
+            self.btn_save.setText("Update Template")
             self.btn_save_as_new.setVisible(True)
         else:
-            self.lbl_mode_badge.setText("✨ Creating New Template")
+            self.lbl_mode_badge.setText("Creating New Template")
             self.lbl_mode_badge.setStyleSheet("font-size: 12px; font-weight: bold; color: #34d399; padding: 4px 8px; background-color: #064e3b; border: 1px solid #10b981; border-radius: 4px;")
-            self.btn_save.setText("💾 Save Template")
+            self.btn_save.setText("Save Template")
             self.btn_save_as_new.setVisible(False)
 
     # -------------------------------------------------------------
@@ -1198,11 +1453,47 @@ class VisualTemplateEditorDialog(QDialog):
         self.txt_page_no_pos.setEnabled(checked)
         self.rad_page_no.setEnabled(checked)
         self.btn_test_ocr.setEnabled(checked)
+        if not checked:
+            idx_off = self.combo_ocr_system.findData("off")
+            if idx_off >= 0 and self.combo_ocr_system.currentIndex() != idx_off:
+                self.combo_ocr_system.blockSignals(True)
+                self.combo_ocr_system.setCurrentIndex(idx_off)
+                self.combo_ocr_system.blockSignals(False)
+        else:
+            if self.combo_ocr_system.currentData() == "off":
+                self.combo_ocr_system.blockSignals(True)
+                self.combo_ocr_system.setCurrentIndex(0)
+                self.combo_ocr_system.blockSignals(False)
+
         if not checked and self.canvas.current_mode == TemplateDrawingCanvas.MODE_PAGE_NO:
             if self.chk_has_barcode.isChecked():
                 self.rad_barcode.setChecked(True)
             else:
                 self.rad_page_crop.setChecked(True)
+
+    def _on_ocr_system_changed(self, index: int):
+        mode = self.combo_ocr_system.currentData()
+        if mode == "off":
+            self.chk_has_page_no.blockSignals(True)
+            self.chk_has_page_no.setChecked(False)
+            self.chk_has_page_no.blockSignals(False)
+            self.canvas.set_has_page_number(False)
+            self.txt_page_no_pos.setEnabled(False)
+            self.rad_page_no.setEnabled(False)
+            self.btn_test_ocr.setEnabled(False)
+            if self.canvas.current_mode == TemplateDrawingCanvas.MODE_PAGE_NO:
+                if self.chk_has_barcode.isChecked():
+                    self.rad_barcode.setChecked(True)
+                else:
+                    self.rad_page_crop.setChecked(True)
+        else:
+            self.chk_has_page_no.blockSignals(True)
+            self.chk_has_page_no.setChecked(True)
+            self.chk_has_page_no.blockSignals(False)
+            self.canvas.set_has_page_number(True)
+            self.txt_page_no_pos.setEnabled(True)
+            self.rad_page_no.setEnabled(True)
+            self.btn_test_ocr.setEnabled(True)
 
     def _toggle_barcode_availability(self, checked: bool):
         self.canvas.set_has_barcode(checked)
@@ -1220,6 +1511,25 @@ class VisualTemplateEditorDialog(QDialog):
     def _on_pages_per_image_changed(self, index: int):
         is_two = (self.combo_pages_per_image.currentData() == 2)
         self.two_page_options_widget.setVisible(is_two)
+        self.canvas.is_facing_spread = is_two
+        self.canvas.update()
+
+    def _on_txt_right_page_no_changed(self, text: str):
+        roi = BarcodeReader.parse_roi(text)
+        if roi:
+            self.canvas.roi_right_page_no = roi
+            self.canvas.update()
+
+    def _auto_align_right_page_no(self):
+        if self.canvas.roi_page_no:
+            lx, ly, lw, lh = self.canvas.roi_page_no
+            half_w = int(self.canvas.img_w * 0.5)
+            rx = int(half_w + lx)
+            ry = ly
+            self.canvas.roi_right_page_no = (rx, ry, lw, lh)
+            if hasattr(self, "txt_right_page_no_pos"):
+                self.txt_right_page_no_pos.setText(f"{rx},{ry},{lw},{lh}")
+            self.canvas.update()
 
     def _on_booklet_preset_selected(self, index: int):
         if index <= 0:
@@ -1252,6 +1562,9 @@ class VisualTemplateEditorDialog(QDialog):
         self.txt_barcode_pos.setText("1200,120,600,220")
         self.chk_has_page_no.setChecked(True)
         self.chk_has_barcode.setChecked(True)
+        idx_on = self.combo_ocr_system.findData("on_scan")
+        if idx_on >= 0:
+            self.combo_ocr_system.setCurrentIndex(idx_on)
 
         self.spin_blur_pages.setValue(skip)
         self.txt_blur_pos.setText("FULL" if skip > 0 else "")
@@ -1278,55 +1591,78 @@ class VisualTemplateEditorDialog(QDialog):
         if not curr_name or "Standard" in curr_name or "New" in curr_name or "Custom" in curr_name:
             self.txt_tpl_name.setText(f"Standard {pages}-Page Booklet")
 
-        self.lbl_feedback.setText(f"⚡ Auto-Set All Defaults for {pages}-Page Booklet: 300 DPI, 90% Quality, +0 Brightness, Skip {skip}, Range 1-{max(1, pages-skip)}.")
+        self.lbl_feedback.setText(f"Auto-Set All Defaults for {pages}-Page Booklet: 300 DPI, 90% Quality, +0 Brightness, Skip {skip}, Range 1-{max(1, pages-skip)}.")
 
     def _on_blur_pages_changed(self, val: int):
         if val >= 1:
             self.txt_blur_pos.setText("FULL")
             self.canvas.roi_blur = (0, 0, self.canvas.img_w, self.canvas.img_h)
-            self.lbl_feedback.setText(f"ℹ️ Blur Page Defined as {val}: Full page confidential blur will cover page 1 to {val}.")
+            self.lbl_feedback.setText(f"Blur Page Defined as {val}: Full page confidential blur will cover page 1 to {val}.")
         else:
             self.canvas.roi_blur = None
-            self.lbl_feedback.setText("ℹ️ Confidential blur disabled (0 pages).")
+            self.lbl_feedback.setText("Confidential blur disabled (0 pages).")
         self.canvas.update()
 
 
     def _init_mock_sample_pages(self):
-        """Populates sample page selector with default mock booklet pages."""
-        if not hasattr(self, "combo_sample_page"):
-            return
-        self.combo_sample_page.blockSignals(True)
-        self.combo_sample_page.clear()
-        tot_pages = self.spin_total_pages.value() if hasattr(self, "spin_total_pages") else 32
-        max_p = min(tot_pages, 8)
-        self.combo_sample_page.addItem("📖 Page 1 (Cover / Barcode)", 1)
-        for p in range(2, max_p + 1):
-            self.combo_sample_page.addItem(f"📄 Page {p} (Content Page)", p)
-        self.combo_sample_page.setCurrentIndex(0)
-        self.combo_sample_page.blockSignals(False)
+        """Initializes sample page indicator with default state."""
+        self.sample_page_files = []
+        self.current_sample_page_idx = 0
+        if hasattr(self, "lbl_page_indicator"):
+            self.lbl_page_indicator.setText("Page 1 of 4 (Mock)")
+        if hasattr(self, "btn_prev_sample_page"):
+            self.btn_prev_sample_page.setEnabled(False)
+        if hasattr(self, "btn_next_sample_page"):
+            self.btn_next_sample_page.setEnabled(True)
 
-    def _on_sample_page_changed(self, idx: int):
-        """Loads selected sample booklet page onto canvas."""
-        if idx < 0:
-            return
-        if self.sample_page_files and idx < len(self.sample_page_files):
-            file_path = self.sample_page_files[idx]
-            self.canvas.load_image(file_path)
-            self.lbl_feedback.setText(f"📄 Viewing Page {idx + 1} of {len(self.sample_page_files)}: {os.path.basename(file_path)}")
-        else:
-            p_num = self.combo_sample_page.currentData() or (idx + 1)
+    def _update_sample_page_display(self):
+        """Refreshes the canvas with the currently selected sample page and updates the stepper."""
+        if not self.sample_page_files:
+            p_num = self.current_sample_page_idx + 1
             self.canvas.create_mock_page(p_num)
-            self.lbl_feedback.setText(f"📄 Viewing Sample Booklet Page {p_num}")
+            if hasattr(self, "lbl_page_indicator"):
+                self.lbl_page_indicator.setText(f"Page {p_num} of 4 (Mock)")
+            if hasattr(self, "btn_prev_sample_page"):
+                self.btn_prev_sample_page.setEnabled(self.current_sample_page_idx > 0)
+            if hasattr(self, "btn_next_sample_page"):
+                self.btn_next_sample_page.setEnabled(self.current_sample_page_idx < 3)
+            hint = "Cover (Barcode / Mask)" if p_num == 1 else "Content (Page Number)"
+            self.lbl_feedback.setText(f"Sample Booklet Page {p_num} [{hint}]")
+            return
+
+        total = len(self.sample_page_files)
+        idx = max(0, min(self.current_sample_page_idx, total - 1))
+        self.current_sample_page_idx = idx
+
+        file_path = self.sample_page_files[idx]
+        success = self.canvas.load_image(file_path)
+        fname = os.path.basename(file_path)
+
+        if hasattr(self, "lbl_page_indicator"):
+            self.lbl_page_indicator.setText(f"Page {idx + 1} of {total}")
+        if hasattr(self, "btn_prev_sample_page"):
+            self.btn_prev_sample_page.setEnabled(idx > 0)
+        if hasattr(self, "btn_next_sample_page"):
+            self.btn_next_sample_page.setEnabled(idx < total - 1)
+
+        if success:
+            hint = "Cover (Barcode / Mask)" if idx == 0 else "Content (Page Number)"
+            self.lbl_feedback.setText(f"Page {idx + 1} of {total}: {fname} [{hint}] — Draw boxes on image")
 
     def _prev_sample_page(self):
-        curr = self.combo_sample_page.currentIndex()
-        if curr > 0:
-            self.combo_sample_page.setCurrentIndex(curr - 1)
+        if self.current_sample_page_idx > 0:
+            self.current_sample_page_idx -= 1
+            self._update_sample_page_display()
 
     def _next_sample_page(self):
-        curr = self.combo_sample_page.currentIndex()
-        if curr < self.combo_sample_page.count() - 1:
-            self.combo_sample_page.setCurrentIndex(curr + 1)
+        max_idx = len(self.sample_page_files) - 1 if self.sample_page_files else 3
+        if self.current_sample_page_idx < max_idx:
+            self.current_sample_page_idx += 1
+            self._update_sample_page_display()
+
+    def _on_sample_page_changed(self, idx: int):
+        self.current_sample_page_idx = idx
+        self._update_sample_page_display()
 
     def _on_brightness_preset_changed(self, idx: int):
         val = self.combo_tpl_brightness_preset.currentData()
@@ -1336,7 +1672,7 @@ class VisualTemplateEditorDialog(QDialog):
             self.spin_tpl_brightness.blockSignals(False)
             if hasattr(self.canvas, "set_brightness"):
                 self.canvas.set_brightness(int(val))
-            self.lbl_feedback.setText(f"💡 Brightness adjusted to {int(val):+d}. Live illumination active on canvas.")
+            self.lbl_feedback.setText(f"Brightness adjusted to {int(val):+d}. Live illumination active on canvas.")
 
     def _on_brightness_value_changed(self, val: int):
         idx = self.combo_tpl_brightness_preset.findData(val)
@@ -1348,7 +1684,7 @@ class VisualTemplateEditorDialog(QDialog):
         self.combo_tpl_brightness_preset.blockSignals(False)
         if hasattr(self.canvas, "set_brightness"):
             self.canvas.set_brightness(val)
-        self.lbl_feedback.setText(f"💡 Brightness adjusted to {val:+d}. Live illumination active on canvas.")
+        self.lbl_feedback.setText(f"Brightness adjusted to {val:+d}. Live illumination active on canvas.")
 
     def _on_brightness_pages_selection_changed(self, idx: int):
         code = self.combo_tpl_brightness_pages.currentData()
@@ -1365,10 +1701,17 @@ class VisualTemplateEditorDialog(QDialog):
         return str(code or "ALL")
 
     def _browse_sample_image(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Select Sample Scan Image", "", "Images (*.jpg *.jpeg *.png *.bmp *.tif *.tiff)"
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Select Sample Scan Image(s) - e.g. Cover Page and Content Page", "", "Images (*.jpg *.jpeg *.png *.bmp *.tif *.tiff)"
         )
-        if path:
+        if not paths:
+            return
+
+        if len(paths) > 1:
+            self.sample_page_files = [p.replace("\\", "/") for p in paths]
+            self.current_sample_page_idx = 0
+        else:
+            path = paths[0]
             folder = os.path.dirname(path)
             valid_exts = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
             try:
@@ -1380,24 +1723,15 @@ class VisualTemplateEditorDialog(QDialog):
             except Exception:
                 siblings = [path.replace("\\", "/")]
 
-            if siblings:
-                self.sample_page_files = siblings
-                self.combo_sample_page.blockSignals(True)
-                self.combo_sample_page.clear()
-                curr_idx = 0
-                for i, s in enumerate(siblings):
-                    base = os.path.basename(s)
-                    self.combo_sample_page.addItem(f"📄 Page {i+1} ({base})", i+1)
-                    if os.path.abspath(s) == os.path.abspath(path):
-                        curr_idx = i
-                self.combo_sample_page.setCurrentIndex(curr_idx)
-                self.combo_sample_page.blockSignals(False)
+            self.sample_page_files = siblings if siblings else [path.replace("\\", "/")]
+            curr_idx = 0
+            for i, s in enumerate(self.sample_page_files):
+                if os.path.abspath(s) == os.path.abspath(path):
+                    curr_idx = i
+                    break
+            self.current_sample_page_idx = curr_idx
 
-            success = self.canvas.load_image(path)
-            if success:
-                self.lbl_feedback.setText(f"Loaded: {os.path.basename(path)} ({self.canvas.img_w}x{self.canvas.img_h} px)")
-            else:
-                QMessageBox.warning(self, "Image Error", "Could not load image file.")
+        self._update_sample_page_display()
 
     def _on_canvas_roi_changed(self, mode: str, roi: tuple):
         roi_str = f"{roi[0]},{roi[1]},{roi[2]},{roi[3]}"
@@ -1405,6 +1739,8 @@ class VisualTemplateEditorDialog(QDialog):
             self.txt_crop_margin.setText(roi_str)
         elif mode == TemplateDrawingCanvas.MODE_PAGE_NO:
             self.txt_page_no_pos.setText(roi_str)
+        elif mode == TemplateDrawingCanvas.MODE_RIGHT_PAGE_NO:
+            self.txt_right_page_no_pos.setText(roi_str)
         elif mode == TemplateDrawingCanvas.MODE_BARCODE:
             self.txt_barcode_pos.setText(roi_str)
         elif mode == TemplateDrawingCanvas.MODE_BLUR:
@@ -1444,13 +1780,13 @@ class VisualTemplateEditorDialog(QDialog):
     # Live OCR & Barcode Testing
     # -------------------------------------------------------------
     def _test_ocr_page_number(self):
-        """Runs OCR on the selected Page Number ROI to test extraction in real-time."""
+        """Runs OCR on the selected Page Number area to test extraction in real-time."""
         if not self.chk_has_page_no.isChecked():
             QMessageBox.information(self, "OCR Test", "Page number is marked as not available for this template.")
             return
 
         if self.canvas.cv_image is None or not self.canvas.roi_page_no:
-            QMessageBox.information(self, "OCR Test", "Please load an image and draw a Page Number ROI first.")
+            QMessageBox.information(self, "OCR Test", "Please load an image and draw a Page Number Box first.")
             return
 
         x, y, w, h = self.canvas.roi_page_no
@@ -1458,11 +1794,11 @@ class VisualTemplateEditorDialog(QDialog):
         crop = self.canvas.cv_image[max(0, y):min(img_h, y+h), max(0, x):min(img_w, x+w)]
 
         if crop.size == 0:
-            QMessageBox.warning(self, "OCR Test", "Selected ROI crop is empty.")
+            QMessageBox.warning(self, "OCR Test", "Selected Page Number Box is empty.")
             return
 
         try:
-            self.lbl_feedback.setText("🔍 Running OCR on selected ROI...")
+            self.lbl_feedback.setText("Running OCR on selected box...")
             # Use PageNumberValidator for multi-pass OCR & digit recognition
             ocr_res = PageNumberValidator.read_page_number_from_image(crop)
             det_page = ocr_res.get("page_number")
@@ -1475,24 +1811,24 @@ class VisualTemplateEditorDialog(QDialog):
                 raw_text = full_res.get("full_text", "").strip()
 
             if det_page is not None:
-                msg = f"✅ Page Number Detected: {det_page}\nRaw OCR Text: '{raw_text}'\nConfidence: {conf:.2f}"
-                self.lbl_feedback.setText(f"✅ OCR Detected Page Number: {det_page}")
+                msg = f"Page Number Detected: {det_page}\nRaw OCR Text: '{raw_text}'\nConfidence: {conf:.2f}"
+                self.lbl_feedback.setText(f"OCR Detected Page Number: {det_page}")
                 QMessageBox.information(self, "Page Number OCR Test Result", msg)
             elif raw_text:
                 msg = f"OCR Recognized Text: '{raw_text}'\n(No clean page number digit extracted)"
-                self.lbl_feedback.setText(f"ℹ OCR Text: {raw_text}")
+                self.lbl_feedback.setText(f"OCR Text: {raw_text}")
                 QMessageBox.information(self, "Page Number OCR Test Result", msg)
             else:
-                self.lbl_feedback.setText("⚠ No text recognized in selected Page Number ROI.")
-                QMessageBox.warning(self, "OCR Test", "No text or digits recognized in the selected Page Number ROI box.\nTry drawing a slightly larger box around the page number.")
+                self.lbl_feedback.setText("No text recognized in selected Page Number Box.")
+                QMessageBox.warning(self, "OCR Test", "No text or digits recognized in the selected Page Number Box.\nTry drawing a slightly larger box around the page number.")
         except Exception as e:
-            self.lbl_feedback.setText(f"❌ OCR Error: {e}")
+            self.lbl_feedback.setText(f"OCR Error: {e}")
             QMessageBox.warning(self, "OCR Error", f"Failed to run OCR: {e}")
 
     def _test_read_barcode(self):
-        """Runs pyzbar barcode reader on the selected Barcode ROI."""
+        """Runs pyzbar barcode reader on the selected Barcode box."""
         if self.canvas.cv_image is None or not self.canvas.roi_barcode:
-            QMessageBox.information(self, "Barcode Test", "Please load an image and draw a Barcode ROI first.")
+            QMessageBox.information(self, "Barcode Test", "Please load an image and draw a Barcode Box first.")
             return
 
         x, y, w, h = self.canvas.roi_barcode
@@ -1500,18 +1836,18 @@ class VisualTemplateEditorDialog(QDialog):
         crop = self.canvas.cv_image[max(0, y):min(img_h, y+h), max(0, x):min(img_w, x+w)]
 
         if crop.size == 0:
-            QMessageBox.warning(self, "Barcode Test", "Selected Barcode ROI crop is empty.")
+            QMessageBox.warning(self, "Barcode Test", "Selected Barcode Box is empty.")
             return
 
         res = BarcodeReader.read_barcode_from_image(crop)
         if res["success"]:
             bc_val = res["barcode"]
             bc_type = res.get("barcode_type", "Unknown")
-            self.lbl_feedback.setText(f"✅ Barcode Detected: {bc_val} ({bc_type})")
+            self.lbl_feedback.setText(f"Barcode Detected: {bc_val} ({bc_type})")
             QMessageBox.information(self, "Barcode Read Test", f"Successfully Decoded Barcode:\n\nValue: {bc_val}\nType: {bc_type}")
         else:
-            self.lbl_feedback.setText("❌ No barcode decoded in selected ROI.")
-            QMessageBox.warning(self, "Barcode Read Test", "No barcode detected in the selected ROI block. Ensure the box surrounds the full barcode.")
+            self.lbl_feedback.setText("No barcode decoded in selected box.")
+            QMessageBox.warning(self, "Barcode Read Test", "No barcode detected in the selected box. Ensure the box surrounds the full barcode.")
 
     # -------------------------------------------------------------
     # Save Template to Database
@@ -1536,6 +1872,10 @@ class VisualTemplateEditorDialog(QDialog):
         pages_per_img = self.combo_pages_per_image.currentData() or 1
         is_two = (pages_per_img == 2)
 
+        ocr_mode = self.combo_ocr_system.currentData() or "on_scan"
+        if not self.chk_has_page_no.isChecked():
+            ocr_mode = "off"
+
         db = get_db_connection()
         template_payload = {
             "template_name": name,
@@ -1544,7 +1884,8 @@ class VisualTemplateEditorDialog(QDialog):
             "page_range": page_range_str,
             "page_dimension": page_dim,
             "page_no_position": self.txt_page_no_pos.text().strip() if self.chk_has_page_no.isChecked() else "",
-            "has_page_number": self.chk_has_page_no.isChecked(),
+            "has_page_number": self.chk_has_page_no.isChecked() and (ocr_mode != "off"),
+            "ocr_validation_mode": ocr_mode,
             "has_barcode": self.chk_has_barcode.isChecked(),
             "barcode_dimensions": self.txt_barcode_pos.text().strip() if self.chk_has_barcode.isChecked() else "",
             "barcode_position": "Top-Right" if self.chk_has_barcode.isChecked() else "None",
@@ -1558,7 +1899,8 @@ class VisualTemplateEditorDialog(QDialog):
             "pages_per_image": pages_per_img,
             "page_layout": "facing_spread" if is_two else "single",
             "auto_split_facing": self.chk_auto_split_pages.isChecked() if is_two else False,
-            "first_spread_inside_cover": self.chk_first_spread_inside_cover.isChecked() if is_two else False
+            "first_spread_inside_cover": self.chk_first_spread_inside_cover.isChecked() if is_two else False,
+            "right_page_no_position": self.txt_right_page_no_pos.text().strip() if (is_two and hasattr(self, "txt_right_page_no_pos") and self.txt_right_page_no_pos.text().strip()) else None
         }
 
         existing_id = self.template_data.get("template_id")

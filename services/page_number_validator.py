@@ -20,6 +20,25 @@ except ImportError:
 logger = logging.getLogger("OSM_Page_Validator")
 
 
+def _get_easyocr_dirs() -> Tuple[str, str]:
+    """Finds the local EasyOCR model directory and user_network directory to avoid permission issues and ensure offline readiness."""
+    candidates = [
+        os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "models", "easyocr")),
+        os.path.abspath("models/easyocr"),
+    ]
+    model_dir = candidates[0]
+    for d in candidates:
+        if os.path.isdir(d) and os.path.exists(os.path.join(d, "craft_mlt_25k.pth")):
+            model_dir = d
+            break
+    user_net_dir = os.path.join(model_dir, "user_network")
+    try:
+        os.makedirs(user_net_dir, exist_ok=True)
+    except Exception:
+        pass
+    return model_dir, user_net_dir
+
+
 class PageNumberValidator:
     _easyocr_reader = None
     _easyocr_attempted: bool = False
@@ -56,13 +75,27 @@ class PageNumberValidator:
                 import easyocr
                 import torch
                 has_cuda = torch.cuda.is_available()
-                logger.info(f"Initializing EasyOCR reader (CUDA available: {has_cuda})...")
-                cls._easyocr_reader = easyocr.Reader(['en'], gpu=has_cuda)
+                model_dir, user_net_dir = _get_easyocr_dirs()
+                logger.info(f"Initializing EasyOCR reader (CUDA available: {has_cuda}, model_dir: {model_dir})...")
+                cls._easyocr_reader = easyocr.Reader(
+                    ['en'],
+                    gpu=has_cuda,
+                    model_storage_directory=model_dir,
+                    user_network_directory=user_net_dir,
+                    download_enabled=False
+                )
             except BaseException as e:
                 logger.warning(f"Failed to initialize EasyOCR with CUDA ({e}), trying CPU...")
                 try:
                     import easyocr
-                    cls._easyocr_reader = easyocr.Reader(['en'], gpu=False)
+                    model_dir, user_net_dir = _get_easyocr_dirs()
+                    cls._easyocr_reader = easyocr.Reader(
+                        ['en'],
+                        gpu=False,
+                        model_storage_directory=model_dir,
+                        user_network_directory=user_net_dir,
+                        download_enabled=False
+                    )
                 except BaseException as ex:
                     logger.error(f"Failed to initialize EasyOCR: {ex}")
                     cls._easyocr_reader = None
@@ -485,7 +518,10 @@ class PageNumberValidator:
         right_half = np_img[:, mid_x:]
 
         left_res = cls.read_page_number_from_image(left_half, expected_page=expected_left_page, template_config=template_config)
-        right_res = cls.read_page_number_from_image(right_half, expected_page=expected_right_page, template_config=template_config)
+        right_cfg = dict(template_config) if template_config else {}
+        if template_config and template_config.get("right_page_no_position"):
+            right_cfg["page_no_position"] = template_config.get("right_page_no_position")
+        right_res = cls.read_page_number_from_image(right_half, expected_page=expected_right_page, template_config=right_cfg)
 
         l_page = left_res.get("page_number")
         r_page = right_res.get("page_number")

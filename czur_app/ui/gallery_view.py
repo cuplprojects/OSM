@@ -6,7 +6,7 @@ Thumbnail filmstrip, high-res viewer, rotate, reorder, delete, and instant color
 import os
 from typing import Optional, List
 
-from PyQt6.QtCore import Qt, QSize, pyqtSignal
+from PyQt6.QtCore import Qt, QSize, pyqtSignal, QPointF
 from PyQt6.QtGui import QPixmap, QIcon, QImage, QPainter, QColor, QFont
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -17,22 +17,74 @@ from PyQt6.QtWidgets import (
 from ..theme import theme_manager
 from ..document_manager import DocumentManager, ScannedPage
 from ..czur_image_processor import ColorMode
+from czur_app.ui.icons import (
+    get_svg_icon, SVG_FOLDER, SVG_OCR, SVG_REFRESH, SVG_AUDIT
+)
 
 
 class PageViewerWidget(QWidget):
-    """Interactive high-resolution image viewer with zoom/fit."""
+    """Interactive high-resolution image viewer with zoom/fit and mouse drag panning."""
+    zoom_changed = pyqtSignal(float)
+
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._pixmap: Optional[QPixmap] = None
-        self._zoom = 1.0
+        self._zoom: float = 1.0
+        self._pan_offset = QPointF(0, 0)
+        self._is_panning = False
+        self._last_mouse_pos = QPointF(0, 0)
 
     def set_image(self, pixmap: Optional[QPixmap]):
         self._pixmap = pixmap
         self.update()
 
     def set_zoom(self, zoom: float):
-        self._zoom = max(0.2, min(5.0, zoom))
+        self._zoom = max(0.2, min(5.0, float(zoom)))
+        if self._zoom <= 1.0:
+            self._pan_offset = QPointF(0, 0)
         self.update()
+        self.zoom_changed.emit(self._zoom)
+
+    def zoom_in(self, factor: float = 1.25):
+        self.set_zoom(self._zoom * factor)
+
+    def zoom_out(self, factor: float = 1.25):
+        self.set_zoom(self._zoom / factor)
+
+    def reset_zoom(self):
+        self._pan_offset = QPointF(0, 0)
+        self.set_zoom(1.0)
+
+    def wheelEvent(self, event):
+        """Zoom in / out on mouse wheel scroll."""
+        delta = event.angleDelta().y()
+        if delta > 0:
+            self.zoom_in(1.15)
+        elif delta < 0:
+            self.zoom_out(1.15)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._is_panning = True
+            self._last_mouse_pos = event.position()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def mouseMoveEvent(self, event):
+        if self._is_panning:
+            delta = event.position() - self._last_mouse_pos
+            self._pan_offset += delta
+            self._last_mouse_pos = event.position()
+            self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._is_panning = False
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+
+    def mouseDoubleClickEvent(self, event):
+        """Double click resets zoom to 100% Fit."""
+        self.reset_zoom()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -49,8 +101,8 @@ class PageViewerWidget(QWidget):
             scale = min(rect.width() / pw, rect.height() / ph) * self._zoom
             dw = pw * scale
             dh = ph * scale
-            dx = (rect.width() - dw) / 2.0
-            dy = (rect.height() - dh) / 2.0
+            dx = (rect.width() - dw) / 2.0 + self._pan_offset.x()
+            dy = (rect.height() - dh) / 2.0 + self._pan_offset.y()
             painter.drawPixmap(int(dx), int(dy), int(dw), int(dh), self._pixmap)
         else:
             text_color = QColor("#475569") if theme_manager.is_dark else QColor("#94a3b8")
@@ -89,52 +141,68 @@ class GalleryReviewWidget(QWidget):
 
         top_bar.addSpacing(20)
 
-        # Quick Processing Presets
-        top_bar.addWidget(QLabel("Color Mode:"))
-        self.color_combo = QComboBox()
-        self.color_combo.addItem("✨ Color Enhanced (Scanner Quality)", ColorMode.COLOR_ENHANCED)
-        self.color_combo.addItem("🎨 Original Color (Raw Feed)", ColorMode.ORIGINAL)
-        self.color_combo.addItem("📄 Document B&W", ColorMode.DOCUMENT_BW)
-        self.color_combo.addItem("🌓 Grayscale", ColorMode.GRAYSCALE)
-        self.color_combo.addItem("🔴 Stamp Preserve", ColorMode.STAMP_PRESERVE)
-        self.color_combo.currentIndexChanged.connect(self._on_color_mode_changed)
-        top_bar.addWidget(self.color_combo)
-
-        self.btn_enhance_all = QPushButton("✨ Enhance All to Scan Quality")
-        self.btn_enhance_all.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 4px 10px; border-radius: 4px;")
-        self.btn_enhance_all.setToolTip("Batch-enhances all pages with professional paper whitening, shadow removal, and contrast boost")
-        self.btn_enhance_all.clicked.connect(self._reprocess_all_scanner_quality)
-        top_bar.addWidget(self.btn_enhance_all)
-
         # Rotate Buttons
-        self.btn_rot_left = QPushButton("↺ Rotate 90°")
+        self.btn_rot_left = QPushButton("Rotate Left")
         self.btn_rot_left.clicked.connect(lambda: self._rotate_current(270))
         top_bar.addWidget(self.btn_rot_left)
 
-        self.btn_rot_right = QPushButton("↻ Rotate 90°")
+        self.btn_rot_right = QPushButton("Rotate Right")
         self.btn_rot_right.clicked.connect(lambda: self._rotate_current(90))
         top_bar.addWidget(self.btn_rot_right)
 
         # Delete Page
-        self.btn_delete = QPushButton("🗑 Delete")
+        self.btn_delete = QPushButton("Delete")
         self.btn_delete.setObjectName("dangerButton")
         self.btn_delete.clicked.connect(self._delete_current)
         top_bar.addWidget(self.btn_delete)
 
+        top_bar.addSpacing(14)
+
+        # Zoom Controls
+        self.btn_zoom_out = QPushButton("Zoom -")
+        self.btn_zoom_out.setToolTip("Zoom Out (or scroll wheel down)")
+        self.btn_zoom_out.setFixedSize(60, 32)
+        self.btn_zoom_out.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_zoom_out.clicked.connect(lambda: self.viewer.zoom_out())
+        top_bar.addWidget(self.btn_zoom_out)
+
+        self.lbl_zoom = QLabel("100%")
+        self.lbl_zoom.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_zoom.setFixedWidth(50)
+        self.lbl_zoom.setStyleSheet("font-weight: 600; font-size: 11px; color: #0284c7;")
+        top_bar.addWidget(self.lbl_zoom)
+
+        self.btn_zoom_in = QPushButton("Zoom +")
+        self.btn_zoom_in.setToolTip("Zoom In (or scroll wheel up)")
+        self.btn_zoom_in.setFixedSize(60, 32)
+        self.btn_zoom_in.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_zoom_in.clicked.connect(lambda: self.viewer.zoom_in())
+        top_bar.addWidget(self.btn_zoom_in)
+
+        self.btn_zoom_fit = QPushButton("Fit")
+        self.btn_zoom_fit.setToolTip("Reset Zoom to 100% Fit (or double click)")
+        self.btn_zoom_fit.setFixedHeight(32)
+        self.btn_zoom_fit.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_zoom_fit.clicked.connect(lambda: self.viewer.reset_zoom())
+        top_bar.addWidget(self.btn_zoom_fit)
+
         top_bar.addStretch()
 
         # OCR & Export Shortcuts
-        self.btn_open_folder = QPushButton("📂 Open Scan Folder")
+        self.btn_open_folder = QPushButton("Open Scan Folder")
+        self.btn_open_folder.setIcon(get_svg_icon(SVG_FOLDER, "#38bdf8", 16))
         self.btn_open_folder.setToolTip("Open the scanned images directory in File Explorer")
         self.btn_open_folder.clicked.connect(self._open_scan_folder)
         top_bar.addWidget(self.btn_open_folder)
 
-        self.btn_ocr = QPushButton("🔍 Extract OCR Text")
+        self.btn_ocr = QPushButton("Extract OCR Text")
+        self.btn_ocr.setIcon(get_svg_icon(SVG_OCR, "#ffffff", 16))
         self.btn_ocr.setObjectName("infoButton")
         self.btn_ocr.clicked.connect(self._on_ocr_clicked)
         top_bar.addWidget(self.btn_ocr)
 
-        self.btn_export = QPushButton("📤 Export Document")
+        self.btn_export = QPushButton("Export Document")
+        self.btn_export.setIcon(get_svg_icon(SVG_AUDIT, "#ffffff", 16))
         self.btn_export.setObjectName("primaryButton")
         self.btn_export.clicked.connect(lambda: self.export_requested.emit())
         top_bar.addWidget(self.btn_export)
@@ -147,6 +215,7 @@ class GalleryReviewWidget(QWidget):
 
         # High-res Viewer
         self.viewer = PageViewerWidget()
+        self.viewer.zoom_changed.connect(lambda z: self.lbl_zoom.setText(f"{int(round(z * 100))}%"))
         splitter.addWidget(self.viewer)
 
         # Bottom Thumbnail Filmstrip
@@ -208,6 +277,7 @@ class GalleryReviewWidget(QWidget):
             self.current_page_idx = row
             page = self.doc_manager.pages[row]
             self.page_info_lbl.setText(f"Page: {row + 1} / {len(self.doc_manager.pages)}")
+            self.viewer.reset_zoom()
             
             # Load high res image
             img_bgr = page.get_display_image()
@@ -218,17 +288,18 @@ class GalleryReviewWidget(QWidget):
                 qimg = QImage(img_bgr.data, w, h, bytes_per_line, QImage.Format.Format_BGR888)
                 self.viewer.set_image(QPixmap.fromImage(qimg))
                 
-            # Update color combo box without triggering signal
-            self.color_combo.blockSignals(True)
-            idx = self.color_combo.findData(page.color_mode)
-            if idx >= 0:
-                self.color_combo.setCurrentIndex(idx)
-            self.color_combo.blockSignals(False)
+            # Update color combo box without triggering signal (if present)
+            if hasattr(self, "color_combo"):
+                self.color_combo.blockSignals(True)
+                idx = self.color_combo.findData(page.color_mode)
+                if idx >= 0:
+                    self.color_combo.setCurrentIndex(idx)
+                self.color_combo.blockSignals(False)
 
             self.page_selected.emit(row)
 
     def _on_color_mode_changed(self, combo_idx: int):
-        if 0 <= self.current_page_idx < len(self.doc_manager.pages):
+        if hasattr(self, "color_combo") and 0 <= self.current_page_idx < len(self.doc_manager.pages):
             mode = self.color_combo.itemData(combo_idx)
             self.doc_manager.reprocess_page(self.current_page_idx, mode)
             self.refresh_gallery(select_last=False)
@@ -240,23 +311,33 @@ class GalleryReviewWidget(QWidget):
 
     def _delete_current(self):
         if 0 <= self.current_page_idx < len(self.doc_manager.pages):
-            res = QMessageBox.question(
-                self, "Confirm Delete",
-                f"Are you sure you want to delete Page {self.current_page_idx + 1}?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            from .osm_scanner_view import StyledConfirmDialog
+            dlg = StyledConfirmDialog(
+                title="Confirm Delete",
+                headline=f"Delete Page {self.current_page_idx + 1}?",
+                description=f"This will permanently delete page #{self.current_page_idx + 1} from the current project gallery.",
+                confirm_text="Delete Page",
+                cancel_text="Cancel",
+                is_danger=True,
+                parent=self.window() or self
             )
-            if res == QMessageBox.StandardButton.Yes:
+            if dlg.exec() == QDialog.DialogCode.Accepted:
                 self.doc_manager.delete_page(self.current_page_idx)
                 self.refresh_gallery(select_last=False)
 
     def _clear_all_pages(self):
         if self.doc_manager.pages:
-            res = QMessageBox.question(
-                self, "Confirm Clear",
-                "Are you sure you want to clear all scanned pages?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            from .osm_scanner_view import StyledConfirmDialog
+            dlg = StyledConfirmDialog(
+                title="Confirm Clear",
+                headline="Clear All Scanned Pages?",
+                description=f"This will remove all {len(self.doc_manager.pages)} scanned pages from the current project session.",
+                confirm_text="Clear All",
+                cancel_text="Cancel",
+                is_danger=True,
+                parent=self.window() or self
             )
-            if res == QMessageBox.StandardButton.Yes:
+            if dlg.exec() == QDialog.DialogCode.Accepted:
                 self.doc_manager.clear_project()
                 self.refresh_gallery()
 

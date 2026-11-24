@@ -33,6 +33,7 @@ except ImportError:
     qrcode = None
 
 from database.connection import get_db_connection
+from czur_app.ui.icons import get_svg_icon, SVG_BARCODE, SVG_SAVE
 
 logger = logging.getLogger("BarcodeConfigDialog")
 
@@ -43,7 +44,8 @@ class BarcodeConfigDialog(QDialog):
     """
     def __init__(self, barcode_data: Optional[Dict[str, Any]] = None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("🏷 Barcode Generator & Incorporator Setup")
+        self.setWindowTitle("Barcode Generator & Incorporator Setup")
+        self.setWindowIcon(get_svg_icon(SVG_BARCODE, "#38bdf8", 20))
         self.setMinimumWidth(560)
         self.barcode_data = barcode_data or {}
 
@@ -57,7 +59,7 @@ class BarcodeConfigDialog(QDialog):
         layout.setSpacing(14)
 
         # Header
-        title_lbl = QLabel("🏷 Barcode Page Incorporation Setup")
+        title_lbl = QLabel("Barcode Page Incorporation Setup")
         title_lbl.setStyleSheet("font-size: 16px; font-weight: bold; color: #38bdf8;")
         sub_lbl = QLabel("Configure the barcode symbology, prefix, and location to stamp on every booklet page.")
         sub_lbl.setStyleSheet("color: #94a3b8; font-size: 12px;")
@@ -104,7 +106,7 @@ class BarcodeConfigDialog(QDialog):
         layout.addWidget(grp_form)
 
         # Preview Card
-        grp_preview = QGroupBox("🔍 Live Visual Barcode Stamp Preview")
+        grp_preview = QGroupBox("Live Visual Barcode Stamp Preview")
         preview_layout = QVBoxLayout(grp_preview)
         preview_layout.setContentsMargins(14, 14, 14, 14)
 
@@ -126,7 +128,8 @@ class BarcodeConfigDialog(QDialog):
         self.btn_cancel = QPushButton("Cancel")
         self.btn_cancel.clicked.connect(self.reject)
 
-        self.btn_save = QPushButton("💾 Save Barcode Configuration")
+        self.btn_save = QPushButton("Save Barcode Configuration")
+        self.btn_save.setIcon(get_svg_icon(SVG_SAVE, "#ffffff", 16))
         self.btn_save.setStyleSheet("background-color: #10b981; color: white; font-weight: bold; padding: 8px 18px;")
         self.btn_save.clicked.connect(self._save)
 

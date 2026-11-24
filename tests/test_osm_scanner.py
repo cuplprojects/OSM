@@ -2,6 +2,7 @@
 Unit & Integration Tests for OSM Scanner Engine
 """
 
+import hashlib
 import os
 import shutil
 import tempfile
@@ -1083,18 +1084,438 @@ class TestOSMScanner(unittest.TestCase):
         # 3. Test MainWindow Banner Toggle Button
         main_win = MainWindow()
         self.assertTrue(hasattr(main_win, "btn_banner_toggle_ocr"))
-        self.assertIn("Sequence OCR: ON", main_win.btn_banner_toggle_ocr.text())
+        self.assertIn("On Every Scan", main_win.btn_banner_toggle_ocr.text())
 
-        # Click toggle on banner
+        # Click toggle on banner -> cycles to after_booklet
         main_win._on_banner_toggle_ocr_clicked()
-        self.assertIn("Sequence OCR: OFF", main_win.btn_banner_toggle_ocr.text())
+        self.assertIn("On Booklet Complete", main_win.btn_banner_toggle_ocr.text())
 
-        # Click toggle again to turn ON
+        # Click toggle again -> cycles to OFF
         main_win._on_banner_toggle_ocr_clicked()
-        self.assertIn("Sequence OCR: ON", main_win.btn_banner_toggle_ocr.text())
+        self.assertIn("OFF", main_win.btn_banner_toggle_ocr.text())
+
+        # Click toggle again -> cycles back to On Every Scan
+        main_win._on_banner_toggle_ocr_clicked()
+        self.assertIn("On Every Scan", main_win.btn_banner_toggle_ocr.text())
 
         main_win.close()
         osm_view.close()
+
+    def test_optical_glare_and_illumination_telemetry(self):
+        """Tests Audit 8: Optical Glare & Illumination Telemetry under varying lighting conditions."""
+        # 1. Normal well-illuminated frame
+        normal_img = np.full((600, 800, 3), 180, dtype=np.uint8)
+        res_normal = CZURImageProcessor.detect_glare_and_telemetry(normal_img)
+        self.assertEqual(res_normal["status"], "OPTIMAL")
+        self.assertFalse(res_normal["has_low_light"])
+        self.assertFalse(res_normal["has_excessive_glare"])
+        self.assertGreaterEqual(res_normal["luminance_pct"], 50.0)
+
+        # 2. Frame with specular glare hot-spot
+        glare_img = np.full((600, 800, 3), 180, dtype=np.uint8)
+        glare_img[100:400, 200:600] = 255  # Overexposed hotspot
+        res_glare = CZURImageProcessor.detect_glare_and_telemetry(glare_img)
+        self.assertTrue(res_glare["has_excessive_glare"])
+        self.assertGreater(res_glare["glare_pct"], 0.0)
+
+        # 3. Dark underexposed frame
+        dark_img = np.full((600, 800, 3), 20, dtype=np.uint8)
+        res_dark = CZURImageProcessor.detect_glare_and_telemetry(dark_img)
+        self.assertTrue(res_dark["has_low_light"])
+        self.assertNotEqual(res_dark["status"], "OPTIMAL")
+
+    def test_barcode_syntax_and_checksum_verification(self):
+        """Tests Audit 6: Barcode Syntax Regex Mask & Checksum Verification (Modulo-10 Luhn & Modulo-11)."""
+        # Mask validation
+        ok_valid, _ = BarcodeReader.validate_barcode_syntax("EXAM12345", r"^EXAM\d{5}$")
+        self.assertTrue(ok_valid)
+        ok_invalid, _ = BarcodeReader.validate_barcode_syntax("INVALID123", r"^EXAM\d{5}$")
+        self.assertFalse(ok_invalid)
+
+        # Luhn / Modulo-10 validation
+        # Valid Luhn: 79927398713
+        ok_luhn, _ = BarcodeReader.verify_checksum("79927398713", "modulo10")
+        self.assertTrue(ok_luhn)
+        bad_luhn, _ = BarcodeReader.verify_checksum("79927398714", "modulo10")
+        self.assertFalse(bad_luhn)
+
+        # Modulo-11 validation
+        # Sample: 036532 with weights 7,6,5,4,3,2 -> 0*7 + 3*6 + 6*5 + 5*4 + 3*3 + 2*2 = 0 + 18 + 30 + 20 + 9 + 4 = 81. 81 % 11 = 4. 11 - 4 = 7.
+        # String: "0365327"
+        ok_mod11, _ = BarcodeReader.verify_checksum("0365327", "modulo11")
+        self.assertTrue(ok_mod11)
+
+        # Full audit barcode helper
+        res = BarcodeReader.audit_barcode("EXAM12345", mask=r"^EXAM\d{5}$", checksum_algo="none", validate_roster=False)
+        self.assertTrue(res["valid"])
+        self.assertTrue(res["syntax_ok"])
+
+    def test_missing_booklet_triangulation_and_candidate_roster(self):
+        """Tests Audit 5: Missing Booklet Triangulation Audit & Candidate Roster Reconciliation."""
+        proj_id = 999
+
+        # Ensure clean state for test project
+        try:
+            conn = self.db.get_raw_connection()
+            cur = conn.cursor()
+            cur.execute("DELETE FROM candidate_roster WHERE project_id = %s", (proj_id,))
+            conn.commit()
+            cur.close()
+            conn.close()
+        except Exception:
+            pass
+
+        # Import 3 candidates: 2 Present, 1 Absent
+        candidates = [
+            {"project_id": proj_id, "roll_number": "TRIANG001", "candidate_name": "Student A", "exam_center_code": "CTR1", "subject_code": "CS101", "attendance_status": "Present"},
+            {"project_id": proj_id, "roll_number": "TRIANG002", "candidate_name": "Student B", "exam_center_code": "CTR1", "subject_code": "CS101", "attendance_status": "Present"},
+            {"project_id": proj_id, "roll_number": "TRIANG003", "candidate_name": "Student C", "exam_center_code": "CTR1", "subject_code": "CS101", "attendance_status": "Absent"}
+        ]
+        count = self.db.import_candidate_roster(candidates)
+        self.assertEqual(count, 3)
+
+        # Before any scanning: Missing = 2 (TRIANG001 & TRIANG002)
+        metrics = self.db.get_triangulation_audit_metrics(project_id=proj_id)
+        self.assertEqual(metrics["registered"], 3)
+        self.assertEqual(metrics["present"], 2)
+        self.assertEqual(metrics["absent"], 1)
+        self.assertEqual(metrics["scanned"], 0)
+        self.assertEqual(metrics["missing"], 2)
+
+        missing = self.db.get_missing_booklets(project_id=proj_id)
+        self.assertEqual(len(missing), 2)
+        missing_rolls = [m["roll_number"] for m in missing]
+        self.assertIn("TRIANG001", missing_rolls)
+        self.assertIn("TRIANG002", missing_rolls)
+
+        # Simulate scanning booklet for TRIANG001
+        self.db.mark_candidate_scanned("TRIANG001", pdf_record_id=101, project_id=proj_id)
+
+        # Metrics after 1 scan: Missing = 1 (TRIANG002), Scanned = 1
+        metrics_after = self.db.get_triangulation_audit_metrics(project_id=proj_id)
+        self.assertEqual(metrics_after["scanned"], 1)
+        self.assertEqual(metrics_after["missing"], 1)
+
+        missing_after = self.db.get_missing_booklets(project_id=proj_id)
+        self.assertEqual(len(missing_after), 1)
+        self.assertEqual(missing_after[0]["roll_number"], "TRIANG002")
+
+        # Lookup candidate by barcode
+        cand = self.db.lookup_candidate_by_barcode("TRIANG001", project_id=proj_id)
+        self.assertIsNotNone(cand)
+        self.assertEqual(cand["candidate_name"], "Student A")
+        self.assertEqual(cand["is_scanned"], 1)
+
+        # Clean up
+        try:
+            conn = self.db.get_raw_connection()
+            cur = conn.cursor()
+            cur.execute("DELETE FROM candidate_roster WHERE project_id = %s", (proj_id,))
+            conn.commit()
+            cur.close()
+            conn.close()
+        except Exception:
+            pass
+
+    def test_master_question_papers_and_cryptographic_pdf_binding(self):
+        """Tests Master Question Papers registration & Dual-Pass SHA-256 cryptographic binding."""
+        # 1. Master Question Paper registration
+        qp_data = {
+            "paper_id": 1,
+            "paper_code": "CS101-2026",
+            "max_marks": 100,
+            "total_questions": 8,
+            "question_paper_path": "C:/dummy/qp.pdf",
+            "answer_key_path": "C:/dummy/key.pdf",
+            "marking_scheme_path": "C:/dummy/scheme.pdf",
+            "notes": "Model Marking Scheme v1.0"
+        }
+        qp_id = self.db.save_master_question_paper(qp_data)
+        self.assertGreater(qp_id, 0)
+
+        qps = self.db.get_master_question_papers(paper_id=1)
+        self.assertGreater(len(qps), 0)
+        found = any(p.get("paper_code") == "CS101-2026" for p in qps)
+        self.assertTrue(found)
+
+        # Clean up
+        self.db.delete_master_question_paper(qp_id)
+
+        # 2. Cryptographic SHA-256 hash calculation on PDF
+        dummy_pdf_path = os.path.join(self.test_dir, "crypto_test.pdf")
+        with open(dummy_pdf_path, "wb") as f:
+            f.write(b"%PDF-1.4 dummy exam script binary content")
+
+        with open(dummy_pdf_path, "rb") as f:
+            sha256_hash = hashlib.sha256(f.read()).hexdigest()
+
+        self.assertEqual(len(sha256_hash), 64)
+
+        # Test insert_pdf_record with sha256_hash, glare_score, and roster_matched
+        rec_id = self.db.insert_pdf_record(
+            pdf_name="crypto_test.pdf",
+            pdf_location=dummy_pdf_path,
+            generated_barcode="EXAM99999",
+            inbuilt_barcode="STUDENT999",
+            total_pages=4,
+            status="VALID",
+            project_id=999,
+            sha256_hash=sha256_hash,
+            glare_score=0.015,
+            roster_matched=1
+        )
+        self.assertGreater(rec_id, 0)
+
+    def test_two_ocr_systems_on_scan_and_after_booklet(self):
+        """
+        Verify both OCR systems:
+        1. 'on_scan': Per-scan real-time page sequence validation
+        2. 'after_booklet': Fast continuous scanning with batch sequence verification on booklet completion
+        3. Database persistence of ocr_validation_mode in template & project configuration
+        """
+        from PyQt6.QtWidgets import QApplication
+        from czur_app.document_manager import DocumentManager
+        from czur_app.ui.osm_scanner_view import OSMScannerView, BookletSequenceBatchWorker
+
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+
+        # 1. Test database schema & persistence of ocr_validation_mode
+        tid = self.db.save_template({
+            "template_name": "Test Booklet OCR Mode 4P",
+            "total_pages": 4,
+            "skip_pages": 1,
+            "page_no_position": "100,100,200,100",
+            "has_page_number": True,
+            "ocr_validation_mode": "after_booklet"
+        })
+        saved_tpl = self.db.get_template_by_id(tid)
+        self.assertEqual(saved_tpl.get("ocr_validation_mode"), "after_booklet")
+
+        # 2. Test OSMScannerView mode selector and fast booklet verification
+        dm = DocumentManager(workspace_dir=os.path.join(self.test_dir, "dm_two_ocr"))
+        osm_view = OSMScannerView(dm)
+        osm_view._sync_batch_mode = True
+        osm_view._sync_pdf_mode = True
+
+        # Mode switching
+        osm_view.set_ocr_validation_mode("after_booklet")
+        self.assertEqual(osm_view._get_ocr_validation_mode(), "after_booklet")
+        self.assertTrue(osm_view.chk_enable_ocr_val.isChecked())
+
+        # Create 4 test pages (Page 1 = cover skipped, Pages 2..4 numbered)
+        test_pages = []
+        for p in range(1, 5):
+            img = np.full((1200, 1000, 3), 255, dtype=np.uint8)
+            if p > 1:
+                cv2.putText(img, str(p - 1), (150, 150), cv2.FONT_HERSHEY_SIMPLEX, 2.0, (0, 0, 0), 4)
+            p_path = os.path.join(self.test_dir, f"test_booklet_p{p}.jpg")
+            cv2.imwrite(p_path, img)
+            test_pages.append(p_path)
+
+        # Start live session
+        osm_view._live_session_active = True
+        osm_view._live_session_pdf_path = os.path.join(self.test_dir, "draft_batch_verify.pdf")
+        osm_view.live_booklet_images.clear()
+        osm_view._booklet_batch_verified = False
+
+        # Ingest page 1 in 'after_booklet' mode
+        analyzed_events = []
+        osm_view.live_session_page_analyzed.connect(lambda d: analyzed_events.append(d))
+        osm_view.on_live_scan_page_added(test_pages[0])
+
+        self.assertEqual(len(analyzed_events), 1)
+        self.assertIn("Booklet Complete Verification", analyzed_events[0].get("raw_text", ""))
+        self.assertIn("Batch", osm_view.table_live_pages.item(0, 4).text())
+
+        # Ingest remaining pages
+        for p_path in test_pages[1:]:
+            osm_view.on_live_scan_page_added(p_path)
+
+        self.assertEqual(len(osm_view.live_booklet_images), 4)
+
+        # Trigger batch verification of the completed booklet
+        osm_view.verify_completed_booklet_sequence(auto_finalize=False)
+        app.processEvents()
+        self.assertTrue(getattr(osm_view, "_booklet_batch_verified", False))
+
+        # Check table updated with verified results
+        self.assertGreater(osm_view.table_live_pages.rowCount(), 0)
+
+        # Switch to on_scan
+        osm_view.set_ocr_validation_mode("on_scan")
+        self.assertEqual(osm_view._get_ocr_validation_mode(), "on_scan")
+
+        # Switch to off
+        osm_view.set_ocr_validation_mode("off")
+        self.assertEqual(osm_view._get_ocr_validation_mode(), "off")
+        self.assertFalse(osm_view.chk_enable_ocr_val.isChecked())
+
+        osm_view.close()
+
+    def test_optical_glare_and_illumination_telemetry(self):
+        """Tests Audit 8: Optical Glare & Illumination Telemetry under varying lighting conditions."""
+        # 1. Normal well-illuminated frame
+        normal_img = np.full((600, 800, 3), 180, dtype=np.uint8)
+        res_normal = CZURImageProcessor.detect_glare_and_telemetry(normal_img)
+        self.assertEqual(res_normal["status"], "OPTIMAL")
+        self.assertFalse(res_normal["has_low_light"])
+        self.assertFalse(res_normal["has_excessive_glare"])
+        self.assertGreaterEqual(res_normal["luminance_pct"], 50.0)
+
+        # 2. Frame with specular glare hot-spot
+        glare_img = np.full((600, 800, 3), 180, dtype=np.uint8)
+        glare_img[100:400, 200:600] = 255  # Overexposed hotspot
+        res_glare = CZURImageProcessor.detect_glare_and_telemetry(glare_img)
+        self.assertTrue(res_glare["has_excessive_glare"])
+        self.assertGreater(res_glare["glare_pct"], 0.0)
+
+        # 3. Dark underexposed frame
+        dark_img = np.full((600, 800, 3), 20, dtype=np.uint8)
+        res_dark = CZURImageProcessor.detect_glare_and_telemetry(dark_img)
+        self.assertTrue(res_dark["has_low_light"])
+        self.assertNotEqual(res_dark["status"], "OPTIMAL")
+
+    def test_barcode_syntax_and_checksum_verification(self):
+        """Tests Audit 6: Barcode Syntax Regex Mask & Checksum Verification (Modulo-10 Luhn & Modulo-11)."""
+        # Mask validation
+        ok_valid, _ = BarcodeReader.validate_barcode_syntax("EXAM12345", r"^EXAM\d{5}$")
+        self.assertTrue(ok_valid)
+        ok_invalid, _ = BarcodeReader.validate_barcode_syntax("INVALID123", r"^EXAM\d{5}$")
+        self.assertFalse(ok_invalid)
+
+        # Luhn / Modulo-10 validation
+        # Valid Luhn: 79927398713
+        ok_luhn, _ = BarcodeReader.verify_checksum("79927398713", "modulo10")
+        self.assertTrue(ok_luhn)
+        bad_luhn, _ = BarcodeReader.verify_checksum("79927398714", "modulo10")
+        self.assertFalse(bad_luhn)
+
+        # Modulo-11 validation
+        # Sample: 036532 with weights 7,6,5,4,3,2 -> 0*7 + 3*6 + 6*5 + 5*4 + 3*3 + 2*2 = 0 + 18 + 30 + 20 + 9 + 4 = 81. 81 % 11 = 4. 11 - 4 = 7.
+        # String: "0365327"
+        ok_mod11, _ = BarcodeReader.verify_checksum("0365327", "modulo11")
+        self.assertTrue(ok_mod11)
+
+        # Full audit barcode helper
+        res = BarcodeReader.audit_barcode("EXAM12345", mask=r"^EXAM\d{5}$", checksum_algo="none", validate_roster=False)
+        self.assertTrue(res["valid"])
+        self.assertTrue(res["syntax_ok"])
+
+    def test_missing_booklet_triangulation_and_candidate_roster(self):
+        """Tests Audit 5: Missing Booklet Triangulation Audit & Candidate Roster Reconciliation."""
+        proj_id = 999
+
+        # Ensure clean state for test project
+        try:
+            conn = self.db.get_raw_connection()
+            cur = conn.cursor()
+            cur.execute("DELETE FROM candidate_roster WHERE project_id = %s", (proj_id,))
+            conn.commit()
+            cur.close()
+            conn.close()
+        except Exception:
+            pass
+
+        # Import 3 candidates: 2 Present, 1 Absent
+        candidates = [
+            {"project_id": proj_id, "roll_number": "TRIANG001", "candidate_name": "Student A", "exam_center_code": "CTR1", "subject_code": "CS101", "attendance_status": "Present"},
+            {"project_id": proj_id, "roll_number": "TRIANG002", "candidate_name": "Student B", "exam_center_code": "CTR1", "subject_code": "CS101", "attendance_status": "Present"},
+            {"project_id": proj_id, "roll_number": "TRIANG003", "candidate_name": "Student C", "exam_center_code": "CTR1", "subject_code": "CS101", "attendance_status": "Absent"}
+        ]
+        count = self.db.import_candidate_roster(candidates)
+        self.assertEqual(count, 3)
+
+        # Before any scanning: Missing = 2 (TRIANG001 & TRIANG002)
+        metrics = self.db.get_triangulation_audit_metrics(project_id=proj_id)
+        self.assertEqual(metrics["registered"], 3)
+        self.assertEqual(metrics["present"], 2)
+        self.assertEqual(metrics["absent"], 1)
+        self.assertEqual(metrics["scanned"], 0)
+        self.assertEqual(metrics["missing"], 2)
+
+        missing = self.db.get_missing_booklets(project_id=proj_id)
+        self.assertEqual(len(missing), 2)
+        missing_rolls = [m["roll_number"] for m in missing]
+        self.assertIn("TRIANG001", missing_rolls)
+        self.assertIn("TRIANG002", missing_rolls)
+
+        # Simulate scanning booklet for TRIANG001
+        self.db.mark_candidate_scanned("TRIANG001", pdf_record_id=101, project_id=proj_id)
+
+        # Metrics after 1 scan: Missing = 1 (TRIANG002), Scanned = 1
+        metrics_after = self.db.get_triangulation_audit_metrics(project_id=proj_id)
+        self.assertEqual(metrics_after["scanned"], 1)
+        self.assertEqual(metrics_after["missing"], 1)
+
+        missing_after = self.db.get_missing_booklets(project_id=proj_id)
+        self.assertEqual(len(missing_after), 1)
+        self.assertEqual(missing_after[0]["roll_number"], "TRIANG002")
+
+        # Lookup candidate by barcode
+        cand = self.db.lookup_candidate_by_barcode("TRIANG001", project_id=proj_id)
+        self.assertIsNotNone(cand)
+        self.assertEqual(cand["candidate_name"], "Student A")
+        self.assertEqual(cand["is_scanned"], 1)
+
+        # Clean up
+        try:
+            conn = self.db.get_raw_connection()
+            cur = conn.cursor()
+            cur.execute("DELETE FROM candidate_roster WHERE project_id = %s", (proj_id,))
+            conn.commit()
+            cur.close()
+            conn.close()
+        except Exception:
+            pass
+
+    def test_master_question_papers_and_cryptographic_pdf_binding(self):
+        """Tests Master Question Papers registration & Dual-Pass SHA-256 cryptographic binding."""
+        # 1. Master Question Paper registration
+        qp_data = {
+            "paper_id": 1,
+            "paper_code": "CS101-2026",
+            "max_marks": 100,
+            "total_questions": 8,
+            "question_paper_path": "C:/dummy/qp.pdf",
+            "answer_key_path": "C:/dummy/key.pdf",
+            "marking_scheme_path": "C:/dummy/scheme.pdf",
+            "notes": "Model Marking Scheme v1.0"
+        }
+        qp_id = self.db.save_master_question_paper(qp_data)
+        self.assertGreater(qp_id, 0)
+
+        qps = self.db.get_master_question_papers(paper_id=1)
+        self.assertGreater(len(qps), 0)
+        found = any(p.get("paper_code") == "CS101-2026" for p in qps)
+        self.assertTrue(found)
+
+        # Clean up
+        self.db.delete_master_question_paper(qp_id)
+
+        # 2. Cryptographic SHA-256 hash calculation on PDF
+        dummy_pdf_path = os.path.join(self.test_dir, "crypto_test.pdf")
+        with open(dummy_pdf_path, "wb") as f:
+            f.write(b"%PDF-1.4 dummy exam script binary content")
+
+        with open(dummy_pdf_path, "rb") as f:
+            sha256_hash = hashlib.sha256(f.read()).hexdigest()
+
+        self.assertEqual(len(sha256_hash), 64)
+
+        # Test insert_pdf_record with sha256_hash, glare_score, and roster_matched
+        rec_id = self.db.insert_pdf_record(
+            pdf_name="crypto_test.pdf",
+            pdf_location=dummy_pdf_path,
+            generated_barcode="EXAM99999",
+            inbuilt_barcode="STUDENT999",
+            total_pages=4,
+            status="VALID",
+            project_id=999,
+            sha256_hash=sha256_hash,
+            glare_score=0.015,
+            roster_matched=1
+        )
+        self.assertGreater(rec_id, 0)
 
 
 if __name__ == "__main__":

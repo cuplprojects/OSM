@@ -19,6 +19,9 @@ from database.connection import get_db_connection
 from services.auth_manager import auth_manager
 from .database_sync_dialog import DatabaseSyncWidget
 from czur_app.theme import _CHECKBOX_CHECKED, _CHECKBOX_INDETERMINATE, _RADIO_CHECKED
+from czur_app.ui.icons import (
+    get_svg_icon, SVG_USER_SHIELD, SVG_REFRESH, SVG_DATABASE, SVG_PLUS, SVG_SAVE
+)
 
 SVG_EDIT_ICON = """<svg viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
   <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path>
@@ -776,7 +779,7 @@ class RolesPermissionsDialog(QDialog):
 
         # Search Bar
         self.txt_search_roles = QLineEdit()
-        self.txt_search_roles.setPlaceholderText("🔍 Search roles...")
+        self.txt_search_roles.setPlaceholderText("Search roles...")
         self.txt_search_roles.setFixedWidth(240)
         self.txt_search_roles.setFixedHeight(38)
         self.txt_search_roles.setStyleSheet("""
@@ -881,7 +884,7 @@ class RolesPermissionsDialog(QDialog):
         footer_row.addWidget(combo_pages)
         r_layout.addLayout(footer_row)
 
-        tabs.addTab(tab_roles, "🛡️ Role Management")
+        tabs.addTab(tab_roles, get_svg_icon(SVG_USER_SHIELD, "#0284c7", 16), "Role Management")
 
         # -------------------------------------------------------------
         # Tab 2: User Accounts Directory
@@ -892,7 +895,8 @@ class RolesPermissionsDialog(QDialog):
         u_layout.setSpacing(12)
 
         u_bar = QHBoxLayout()
-        btn_add_u = QPushButton("➕ Add User")
+        btn_add_u = QPushButton("Add User")
+        btn_add_u.setIcon(get_svg_icon(SVG_PLUS, "#ffffff", 14))
         btn_add_u.setFixedHeight(36)
         btn_add_u.setStyleSheet("""
             QPushButton {
@@ -910,7 +914,8 @@ class RolesPermissionsDialog(QDialog):
         u_bar.addWidget(btn_add_u)
         u_bar.addStretch()
 
-        btn_ref_u = QPushButton("🔄 Refresh")
+        btn_ref_u = QPushButton("Refresh")
+        btn_ref_u.setIcon(get_svg_icon(SVG_REFRESH, "#0284c7", 14))
         btn_ref_u.setFixedHeight(36)
         btn_ref_u.setStyleSheet("padding: 6px 14px; font-weight: 600; border: 1px solid #cbd5e1; border-radius: 6px; background: #ffffff;")
         btn_ref_u.clicked.connect(self._load_users)
@@ -951,14 +956,14 @@ class RolesPermissionsDialog(QDialog):
         """)
         u_layout.addWidget(self.table_users)
 
-        tabs.addTab(tab_users, "👥 Users Directory")
+        tabs.addTab(tab_users, get_svg_icon(SVG_USER_SHIELD, "#0284c7", 16), "Users Directory")
 
         # -------------------------------------------------------------
         # Tab 3: Database Connection & Synchronization
         # -------------------------------------------------------------
         self.db_sync_widget = DatabaseSyncWidget(self)
         self.db_sync_widget.connection_changed.connect(self._on_db_connection_changed)
-        tabs.addTab(self.db_sync_widget, "🗄️ Database & Sync")
+        tabs.addTab(self.db_sync_widget, get_svg_icon(SVG_DATABASE, "#0284c7", 16), "Database & Sync")
 
         main_layout.addWidget(tabs)
 
@@ -1237,7 +1242,8 @@ class UserEditDialog(QDialog):
         btn_cancel.clicked.connect(self.reject)
         btn_bar.addWidget(btn_cancel)
 
-        btn_save = QPushButton("💾 Save User" if self.is_edit else "➕ Create User")
+        btn_save = QPushButton("Save User" if self.is_edit else "Create User")
+        btn_save.setIcon(get_svg_icon(SVG_SAVE, "#ffffff", 14) if self.is_edit else get_svg_icon(SVG_PLUS, "#ffffff", 14))
         btn_save.setObjectName("primaryButton")
         btn_save.clicked.connect(self._save_user)
         btn_bar.addWidget(btn_save)

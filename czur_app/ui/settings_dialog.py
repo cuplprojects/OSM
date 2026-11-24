@@ -16,6 +16,10 @@ from ..czur_sdk_client import CZURSDKClient
 from ..document_manager import DocumentManager
 from ..usb_button_service import USBButtonManager
 from services.machine_service import machine_service
+from czur_app.ui.icons import (
+    get_svg_icon, SVG_FOLDER, SVG_SETTINGS, SVG_LAYOUT, SVG_CONSOLE,
+    SVG_CAMERA, SVG_DATABASE, SVG_CHECK, SVG_SAVE
+)
 
 
 class SettingsDialog(QDialog):
@@ -44,7 +48,7 @@ class SettingsDialog(QDialog):
         storage_layout = QVBoxLayout(tab_storage)
         storage_layout.setSpacing(14)
 
-        grp_save = QGroupBox("📁 Scanned Images Save Directory")
+        grp_save = QGroupBox("Scanned Images Save Directory")
         save_layout = QVBoxLayout(grp_save)
         save_layout.setSpacing(10)
 
@@ -57,7 +61,8 @@ class SettingsDialog(QDialog):
         current_dir = self.doc_manager.workspace_dir if self.doc_manager else ""
         self.txt_storage_path = QLineEdit(current_dir)
         self.txt_storage_path.setMinimumHeight(32)
-        btn_browse_storage = QPushButton("📁 Browse...")
+        btn_browse_storage = QPushButton("Browse...")
+        btn_browse_storage.setIcon(get_svg_icon(SVG_FOLDER, "#38bdf8", 16))
         btn_browse_storage.setObjectName("infoButton")
         btn_browse_storage.clicked.connect(self._browse_storage_folder)
 
@@ -71,14 +76,14 @@ class SettingsDialog(QDialog):
 
         storage_layout.addWidget(grp_save)
         storage_layout.addStretch()
-        tabs.addTab(tab_storage, "📁 Storage & Paths")
+        tabs.addTab(tab_storage, get_svg_icon(SVG_FOLDER, "#38bdf8", 16), "Storage & Paths")
 
         # Tab: Appearance & Theme
         tab_appearance = QWidget()
         app_layout = QVBoxLayout(tab_appearance)
         app_layout.setSpacing(14)
 
-        grp_theme = QGroupBox("🎨 Visual Theme & Appearance")
+        grp_theme = QGroupBox("Visual Theme & Appearance")
         theme_box_layout = QVBoxLayout(grp_theme)
         theme_box_layout.setSpacing(10)
 
@@ -89,8 +94,8 @@ class SettingsDialog(QDialog):
         h_theme = QHBoxLayout()
         h_theme.addWidget(QLabel("Application Theme:"))
         self.combo_theme = QComboBox()
-        self.combo_theme.addItem("🌙 Slate Dark Mode (High-Contrast Sapphire)", theme_manager.THEME_DARK)
-        self.combo_theme.addItem("☀️ Crisp Light Mode (Modern Clean Slate)", theme_manager.THEME_LIGHT)
+        self.combo_theme.addItem("Slate Dark Mode (High-Contrast Sapphire)", theme_manager.THEME_DARK)
+        self.combo_theme.addItem("Crisp Light Mode (Modern Clean Slate)", theme_manager.THEME_LIGHT)
         
         # Set active index
         curr_idx = 0 if theme_manager.is_dark else 1
@@ -100,13 +105,13 @@ class SettingsDialog(QDialog):
         h_theme.addWidget(self.combo_theme, 1)
         theme_box_layout.addLayout(h_theme)
 
-        theme_note = QLabel("ℹ Theme changes apply instantly and will be remembered across sessions.")
+        theme_note = QLabel("Theme changes apply instantly and will be remembered across sessions.")
         theme_note.setObjectName("infoBanner")
         theme_box_layout.addWidget(theme_note)
 
         app_layout.addWidget(grp_theme)
         app_layout.addStretch()
-        tabs.addTab(tab_appearance, "🎨 Appearance")
+        tabs.addTab(tab_appearance, get_svg_icon(SVG_LAYOUT, "#38bdf8", 16), "Appearance")
 
         # Tab: DPI, Quality & Brightness Settings
         tab_quality = QWidget()
@@ -114,7 +119,7 @@ class SettingsDialog(QDialog):
         quality_layout.setSpacing(14)
 
         # 1. DPI GroupBox
-        grp_dpi = QGroupBox("🎯 Scan & Export Resolution (DPI)")
+        grp_dpi = QGroupBox("Scan & Export Resolution (DPI)")
         dpi_layout = QVBoxLayout(grp_dpi)
         dpi_layout.setSpacing(8)
 
@@ -144,7 +149,7 @@ class SettingsDialog(QDialog):
         quality_layout.addWidget(grp_dpi)
 
         # 2. Compression Quality GroupBox
-        grp_qual = QGroupBox("🗜️ Image & PDF Compression Quality")
+        grp_qual = QGroupBox("Image & PDF Compression Quality")
         qual_layout = QVBoxLayout(grp_qual)
         qual_layout.setSpacing(8)
 
@@ -182,7 +187,7 @@ class SettingsDialog(QDialog):
         quality_layout.addWidget(grp_qual)
 
         # 3. Brightness Adjustment GroupBox
-        grp_bright = QGroupBox("☀️ Image Brightness Adjustment & Compensation")
+        grp_bright = QGroupBox("Image Brightness Adjustment & Compensation")
         bright_layout = QVBoxLayout(grp_bright)
         bright_layout.setSpacing(8)
 
@@ -207,7 +212,7 @@ class SettingsDialog(QDialog):
         self.slider_brightness.valueChanged.connect(self.spin_brightness.setValue)
         self.spin_brightness.valueChanged.connect(self.slider_brightness.setValue)
 
-        self.btn_reset_brightness = QPushButton("↺ Reset (0)")
+        self.btn_reset_brightness = QPushButton("Reset (0)")
         self.btn_reset_brightness.clicked.connect(lambda: self.slider_brightness.setValue(0))
 
         h_b.addWidget(self.slider_brightness, 1)
@@ -218,7 +223,7 @@ class SettingsDialog(QDialog):
         quality_layout.addWidget(grp_bright)
         quality_layout.addStretch()
 
-        tabs.addTab(tab_quality, "🎯 DPI, Quality & Brightness")
+        tabs.addTab(tab_quality, get_svg_icon(SVG_SETTINGS, "#38bdf8", 16), "Quality & Brightness")
 
         # Tab 2: SDK Daemon & Connection
         tab_sdk = QWidget()
@@ -256,13 +261,13 @@ class SettingsDialog(QDialog):
         self.token_input.setPlaceholderText("Paste CZUR token or offline API key here...")
         auth_layout.addWidget(self.token_input)
 
-        btn_auth = QPushButton("🔑 Authenticate Now")
+        btn_auth = QPushButton("Authenticate Now")
         btn_auth.clicked.connect(self._test_auth)
         auth_layout.addWidget(btn_auth)
 
         sdk_layout.addWidget(grp_auth)
         sdk_layout.addStretch()
-        tabs.addTab(tab_sdk, "SDK & Connection")
+        tabs.addTab(tab_sdk, get_svg_icon(SVG_CONSOLE, "#38bdf8", 16), "SDK & Connection")
 
         # Tab 3: Scanning & Hardware Controls
         tab_scan = QWidget()
@@ -287,7 +292,7 @@ class SettingsDialog(QDialog):
         scan_layout.addWidget(grp_trigger)
 
         # USB Press-and-Scan Button / Foot Pedal Configuration
-        grp_usb_btn = QGroupBox("🔘 USB Press-and-Scan Button / Foot Pedal")
+        grp_usb_btn = QGroupBox("USB Press-and-Scan Button / Foot Pedal")
         usb_btn_layout = QVBoxLayout(grp_usb_btn)
         usb_btn_layout.setSpacing(8)
 
@@ -312,7 +317,7 @@ class SettingsDialog(QDialog):
         self.combo_usb_btn_key.setCurrentText(saved_key)
         h_usb_key.addWidget(self.combo_usb_btn_key, 1)
 
-        self.btn_detect_usb_btn = QPushButton("🎯 Press USB Button to Detect")
+        self.btn_detect_usb_btn = QPushButton("Press USB Button to Detect")
         self.btn_detect_usb_btn.setObjectName("infoButton")
         self.btn_detect_usb_btn.clicked.connect(self._toggle_usb_button_learn)
         h_usb_key.addWidget(self.btn_detect_usb_btn)
@@ -373,7 +378,7 @@ class SettingsDialog(QDialog):
         scan_layout.addWidget(grp_camera)
 
         # Tab: Illumination Quality & Template Orientation
-        grp_illum = QGroupBox("💡 Illumination Threshold & Template Auto-Rotation")
+        grp_illum = QGroupBox("Illumination Threshold & Template Auto-Rotation")
         illum_layout = QVBoxLayout(grp_illum)
 
         # 1. Block capture in low light
@@ -395,7 +400,7 @@ class SettingsDialog(QDialog):
         illum_layout.addLayout(h_bright)
 
         # 3. Auto-rotation based on template positions
-        saved_rot = bool(int(self._settings.value("auto_rotate_template", 1)))
+        saved_rot = bool(int(self._settings.value("auto_rotate_template", 0)))
         self.chk_auto_rotate_template = QCheckBox("Auto-Rotate Scans Based on Template Feature Positions")
         self.chk_auto_rotate_template.setChecked(saved_rot)
         self.chk_auto_rotate_template.setToolTip("Automatically brings scans upright (0°, 90°, 180°, 270°) by matching barcode and page number template positions")
@@ -403,36 +408,38 @@ class SettingsDialog(QDialog):
 
         # 4. Default document scan orientation (Landscape / Portrait)
         saved_orient = str(self._settings.value("scan_orientation", "landscape")).lower()
-        if saved_orient not in ("portrait", "landscape", "auto"):
+        if saved_orient not in ("landscape", "portrait", "auto"):
             saved_orient = "landscape"
         h_orient = QHBoxLayout()
         h_orient.addWidget(QLabel("Default Document Scan Orientation:"))
         self.combo_orientation = QComboBox()
-        self.combo_orientation.addItem("📱 Portrait (Vertical)", "portrait")
-        self.combo_orientation.addItem("💻 Landscape (Horizontal)", "landscape")
-        self.combo_orientation.addItem("🔄 Auto / Sensor Default", "auto")
+        self.combo_orientation.addItem("Landscape (Horizontal)", "landscape")
+        self.combo_orientation.addItem("Portrait (Vertical)", "portrait")
+        self.combo_orientation.addItem("Auto / Sensor Default", "auto")
         idx_or = self.combo_orientation.findData(saved_orient)
         if idx_or != -1:
             self.combo_orientation.setCurrentIndex(idx_or)
+        else:
+            self.combo_orientation.setCurrentIndex(0)
         self.combo_orientation.setToolTip("Target document orientation applied before each scan")
         h_orient.addWidget(self.combo_orientation)
         # 5. Audio Confirmation Beep
         saved_beep = bool(int(self._settings.value("play_scan_beep", 1)))
-        self.chk_play_beep = QCheckBox("🔊 Play Audio Confirmation Beep on Every Scan")
+        self.chk_play_beep = QCheckBox("Play Audio Confirmation Beep on Every Scan")
         self.chk_play_beep.setChecked(saved_beep)
         self.chk_play_beep.setToolTip("Plays a crisp scanner confirmation beep sound whenever a scan is captured")
         illum_layout.addWidget(self.chk_play_beep)
 
         scan_layout.addWidget(grp_illum)
         scan_layout.addStretch()
-        tabs.addTab(tab_scan, "Scanning & Camera")
+        tabs.addTab(tab_scan, get_svg_icon(SVG_CAMERA, "#38bdf8", 16), "Scanning & Camera")
 
         # Tab 4: Machine Identity & Registration
         tab_machine = QWidget()
         mach_layout = QVBoxLayout(tab_machine)
         mach_layout.setSpacing(14)
 
-        grp_mach = QGroupBox("🖥️ Physical Scanning Machine Identity")
+        grp_mach = QGroupBox("Physical Scanning Machine Identity")
         grp_mach_layout = QVBoxLayout(grp_mach)
         grp_mach_layout.setSpacing(12)
 
@@ -451,7 +458,7 @@ class SettingsDialog(QDialog):
         self.txt_machine_id = QLineEdit(machine_service.machine_id)
         self.txt_machine_id.setReadOnly(True)
         self.txt_machine_id.setStyleSheet("font-family: monospace; font-size: 12px; font-weight: bold;")
-        btn_copy_mid = QPushButton("📋 Copy ID")
+        btn_copy_mid = QPushButton("Copy ID")
         btn_copy_mid.setObjectName("infoButton")
         btn_copy_mid.clicked.connect(self._copy_machine_id)
         h_mid.addWidget(self.txt_machine_id, 1)
@@ -472,14 +479,14 @@ class SettingsDialog(QDialog):
         grp_mach_layout.addLayout(h_net)
 
         # Database Status Badge
-        badge_lbl = QLabel("🟢 Status: Active & Registered in Central Database (ScanningMachines)")
+        badge_lbl = QLabel("Status: Active & Registered in Central Database (ScanningMachines)")
         badge_lbl.setObjectName("infoBanner")
         badge_lbl.setStyleSheet("color: #22c55e; font-weight: 600; padding: 8px; border-radius: 6px;")
         grp_mach_layout.addWidget(badge_lbl)
 
         mach_layout.addWidget(grp_mach)
         mach_layout.addStretch()
-        tabs.addTab(tab_machine, "🖥️ Machine Identity")
+        tabs.addTab(tab_machine, get_svg_icon(SVG_DATABASE, "#38bdf8", 16), "Machine Identity")
 
         main_layout.addWidget(tabs)
 
@@ -529,7 +536,7 @@ class SettingsDialog(QDialog):
             return
 
         self._is_learning_usb_btn = True
-        self.btn_detect_usb_btn.setText("⏳ Press your USB button now...")
+        self.btn_detect_usb_btn.setText("Press your USB button now...")
         self.lbl_usb_btn_status.setText("Listening for physical USB button / foot pedal press...")
 
         if self._learn_usb_mgr is None:
@@ -540,7 +547,7 @@ class SettingsDialog(QDialog):
 
     def _stop_usb_button_learn(self):
         self._is_learning_usb_btn = False
-        self.btn_detect_usb_btn.setText("🎯 Press USB Button to Detect")
+        self.btn_detect_usb_btn.setText("Press USB Button to Detect")
         if self._learn_usb_mgr is not None:
             self._learn_usb_mgr.stop_learning()
             self._learn_usb_mgr.stop()
