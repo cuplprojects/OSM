@@ -25,6 +25,7 @@ class CameraPreviewWidget(QWidget):
     Renders the live video feed from CZUR device with real-time overlays.
     """
     snapshot_requested = pyqtSignal()
+    image_clicked = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -75,7 +76,7 @@ class CameraPreviewWidget(QWidget):
         self._last_mouse_pos = QPointF(0, 0)
 
         # Orientation & Rotation settings
-        self._orientation: str = "landscape"  # "landscape", "portrait", or "auto"
+        self._orientation: str = "auto"      # "auto", "portrait", or "landscape"
         self._manual_rotation: int = 0       # 0, 90, 180, 270
 
     def set_orientation(self, orientation: str):
@@ -178,6 +179,7 @@ class CameraPreviewWidget(QWidget):
         self.update()
 
     def mousePressEvent(self, event):
+        self.image_clicked.emit()
         if self._is_showing_scan_preview:
             self._hide_scanned_preview()
             return
