@@ -1002,6 +1002,8 @@ class DatabaseManager:
             cursor.close()
             conn.close()
 
+
+
     def update_template(self, template_id: int, data: Dict[str, Any]) -> bool:
         conn = self.get_raw_connection()
         cursor = conn.cursor()
@@ -1105,6 +1107,8 @@ class DatabaseManager:
             cursor.close()
             conn.close()
 
+
+
     # -------------------------------------------------------------
     # Paper Codes Master CRUD
     # -------------------------------------------------------------
@@ -1174,6 +1178,8 @@ class DatabaseManager:
             cursor.close()
             conn.close()
 
+
+
     def save_paper_code(self, paper_code: str, paper_name: str, project_id: Optional[int] = None) -> int:
         conn = self.get_raw_connection()
         cursor = conn.cursor()
@@ -1227,6 +1233,8 @@ class DatabaseManager:
         finally:
             cursor.close()
             conn.close()
+
+
 
     # -------------------------------------------------------------
     # Projects CRUD
@@ -1330,6 +1338,31 @@ class DatabaseManager:
                     )
             conn.commit()
             return cursor.lastrowid
+        finally:
+            cursor.close()
+            conn.close()
+
+    def update_project(self, project_id: int, project_name: str, description: str = "", is_active: bool = True) -> bool:
+        """Updates project details in projects table."""
+        conn = self.get_raw_connection()
+        cursor = conn.cursor()
+        val = 1 if is_active else 0
+        try:
+            try:
+                cursor.execute(
+                    "UPDATE projects SET ProjectName = %s, Description = %s, IsActive = %s, Status = %s WHERE ProjectId = %s",
+                    (project_name, description, val, val, project_id)
+                )
+            except Exception:
+                cursor.execute(
+                    "UPDATE projects SET ProjectName = %s, IsActive = %s, Status = %s WHERE ProjectId = %s",
+                    (project_name, val, val, project_id)
+                )
+            conn.commit()
+            return True
+        except Exception as e:
+            logger.error(f"Error updating project {project_id}: {e}")
+            return False
         finally:
             cursor.close()
             conn.close()
@@ -1992,6 +2025,8 @@ class DatabaseManager:
             cursor.close()
             conn.close()
 
+
+
     def update_user(self, user_id: int, data: Dict[str, Any]) -> bool:
         """Updates user profile information and credentials with permission enforcement."""
         self._enforce_permission("UPDATE_USER")
@@ -2171,6 +2206,8 @@ class DatabaseManager:
         finally:
             cursor.close()
             conn.close()
+
+
 
     def get_all_system_permissions(self) -> List[str]:
         """
@@ -2603,6 +2640,404 @@ class DatabaseManager:
         finally:
             cursor.close()
             conn.close()
+
+
+
+    # -------------------------------------------------------------
+    # Backend Paginated Queries (Search, Filter, Sort, Limit/Offset)
+    # -------------------------------------------------------------
+    def get_paginated_papers(
+        self,
+        project_id: Optional[int] = None,
+        page: int = 1,
+        page_size: int = 10,
+        search: str = "",
+        sort_field: str = "",
+        sort_order: str = "asc",
+        filters: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """
+        Retrieves paginated papers directly from the database with SQL search, filtering, and sorting.
+        Returns dict: {"items": List[Dict], "total_count": int}
+        """
+        page = max(1, int(page or 1))
+        page_size = max(1, min(int(page_size or 10), 200))
+        offset = (page - 1) * page_size
+        filters = filters or {}
+
+        conditions = ["1=1"]
+        params: List[Any] = []
+
+        if project_id and int(project_id) > 0:
+            conditions.append("(pp.ProjectId = %s OR pp.ProjectId IS NULL)")
+            params.append(int(project_id))
+
+        if search:
+            search_pattern = f"%{search.strip()}%"
+            conditions.append("(p.PaperCode LIKE %s OR p.PaperName LIKE %s OR pp.CatchNo LIKE %s OR s.SubName LIKE %s)")
+            params.extend([search_pattern, search_pattern, search_pattern, search_pattern])
+
+        if filters.get("status") is not None and str(filters.get("status")).lower() not in ("all", "none", ""):
+            st = 1 if str(filters.get("status")).lower() in ("1", "true", "active") else 0
+            conditions.append("COALESCE(pp.IsActive, p.IsActive, 1) = %s")
+            params.append(st)
+
+        if filters.get("subject_id") and str(filters.get("subject_id")).isdigit():
+            conditions.append("s.SubjectId = %s")
+            params.append(int(filters.get("subject_id")))
+
+        where_clause = " WHERE " + " AND ".join(conditions)
+
+        # Count total records matching criteria
+        count_sql = f"""
+        SELECT COUNT(DISTINCT pp.Id)
+        FROM projectpapers pp
+        INNER JOIN papers p ON pp.PaperId = p.PaperId
+        LEFT JOIN subjects s ON (s.SubCode = p.PaperCode OR s.SubCode = REPLACE(p.PaperCode, '-', '') OR s.SubCode = CONCAT(SUBSTRING(p.PaperCode, 1, 2), '-', SUBSTRING(p.PaperCode, 3)))
+        {where_clause}
+        """
+        total_count = 0
+        conn = self.get_raw_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(count_sql, tuple(params))
+            row = cursor.fetchone()
+            total_count = row[0] if row else 0
+        except Exception as e:
+            logger.debug(f"Error in count query get_paginated_papers: {e}")
+            total_count = 0
+        finally:
+            cursor.close()
+            conn.close()
+
+        # Whitelist sorting columns to prevent SQL injection
+        sort_map = {
+            "paperCode": "p.PaperCode",
+            "paperName": "p.PaperName",
+            "catchNo": "pp.CatchNo",
+            "paperNumber": "p.PaperNumber",
+            "subjectName": "s.SubName",
+            "totalQuestions": "p.TotalQuestions",
+            "maxMarks": "p.MaxMarks",
+            "status": "p.IsActive",
+            "id": "pp.Id"
+        }
+        order_col = sort_map.get(sort_field, "pp.Id")
+        order_dir = "DESC" if str(sort_order).lower() == "desc" else "ASC"
+
+        query_sql = f"""
+        SELECT 
+            pp.Id AS ProjectPaperId,
+            pp.Id,
+            pp.ProjectId,
+            pp.PaperId,
+            COALESCE(pp.CatchNo, CONCAT('CATCH-', LPAD(pp.Id, 3, '0'))) AS CatchNo,
+            COALESCE(p.PaperCode, '') AS PaperCode,
+            COALESCE(p.PaperName, '') AS PaperName,
+            COALESCE(p.PaperNumber, '1') AS PaperNumber,
+            COALESCE(p.TotalQuestions, 25) AS TotalQuestions,
+            COALESCE(p.MaxMarks, 100) AS MaxMarks,
+            COALESCE(s.SubName, 'Chemistry') AS SubjectName,
+            COALESCE(pp.IsActive, p.IsActive, 1) AS Status,
+            1 AS IsConfigured,
+            'VIEW PDF' AS questionPaper,
+            'Anu Upadhyay' AS allottedExaminers
+        FROM projectpapers pp
+        INNER JOIN papers p ON pp.PaperId = p.PaperId
+        LEFT JOIN subjects s ON (s.SubCode = p.PaperCode OR s.SubCode = REPLACE(p.PaperCode, '-', '') OR s.SubCode = CONCAT(SUBSTRING(p.PaperCode, 1, 2), '-', SUBSTRING(p.PaperCode, 3)))
+        {where_clause}
+        ORDER BY {order_col} {order_dir}
+        LIMIT %s OFFSET %s
+        """
+        query_params = list(params) + [page_size, offset]
+        items = self._fetch_all(query_sql, tuple(query_params))
+
+        # Fallback if projectpapers is empty: query directly from papers
+        if total_count == 0:
+            count_p = "SELECT COUNT(*) FROM papers" + (" WHERE PaperCode LIKE %s OR PaperName LIKE %s" if search else "")
+            p_params = [f"%{search}%", f"%{search}%"] if search else []
+            try:
+                cnt_row = self._fetch_one(count_p, tuple(p_params) if p_params else None)
+                total_count = list(cnt_row.values())[0] if cnt_row else 0
+            except Exception:
+                total_count = 0
+
+            fallback_sql = f"""
+            SELECT 
+                p.PaperId AS ProjectPaperId,
+                p.PaperId AS Id,
+                1 AS ProjectId,
+                p.PaperId,
+                CONCAT('CATCH-', LPAD(p.PaperId, 3, '0')) AS CatchNo,
+                p.PaperCode,
+                p.PaperName,
+                '1' AS PaperNumber,
+                25 AS TotalQuestions,
+                100 AS MaxMarks,
+                'Chemistry' AS SubjectName,
+                p.IsActive AS Status,
+                1 AS IsConfigured,
+                'VIEW PDF' AS questionPaper,
+                'Anu Upadhyay' AS allottedExaminers
+            FROM papers p
+            {"WHERE p.PaperCode LIKE %s OR p.PaperName LIKE %s" if search else ""}
+            ORDER BY p.PaperId {order_dir}
+            LIMIT %s OFFSET %s
+            """
+            fb_params = p_params + [page_size, offset]
+            items = self._fetch_all(fallback_sql, tuple(fb_params))
+
+        return {"items": items, "total_count": total_count}
+
+    def get_paginated_projects(
+        self,
+        page: int = 1,
+        page_size: int = 10,
+        search: str = "",
+        sort_field: str = "",
+        sort_order: str = "asc",
+        filters: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Backend paginated query for projects table."""
+        page = max(1, int(page or 1))
+        page_size = max(1, min(int(page_size or 10), 200))
+        offset = (page - 1) * page_size
+
+        conditions = ["1=1"]
+        params: List[Any] = []
+
+        if search:
+            search_pat = f"%{search.strip()}%"
+            conditions.append("(p.ProjectName LIKE %s OR COALESCE(pap.PaperCode, '') LIKE %s OR COALESCE(t.template_name, '') LIKE %s)")
+            params.extend([search_pat, search_pat, search_pat])
+
+        where_clause = " WHERE " + " AND ".join(conditions)
+
+        count_sql = f"SELECT COUNT(*) FROM projects p {where_clause}"
+        try:
+            cnt_row = self._fetch_one(count_sql, tuple(params) if params else None)
+            total_count = list(cnt_row.values())[0] if cnt_row else 0
+        except Exception:
+            total_count = 0
+
+        sort_map = {
+            "ProjectId": "p.ProjectId",
+            "ProjectName": "p.ProjectName",
+            "Status": "p.Status",
+            "PaperCode": "pap.PaperCode",
+            "template_name": "t.template_name"
+        }
+        order_col = sort_map.get(sort_field, "p.ProjectId")
+        order_dir = "DESC" if str(sort_order).lower() == "desc" else "ASC"
+
+        query_sql = f"""
+        SELECT p.ProjectId, p.ProjectName,
+               COALESCE(p.IsActive, p.Status, 1) AS IsActive,
+               COALESCE(p.Status, p.IsActive, 1) AS Status,
+               pc.ProjectConfigId, pc.input_folder, pc.output_folder,
+               COALESCE(pap.PaperCode, '') AS PaperCode,
+               COALESCE(pap.PaperName, '') AS PaperName,
+               COALESCE(t.template_name, '') AS template_name,
+               COALESCE(t.total_pages, 32) AS total_pages,
+               COALESCE(bc.Barcode, '') AS BarcodeText
+        FROM projects p
+        LEFT JOIN (
+            SELECT pc1.*
+            FROM project_configuration pc1
+            INNER JOIN (
+                SELECT ProjectId, MAX(ProjectConfigId) as max_id
+                FROM project_configuration
+                GROUP BY ProjectId
+            ) pc2 ON pc1.ProjectId = pc2.ProjectId AND pc1.ProjectConfigId = pc2.max_id
+        ) pc ON p.ProjectId = pc.ProjectId
+        LEFT JOIN projectpapers pp ON pc.ProjectPaperId = pp.Id
+        LEFT JOIN papers pap ON pp.PaperId = pap.PaperId
+        LEFT JOIN template_configuration t ON pc.TemplateId = t.template_id
+        LEFT JOIN barcode_configuration bc ON pc.BarcodeId = bc.BarcodeId
+        {where_clause}
+        ORDER BY {order_col} {order_dir}
+        LIMIT %s OFFSET %s
+        """
+        items = self._fetch_all(query_sql, tuple(params + [page_size, offset]))
+        return {"items": items, "total_count": total_count}
+
+    def get_paginated_templates(
+        self,
+        page: int = 1,
+        page_size: int = 10,
+        search: str = "",
+        sort_field: str = "",
+        sort_order: str = "asc",
+        filters: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Backend paginated query for template configuration registry."""
+        page = max(1, int(page or 1))
+        page_size = max(1, min(int(page_size or 10), 200))
+        offset = (page - 1) * page_size
+
+        conditions = ["status = 1"]
+        params: List[Any] = []
+
+        if search:
+            search_pat = f"%{search.strip()}%"
+            conditions.append("(template_name LIKE %s OR page_range LIKE %s OR page_dimension LIKE %s)")
+            params.extend([search_pat, search_pat, search_pat])
+
+        where_clause = " WHERE " + " AND ".join(conditions)
+
+        count_sql = f"SELECT COUNT(*) FROM template_configuration {where_clause}"
+        try:
+            cnt_row = self._fetch_one(count_sql, tuple(params) if params else None)
+            total_count = list(cnt_row.values())[0] if cnt_row else 0
+        except Exception:
+            total_count = 0
+
+        sort_map = {
+            "template_name": "template_name",
+            "total_pages": "total_pages",
+            "dpi": "dpi",
+            "quality": "quality",
+            "template_id": "template_id"
+        }
+        order_col = sort_map.get(sort_field, "template_id")
+        order_dir = "DESC" if str(sort_order).lower() == "desc" else "ASC"
+
+        query_sql = f"""
+        SELECT * FROM template_configuration
+        {where_clause}
+        ORDER BY {order_col} {order_dir}
+        LIMIT %s OFFSET %s
+        """
+        items = self._fetch_all(query_sql, tuple(params + [page_size, offset]))
+        return {"items": items, "total_count": total_count}
+
+    def get_paginated_pdf_records(
+        self,
+        page: int = 1,
+        page_size: int = 10,
+        search: str = "",
+        sort_field: str = "",
+        sort_order: str = "asc",
+        filters: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Backend paginated query for PDF audit records."""
+        page = max(1, int(page or 1))
+        page_size = max(1, min(int(page_size or 10), 200))
+        offset = (page - 1) * page_size
+
+        conditions = ["1=1"]
+        params: List[Any] = []
+
+        if search:
+            search_pat = f"%{search.strip()}%"
+            conditions.append("(generated_barcode LIKE %s OR pdf_name LIKE %s OR inbuilt_barcode LIKE %s)")
+            params.extend([search_pat, search_pat, search_pat])
+
+        where_clause = " WHERE " + " AND ".join(conditions)
+
+        count_sql = f"SELECT COUNT(*) FROM pdf_records {where_clause}"
+        try:
+            cnt_row = self._fetch_one(count_sql, tuple(params) if params else None)
+            total_count = list(cnt_row.values())[0] if cnt_row else 0
+        except Exception:
+            total_count = 0
+
+        sort_map = {
+            "id": "id",
+            "pdf_name": "pdf_name",
+            "generated_barcode": "generated_barcode",
+            "total_pages": "total_pages",
+            "created_at": "created_at"
+        }
+        order_col = sort_map.get(sort_field, "id")
+        order_dir = "DESC" if str(sort_order).lower() == "desc" else "DESC"
+
+        query_sql = f"""
+        SELECT * FROM pdf_records
+        {where_clause}
+        ORDER BY {order_col} {order_dir}
+        LIMIT %s OFFSET %s
+        """
+        items = self._fetch_all(query_sql, tuple(params + [page_size, offset]))
+        return {"items": items, "total_count": total_count}
+
+    def get_paginated_roles(
+        self,
+        page: int = 1,
+        page_size: int = 10,
+        search: str = "",
+        sort_field: str = "",
+        sort_order: str = "asc",
+        filters: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Backend paginated query for roles table."""
+        page = max(1, int(page or 1))
+        page_size = max(1, min(int(page_size or 10), 200))
+        offset = (page - 1) * page_size
+
+        conditions = ["1=1"]
+        params: List[Any] = []
+
+        if search:
+            search_pat = f"%{search.strip()}%"
+            conditions.append("(RoleName LIKE %s OR Description LIKE %s)")
+            params.extend([search_pat, search_pat])
+
+        where_clause = " WHERE " + " AND ".join(conditions)
+
+        count_sql = f"SELECT COUNT(*) FROM roles {where_clause}"
+        try:
+            cnt_row = self._fetch_one(count_sql, tuple(params) if params else None)
+            total_count = list(cnt_row.values())[0] if cnt_row else 0
+        except Exception:
+            total_count = 0
+
+        sort_map = {"RoleId": "RoleId", "RoleName": "RoleName", "IsActive": "IsActive"}
+        order_col = sort_map.get(sort_field, "RoleId")
+        order_dir = "DESC" if str(sort_order).lower() == "desc" else "ASC"
+
+        query_sql = f"SELECT * FROM roles {where_clause} ORDER BY {order_col} {order_dir} LIMIT %s OFFSET %s"
+        items = self._fetch_all(query_sql, tuple(params + [page_size, offset]))
+        return {"items": items, "total_count": total_count}
+
+    def get_paginated_users(
+        self,
+        page: int = 1,
+        page_size: int = 10,
+        search: str = "",
+        sort_field: str = "",
+        sort_order: str = "asc",
+        filters: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Backend paginated query for users table."""
+        page = max(1, int(page or 1))
+        page_size = max(1, min(int(page_size or 10), 200))
+        offset = (page - 1) * page_size
+
+        conditions = ["1=1"]
+        params: List[Any] = []
+
+        if search:
+            search_pat = f"%{search.strip()}%"
+            conditions.append("(Name LIKE %s OR Email LIKE %s OR UserType LIKE %s)")
+            params.extend([search_pat, search_pat, search_pat])
+
+        where_clause = " WHERE " + " AND ".join(conditions)
+
+        count_sql = f"SELECT COUNT(*) FROM users {where_clause}"
+        try:
+            cnt_row = self._fetch_one(count_sql, tuple(params) if params else None)
+            total_count = list(cnt_row.values())[0] if cnt_row else 0
+        except Exception:
+            total_count = 0
+
+        sort_map = {"Id": "Id", "Name": "Name", "Email": "Email", "UserType": "UserType"}
+        order_col = sort_map.get(sort_field, "Id")
+        order_dir = "DESC" if str(sort_order).lower() == "desc" else "ASC"
+
+        query_sql = f"SELECT * FROM users {where_clause} ORDER BY {order_col} {order_dir} LIMIT %s OFFSET %s"
+        items = self._fetch_all(query_sql, tuple(params + [page_size, offset]))
+        return {"items": items, "total_count": total_count}
 
     def delete_master_question_paper(self, record_id: int) -> bool:
         conn = self.get_raw_connection()

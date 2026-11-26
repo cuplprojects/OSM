@@ -42,7 +42,10 @@ from database.connection import get_db_connection
 from services.barcode_reader import BarcodeReader
 from services.page_number_validator import PageNumberValidator
 from czur_app.czur_ocr_engine import CZUROCREngine
-from ..theme import CHEVRON_DOWN_DARK, CHEVRON_DOWN_DARK_HOVER
+from ..theme import (
+    CHEVRON_DOWN_DARK, CHEVRON_DOWN_DARK_HOVER,
+    CHEVRON_DOWN_LIGHT, CHEVRON_DOWN_LIGHT_HOVER
+)
 from czur_app.ui.icons import (
     get_svg_icon, SVG_FOLDER, SVG_BOOKLET, SVG_CAMERA, SVG_GALLERY,
     SVG_OCR, SVG_CONSOLE, SVG_USER_SHIELD, SVG_REFRESH, SVG_SETTINGS,
@@ -458,7 +461,7 @@ class TemplateDrawingCanvas(QWidget):
         if self.has_page_number:
             self._draw_roi_box(
                 painter, self.roi_page_no,
-                color=QColor("#0284c7"),
+                color=QColor("#0f766e"),
                 label="Page Number Box",
                 is_active=(self.current_mode == self.MODE_PAGE_NO)
             )
@@ -611,9 +614,9 @@ class VisualTemplateEditorDialog(QDialog):
         top_bar = QHBoxLayout()
         top_bar.setSpacing(6)
         self.btn_load_img = QPushButton("Load Sample")
-        self.btn_load_img.setIcon(get_svg_icon(SVG_FOLDER, "#ffffff", 16))
+        self.btn_load_img.setIcon(get_svg_icon(SVG_FOLDER, "#0f766e", 16))
         self.btn_load_img.setToolTip("Select sample scan image(s) from booklet (Cover and Content pages)")
-        self.btn_load_img.setStyleSheet("background-color: #334155; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
+        self.btn_load_img.setStyleSheet("background-color: #ffffff; color: #0f766e; border: 1px solid #a7f3d0; font-weight: bold; padding: 6px 12px; border-radius: 6px;")
         self.btn_load_img.clicked.connect(self._browse_sample_image)
         top_bar.addWidget(self.btn_load_img)
 
@@ -624,54 +627,58 @@ class VisualTemplateEditorDialog(QDialog):
         page_nav_layout.setSpacing(4)
 
         self.btn_prev_sample_page = QPushButton("Prev")
-        self.btn_prev_sample_page.setIcon(get_svg_icon(SVG_CHEVRON_LEFT, "#ffffff", 14))
+        self.btn_prev_sample_page.setIcon(get_svg_icon(SVG_CHEVRON_LEFT, "#374151", 14))
         self.btn_prev_sample_page.setToolTip("Switch to Previous Page (e.g. Cover Page for Barcode & Mask)")
         self.btn_prev_sample_page.setStyleSheet("""
             QPushButton {
-                background-color: #0f172a;
-                color: #ffffff;
+                background-color: #ffffff;
+                color: #374151;
                 font-weight: bold;
                 font-size: 11px;
                 padding: 5px 10px;
-                border: 1px solid #475569;
-                border-radius: 4px;
+                border: 1px solid #d1d5db;
+                border-radius: 6px;
             }
             QPushButton:hover {
-                background-color: #1e293b;
+                background-color: #f0fdf4;
+                border-color: #0f766e;
+                color: #0f766e;
             }
             QPushButton:disabled {
-                background-color: #e2e8f0;
-                color: #94a3b8;
-                border-color: #cbd5e1;
+                background-color: #f3f4f6;
+                color: #9ca3af;
+                border-color: #e5e7eb;
             }
         """)
         self.btn_prev_sample_page.clicked.connect(self._prev_sample_page)
         self.btn_prev_sample_page.setEnabled(False)
 
         self.lbl_page_indicator = QLabel("Page 1 of 1")
-        self.lbl_page_indicator.setStyleSheet("color: #0f172a; font-weight: bold; font-size: 12px; padding: 0 4px;")
+        self.lbl_page_indicator.setStyleSheet("color: #111827; font-weight: bold; font-size: 12px; padding: 0 4px;")
 
         self.btn_next_sample_page = QPushButton("Next")
-        self.btn_next_sample_page.setIcon(get_svg_icon(SVG_CHEVRON_RIGHT, "#ffffff", 14))
+        self.btn_next_sample_page.setIcon(get_svg_icon(SVG_CHEVRON_RIGHT, "#374151", 14))
         self.btn_next_sample_page.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.btn_next_sample_page.setToolTip("Switch to Next Page (e.g. Content Page for Page Number)")
         self.btn_next_sample_page.setStyleSheet("""
             QPushButton {
-                background-color: #0f172a;
-                color: #ffffff;
+                background-color: #ffffff;
+                color: #374151;
                 font-weight: bold;
                 font-size: 11px;
                 padding: 5px 10px;
-                border: 1px solid #475569;
-                border-radius: 4px;
+                border: 1px solid #d1d5db;
+                border-radius: 6px;
             }
             QPushButton:hover {
-                background-color: #1e293b;
+                background-color: #f0fdf4;
+                border-color: #0f766e;
+                color: #0f766e;
             }
             QPushButton:disabled {
-                background-color: #e2e8f0;
-                color: #94a3b8;
-                border-color: #cbd5e1;
+                background-color: #f3f4f6;
+                color: #9ca3af;
+                border-color: #e5e7eb;
             }
         """)
         self.btn_next_sample_page.clicked.connect(self._next_sample_page)
@@ -697,7 +704,7 @@ class VisualTemplateEditorDialog(QDialog):
         self.btn_test_ocr = QPushButton("Test OCR")
         self.btn_test_ocr.setIcon(get_svg_icon(SVG_OCR, "#ffffff", 16))
         self.btn_test_ocr.setToolTip("Run OCR extraction on the selected Page Number Box")
-        self.btn_test_ocr.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
+        self.btn_test_ocr.setStyleSheet("background-color: #0f766e; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
         self.btn_test_ocr.clicked.connect(self._test_ocr_page_number)
         top_bar.addWidget(self.btn_test_ocr)
 
@@ -729,7 +736,7 @@ class VisualTemplateEditorDialog(QDialog):
         mode_bar.addWidget(self.rad_page_crop)
 
         self.rad_page_no = QRadioButton("Page Number")
-        self.rad_page_no.setIcon(_create_color_icon("#0284c7"))
+        self.rad_page_no.setIcon(_create_color_icon("#0f766e"))
         self.rad_page_no.setToolTip("Draw Page Number OCR detection box")
         self.rad_page_no.setStyleSheet("color: #0f172a; font-weight: bold; font-size: 12px; padding: 2px 4px;")
         self.rad_page_no.toggled.connect(lambda c: self._set_canvas_mode(TemplateDrawingCanvas.MODE_PAGE_NO) if c else None)
@@ -766,7 +773,7 @@ class VisualTemplateEditorDialog(QDialog):
 
         # Live Results Feedback Banner
         self.lbl_feedback = QLabel("Tip: Click and drag on the image canvas to draw or resize detection boxes.")
-        self.lbl_feedback.setStyleSheet("background-color: #1e293b; color: #38bdf8; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
+        self.lbl_feedback.setStyleSheet("background-color: #f0fdf4; color: #0f766e; border: 1px solid #ccfbf1; font-weight: bold; padding: 6px 12px; border-radius: 6px;")
         canvas_layout.addWidget(self.lbl_feedback)
 
         splitter.addWidget(canvas_panel)
@@ -782,28 +789,29 @@ class VisualTemplateEditorDialog(QDialog):
 
         # Template Switcher Card (Clean & Sleek)
         selector_card = QFrame()
-        selector_card.setStyleSheet("background-color: #1e293b; border-radius: 6px; border: 1px solid #334155; padding: 6px;")
+        selector_card.setStyleSheet("background-color: #ffffff; border-radius: 8px; border: 1px solid #e2e8e6; padding: 6px;")
         sel_layout = QVBoxLayout(selector_card)
         sel_layout.setContentsMargins(8, 6, 8, 6)
         sel_layout.setSpacing(6)
 
         sel_row = QHBoxLayout()
         sel_lbl = QLabel("Template:")
-        sel_lbl.setStyleSheet("font-weight: bold; color: #f8fafc; font-size: 12px;")
+        sel_lbl.setStyleSheet("font-weight: bold; color: #111827; font-size: 12px;")
         self.combo_select_template = QComboBox()
         self.combo_select_template.setMinimumHeight(32)
         self.combo_select_template.setStyleSheet(f"""
             QComboBox {{
-                background-color: #0f172a;
-                color: #ffffff;
+                background-color: #ffffff;
+                color: #111827;
                 font-weight: bold;
                 font-size: 12px;
                 padding: 4px 28px 4px 10px;
-                border: 1px solid #475569;
+                border: 1px solid #d1d5db;
                 border-radius: 6px;
             }}
             QComboBox:hover {{
-                border-color: #0284c7;
+                border-color: #0f766e;
+                background-color: #f0fdf4;
             }}
             QComboBox::drop-down {{
                 subcontrol-origin: padding;
@@ -813,25 +821,26 @@ class VisualTemplateEditorDialog(QDialog):
                 background: transparent;
             }}
             QComboBox::down-arrow {{
-                image: url({CHEVRON_DOWN_DARK});
+                image: url({CHEVRON_DOWN_LIGHT});
                 width: 13px;
                 height: 13px;
             }}
             QComboBox::down-arrow:hover {{
-                image: url({CHEVRON_DOWN_DARK_HOVER});
+                image: url({CHEVRON_DOWN_LIGHT_HOVER});
             }}
             QComboBox QAbstractItemView {{
-                background-color: #0f172a;
-                color: #ffffff;
-                selection-background-color: #0284c7;
-                selection-color: #ffffff;
+                background-color: #ffffff;
+                color: #111827;
+                selection-background-color: #ccfbf1;
+                selection-color: #0f766e;
+                border: 1px solid #e2e8e6;
             }}
         """)
         self.combo_select_template.currentIndexChanged.connect(self._on_template_selector_changed)
 
         self.btn_new_tpl_mode = QPushButton("New")
         self.btn_new_tpl_mode.setIcon(get_svg_icon(SVG_PLUS, "#ffffff", 14))
-        self.btn_new_tpl_mode.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 4px 12px; border-radius: 4px;")
+        self.btn_new_tpl_mode.setStyleSheet("background-color: #0f766e; color: white; font-weight: bold; padding: 4px 12px; border-radius: 6px; border: none;")
         self.btn_new_tpl_mode.clicked.connect(self._reset_to_new_template)
 
         sel_row.addWidget(sel_lbl)
@@ -840,7 +849,7 @@ class VisualTemplateEditorDialog(QDialog):
         sel_layout.addLayout(sel_row)
 
         self.lbl_mode_badge = QLabel("Editing Template")
-        self.lbl_mode_badge.setStyleSheet("font-size: 11px; font-weight: bold; color: #38bdf8; padding: 3px 8px; background-color: #0f172a; border-radius: 4px;")
+        self.lbl_mode_badge.setStyleSheet("font-size: 11px; font-weight: bold; color: #0f766e; padding: 3px 8px; background-color: #f0fdf4; border: 1px solid #ccfbf1; border-radius: 4px;")
         sel_layout.addWidget(self.lbl_mode_badge)
 
         right_layout.addWidget(selector_card)
@@ -867,8 +876,8 @@ class VisualTemplateEditorDialog(QDialog):
 
         self.tab_widget.setStyleSheet("""
             QTabWidget::pane {
-                border: 1px solid #334155;
-                border-radius: 6px;
+                border: 1px solid #e2e8e6;
+                border-radius: 8px;
                 background-color: #ffffff;
                 padding: 10px;
             }
@@ -881,23 +890,25 @@ class VisualTemplateEditorDialog(QDialog):
                 height: 0px;
             }
             QTabBar::tab {
-                background-color: #0f172a;
-                color: #f1f5f9;
-                font-weight: bold;
+                background-color: #f1f5f9;
+                color: #4b5563;
+                font-weight: 700;
                 font-size: 11px;
-                padding: 6px 10px;
-                border-top-left-radius: 5px;
-                border-top-right-radius: 5px;
+                padding: 7px 14px;
+                border: 1px solid #e2e8e6;
+                border-bottom: none;
+                border-top-left-radius: 6px;
+                border-top-right-radius: 6px;
                 margin-right: 2px;
             }
             QTabBar::tab:selected {
-                background-color: #1e293b;
-                color: #38bdf8;
-                border-top: 3px solid #38bdf8;
+                background-color: #0f766e;
+                color: #ffffff;
+                border-color: #0f766e;
             }
             QTabBar::tab:hover:!selected {
-                background-color: #334155;
-                color: #ffffff;
+                background-color: #f0fdf4;
+                color: #0f766e;
             }
         """)
 
@@ -941,7 +952,7 @@ class VisualTemplateEditorDialog(QDialog):
         self.btn_auto_default = QPushButton("Auto-Set Defaults")
         self.btn_auto_default.setIcon(get_svg_icon(SVG_REFRESH, "#ffffff", 14))
         self.btn_auto_default.setMinimumHeight(32)
-        self.btn_auto_default.setStyleSheet("background-color: #0369a1; color: white; font-weight: bold; padding: 4px 10px; border-radius: 4px;")
+        self.btn_auto_default.setStyleSheet("background-color: #065f46; color: white; font-weight: bold; padding: 4px 10px; border-radius: 4px;")
         self.btn_auto_default.setToolTip("Auto-configure page range, skip cover, confidential blur, DPI, and brightness for the current total pages")
         self.btn_auto_default.clicked.connect(lambda: self._apply_auto_defaults_for_current_pages())
 
@@ -1007,7 +1018,7 @@ class VisualTemplateEditorDialog(QDialog):
 
         booklet_scroll.setWidget(booklet_container)
         tab_booklet_layout.addWidget(booklet_scroll)
-        self.tab_widget.addTab(tab_booklet, get_svg_icon(SVG_BOOKLET, "#38bdf8", 16), "Booklet")
+        self.tab_widget.addTab(tab_booklet, get_svg_icon(SVG_BOOKLET, "#0f766e", 16), "Booklet")
 
         # -------------------------------------------------------------
         # TAB 2: Page Number & OCR
@@ -1056,7 +1067,7 @@ class VisualTemplateEditorDialog(QDialog):
 
         ocr_scroll.setWidget(ocr_container)
         tab_ocr_layout.addWidget(ocr_scroll)
-        self.tab_widget.addTab(tab_ocr, get_svg_icon(SVG_OCR, "#38bdf8", 16), "Page No")
+        self.tab_widget.addTab(tab_ocr, get_svg_icon(SVG_OCR, "#0f766e", 16), "Page No")
 
         # -------------------------------------------------------------
         # TAB 3: Barcode & Masking
@@ -1103,7 +1114,7 @@ class VisualTemplateEditorDialog(QDialog):
 
         self.btn_blur_full = QPushButton("Full Page")
         self.btn_blur_full.setToolTip("Set confidential mask to cover the entire page")
-        self.btn_blur_full.setStyleSheet("background-color: #334155; color: #f8fafc; font-weight: bold; padding: 4px 10px; font-size: 11px; border-radius: 4px; border: 1px solid #475569;")
+        self.btn_blur_full.setStyleSheet("background-color: #ffffff; color: #0f766e; font-weight: bold; padding: 4px 10px; font-size: 11px; border-radius: 6px; border: 1px solid #a7f3d0;")
         self.btn_blur_full.clicked.connect(lambda: self.txt_blur_pos.setText("FULL"))
 
         blur_row.addWidget(self.txt_blur_pos, 1)
@@ -1120,7 +1131,7 @@ class VisualTemplateEditorDialog(QDialog):
 
         bc_scroll.setWidget(bc_container)
         tab_barcode_layout.addWidget(bc_scroll)
-        self.tab_widget.addTab(tab_barcode, get_svg_icon(SVG_BARCODE, "#38bdf8", 16), "Barcode & Mask")
+        self.tab_widget.addTab(tab_barcode, get_svg_icon(SVG_BARCODE, "#0f766e", 16), "Barcode & Mask")
 
         # -------------------------------------------------------------
         # TAB 4: Output Quality
@@ -1197,7 +1208,7 @@ class VisualTemplateEditorDialog(QDialog):
 
         q_scroll.setWidget(q_container)
         tab_quality_layout.addWidget(q_scroll)
-        self.tab_widget.addTab(tab_quality, get_svg_icon(SVG_SETTINGS, "#38bdf8", 16), "Quality")
+        self.tab_widget.addTab(tab_quality, get_svg_icon(SVG_SETTINGS, "#0f766e", 16), "Quality")
 
         right_layout.addWidget(self.tab_widget, 1)
 
@@ -1239,7 +1250,7 @@ class VisualTemplateEditorDialog(QDialog):
     def _populate_template_selector(self):
         self._is_populating = True
         self.combo_select_template.clear()
-        self.combo_select_template.addItem(get_svg_icon(SVG_PLUS, "#38bdf8", 16), "[Create New Template]", -1)
+        self.combo_select_template.addItem(get_svg_icon(SVG_PLUS, "#0f766e", 16), "[Create New Template]", -1)
 
         db = get_db_connection()
         templates = db.get_templates()
@@ -1433,12 +1444,12 @@ class VisualTemplateEditorDialog(QDialog):
         # Update UI state & button captions
         if tpl_id:
             self.lbl_mode_badge.setText(f"Editing Template: {name} (ID: {tpl_id})")
-            self.lbl_mode_badge.setStyleSheet("font-size: 12px; font-weight: bold; color: #38bdf8; padding: 4px 8px; background-color: #0f172a; border: 1px solid #0284c7; border-radius: 4px;")
+            self.lbl_mode_badge.setStyleSheet("font-size: 12px; font-weight: bold; color: #0f766e; padding: 4px 8px; background-color: #f0fdf4; border: 1px solid #ccfbf1; border-radius: 4px;")
             self.btn_save.setText("Update Template")
             self.btn_save_as_new.setVisible(True)
         else:
             self.lbl_mode_badge.setText("Creating New Template")
-            self.lbl_mode_badge.setStyleSheet("font-size: 12px; font-weight: bold; color: #34d399; padding: 4px 8px; background-color: #064e3b; border: 1px solid #10b981; border-radius: 4px;")
+            self.lbl_mode_badge.setStyleSheet("font-size: 12px; font-weight: bold; color: #0f766e; padding: 4px 8px; background-color: #f0fdf4; border: 1px solid #ccfbf1; border-radius: 4px;")
             self.btn_save.setText("Save Template")
             self.btn_save_as_new.setVisible(False)
 

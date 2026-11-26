@@ -319,7 +319,7 @@ class CameraPreviewWidget(QWidget):
         painter.drawLine(QPointF(mid_x, rect.top()), QPointF(mid_x, rect.bottom()))
 
         # Draw top and bottom marker diamonds
-        painter.setBrush(QBrush(QColor("#38bdf8")))
+        painter.setBrush(QBrush(QColor("#0f766e")))
         painter.drawEllipse(QPointF(mid_x, rect.top() + 10), 4, 4)
         painter.drawEllipse(QPointF(mid_x, rect.bottom() - 10), 4, 4)
 
@@ -392,7 +392,7 @@ class CameraPreviewWidget(QWidget):
             painter.drawText(30, 86, f"Illumination: {self._current_brightness:.1f}% ({status_desc}){adj_str}")
 
         # Scan Orientation indicator
-        painter.setPen(QPen(QColor("#38bdf8")))
+        painter.setPen(QPen(QColor("#0f766e")))
         painter.drawText(30, 102, f"Target: {self._orientation.upper()}")
 
     def _draw_low_light_warning(self, painter: QPainter, rect):

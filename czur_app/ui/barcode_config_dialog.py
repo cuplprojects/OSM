@@ -45,7 +45,7 @@ class BarcodeConfigDialog(QDialog):
     def __init__(self, barcode_data: Optional[Dict[str, Any]] = None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Barcode Generator & Incorporator Setup")
-        self.setWindowIcon(get_svg_icon(SVG_BARCODE, "#38bdf8", 20))
+        self.setWindowIcon(get_svg_icon(SVG_BARCODE, "#0f766e", 20))
         self.setMinimumWidth(560)
         self.barcode_data = barcode_data or {}
 
@@ -60,7 +60,7 @@ class BarcodeConfigDialog(QDialog):
 
         # Header
         title_lbl = QLabel("Barcode Page Incorporation Setup")
-        title_lbl.setStyleSheet("font-size: 16px; font-weight: bold; color: #38bdf8;")
+        title_lbl.setStyleSheet("font-size: 16px; font-weight: bold; color: #0f766e;")
         sub_lbl = QLabel("Configure the barcode symbology, prefix, and location to stamp on every booklet page.")
         sub_lbl.setStyleSheet("color: #94a3b8; font-size: 12px;")
         layout.addWidget(title_lbl)
@@ -117,7 +117,7 @@ class BarcodeConfigDialog(QDialog):
         preview_layout.addWidget(self.lbl_preview_sample)
 
         self.lbl_preview_text = QLabel("Rendered text: EXAM2026-B1001-P01")
-        self.lbl_preview_text.setStyleSheet("color: #38bdf8; font-family: monospace; font-size: 12px; font-weight: bold;")
+        self.lbl_preview_text.setStyleSheet("color: #0f766e; font-family: monospace; font-size: 12px; font-weight: bold;")
         self.lbl_preview_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
         preview_layout.addWidget(self.lbl_preview_text)
 
@@ -190,7 +190,7 @@ class BarcodeConfigDialog(QDialog):
                 qr.make(fit=True)
                 img = qr.make_image(fill_color="black", back_color="white")
                 buf = io.BytesIO()
-                img.save(buf, format="PNG")
+                img.save(buf)
                 q_pix = QPixmap()
                 q_pix.loadFromData(buf.getvalue())
                 return q_pix

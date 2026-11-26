@@ -169,7 +169,7 @@ class GalleryReviewWidget(QWidget):
         self.lbl_zoom = QLabel("100%")
         self.lbl_zoom.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_zoom.setFixedWidth(50)
-        self.lbl_zoom.setStyleSheet("font-weight: 600; font-size: 11px; color: #0284c7;")
+        self.lbl_zoom.setStyleSheet("font-weight: 600; font-size: 11px; color: #0f766e;")
         top_bar.addWidget(self.lbl_zoom)
 
         self.btn_zoom_in = QPushButton("Zoom +")
@@ -190,7 +190,7 @@ class GalleryReviewWidget(QWidget):
 
         # OCR & Export Shortcuts
         self.btn_open_folder = QPushButton("Open Scan Folder")
-        self.btn_open_folder.setIcon(get_svg_icon(SVG_FOLDER, "#38bdf8", 16))
+        self.btn_open_folder.setIcon(get_svg_icon(SVG_FOLDER, "#0f766e", 16))
         self.btn_open_folder.setToolTip("Open the scanned images directory in File Explorer")
         self.btn_open_folder.clicked.connect(self._open_scan_folder)
         top_bar.addWidget(self.btn_open_folder)

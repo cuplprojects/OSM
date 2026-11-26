@@ -22,9 +22,14 @@ SVG_EYE_ON = """<svg viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-wid
   <circle cx="12" cy="12" r="3"></circle>
 </svg>"""
 
-SVG_EYE_OFF = """<svg viewBox="0 0 24 24" fill="none" stroke="#0284c7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+SVG_EYE_OFF = """<svg viewBox="0 0 24 24" fill="none" stroke="#0f766e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
   <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
   <line x1="1" y1="1" x2="23" y2="23"></line>
+</svg>"""
+
+SVG_BOOK_OPEN = """<svg viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+  <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
 </svg>"""
 
 def _make_svg_icon(svg_str: str, size: int = 18) -> QIcon:
@@ -45,9 +50,14 @@ class LoginDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Sign In - OSM Scanner Studio")
+        self.setWindowTitle("OSM Portal - Sign In")
         self.setWindowIcon(get_app_icon())
-        self.setFixedSize(480, 580)
+        self.setFixedSize(480, 620)
+        self.setStyleSheet("""
+            QDialog {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0d9488, stop:1 #065f46);
+            }
+        """)
         self.setWindowFlags(
             Qt.WindowType.Window |
             Qt.WindowType.WindowTitleHint |
@@ -68,41 +78,65 @@ class LoginDialog(QDialog):
 
     def _setup_ui(self):
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(24, 24, 24, 24)
-        main_layout.setSpacing(14)
+        main_layout.setContentsMargins(28, 28, 28, 28)
+        main_layout.setSpacing(0)
 
         # Container Card with Subtle Shadow
         card = QFrame()
         card.setObjectName("cardFrame")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(24, 24, 24, 24)
-        card_layout.setSpacing(16)
+        card.setStyleSheet("""
+            QFrame#cardFrame {
+                background-color: #ffffff;
+                border: 1px solid #e2e8e6;
+                border-radius: 16px;
+            }
+        """)
+        shadow = QGraphicsDropShadowEffect(card)
+        shadow.setBlurRadius(30)
+        shadow.setColor(QColor(0, 0, 0, 45))
+        shadow.setOffset(0, 10)
+        card.setGraphicsEffect(shadow)
 
-        # Branding Header
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(28, 26, 28, 26)
+        card_layout.setSpacing(14)
+
+        # Branding Header (Matching OSM Web Portal Login)
         header_box = QVBoxLayout()
         header_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        header_box.setSpacing(4)
+        header_box.setSpacing(6)
 
-        title_lbl = QLabel("<b>OSM</b> Scanner Studio")
+        # Rounded Logo Badge with White Book Icon
+        logo_badge = QLabel()
+        logo_badge.setFixedSize(58, 58)
+        logo_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo_badge.setStyleSheet("""
+            background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0d9488, stop:1 #065f46);
+            border-radius: 14px;
+        """)
+        logo_badge.setPixmap(_make_svg_icon(SVG_BOOK_OPEN, 28).pixmap(28, 28))
+        header_box.addWidget(logo_badge, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        title_lbl = QLabel("OSM Portal")
         title_lbl.setObjectName("brandTitle")
         title_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title_lbl.setStyleSheet("font-size: 22px; font-weight: 800; letter-spacing: 0.5px;")
+        title_lbl.setStyleSheet("font-size: 24px; font-weight: 800; color: #111827; letter-spacing: -0.5px;")
         header_box.addWidget(title_lbl)
 
-        subtitle_lbl = QLabel("Examination Digitization & Verification Suite")
+        subtitle_lbl = QLabel("On-Screen Marking System")
         subtitle_lbl.setObjectName("subtleLabel")
         subtitle_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        subtitle_lbl.setStyleSheet("font-size: 12px; color: #94a3b8;")
+        subtitle_lbl.setStyleSheet("font-size: 13px; color: #4b5563; font-weight: 500;")
         header_box.addWidget(subtitle_lbl)
 
         card_layout.addLayout(header_box)
-        card_layout.addSpacing(6)
+        card_layout.addSpacing(4)
 
         if self._is_first_run:
             first_run_box = QVBoxLayout()
             first_run_box.setSpacing(4)
             fr_lbl = QLabel("<b>First-Run Setup: Initial Administrator</b>")
-            fr_lbl.setStyleSheet("font-size: 12px; color: #38bdf8; font-weight: bold; background: rgba(56, 189, 248, 0.12); padding: 6px 10px; border-radius: 6px;")
+            fr_lbl.setStyleSheet("font-size: 12px; color: #065f46; font-weight: bold; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 6px 10px; border-radius: 6px;")
             fr_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             first_run_box.addWidget(fr_lbl)
             card_layout.addLayout(first_run_box)
@@ -112,24 +146,50 @@ class LoginDialog(QDialog):
         form_layout.setSpacing(10)
 
         # Email / Username
-        lbl_user = QLabel("Administrator Email:" if self._is_first_run else "Email or Username:")
-        lbl_user.setStyleSheet("font-weight: 600; font-size: 12px;")
+        lbl_user = QLabel("Administrator Email:" if self._is_first_run else "Email Address:")
+        lbl_user.setStyleSheet("font-weight: 600; font-size: 12px; color: #374151;")
         form_layout.addWidget(lbl_user)
 
         self.txt_username = QLineEdit()
-        self.txt_username.setPlaceholderText("e.g. admin@institution.edu" if self._is_first_run else "e.g. your_email@domain.com")
-        self.txt_username.setMinimumHeight(38)
+        self.txt_username.setPlaceholderText("e.g. admin@cbse.gov.in" if self._is_first_run else "examiner@cbse.gov.in")
+        self.txt_username.setMinimumHeight(40)
+        self.txt_username.setStyleSheet("""
+            QLineEdit {
+                background: #ffffff;
+                border: 1px solid #d1d5db;
+                border-radius: 8px;
+                padding: 6px 12px;
+                font-size: 13px;
+                color: #111827;
+            }
+            QLineEdit:focus {
+                border: 2px solid #0d9488;
+            }
+        """)
         form_layout.addWidget(self.txt_username)
 
         # Password
         lbl_pass = QLabel("Administrator Password (min 8 chars):" if self._is_first_run else "Password:")
-        lbl_pass.setStyleSheet("font-weight: 600; font-size: 12px;")
+        lbl_pass.setStyleSheet("font-weight: 600; font-size: 12px; color: #374151;")
         form_layout.addWidget(lbl_pass)
 
         self.txt_password = QLineEdit()
-        self.txt_password.setPlaceholderText("Enter a strong password..." if self._is_first_run else "Enter your password...")
+        self.txt_password.setPlaceholderText("Enter your password...")
         self.txt_password.setEchoMode(QLineEdit.EchoMode.Password)
-        self.txt_password.setMinimumHeight(38)
+        self.txt_password.setMinimumHeight(40)
+        self.txt_password.setStyleSheet("""
+            QLineEdit {
+                background: #ffffff;
+                border: 1px solid #d1d5db;
+                border-radius: 8px;
+                padding: 6px 12px;
+                font-size: 13px;
+                color: #111827;
+            }
+            QLineEdit:focus {
+                border: 2px solid #0d9488;
+            }
+        """)
         self.txt_password.returnPressed.connect(self._do_login)
 
         # Embed eye action seamlessly inside the QLineEdit without an external button
@@ -147,12 +207,20 @@ class LoginDialog(QDialog):
         # Remember Me Checkbox
         self.chk_remember = QCheckBox("Remember my credentials on this PC")
         self.chk_remember.setChecked(False if self._is_first_run else True)
-        self.chk_remember.setStyleSheet("font-size: 12px;")
+        self.chk_remember.setStyleSheet("font-size: 12px; color: #4b5563; font-weight: 500;")
         card_layout.addWidget(self.chk_remember)
 
         # Error Message Banner
         self.lbl_error = QLabel("")
-        self.lbl_error.setStyleSheet("color: #ef4444; font-size: 12px; font-weight: bold; padding: 4px;")
+        self.lbl_error.setStyleSheet("""
+            background-color: #fef2f2;
+            border: 1px solid #fecaca;
+            color: #dc2626;
+            font-size: 12px;
+            font-weight: 600;
+            padding: 8px 12px;
+            border-radius: 8px;
+        """)
         self.lbl_error.setWordWrap(True)
         self.lbl_error.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_error.setVisible(False)
@@ -162,10 +230,43 @@ class LoginDialog(QDialog):
         btn_text = "Create Administrator & Sign In" if self._is_first_run else "Sign In to Studio"
         self.btn_login = QPushButton(btn_text)
         self.btn_login.setObjectName("primaryButton")
-        self.btn_login.setFixedHeight(42)
-        self.btn_login.setStyleSheet("font-size: 14px; font-weight: bold; border-radius: 6px;")
+        self.btn_login.setFixedHeight(44)
+        self.btn_login.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_login.setStyleSheet("""
+            QPushButton#primaryButton {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0d9488, stop:1 #0f766e);
+                color: #ffffff;
+                font-size: 14px;
+                font-weight: bold;
+                border: none;
+                border-radius: 8px;
+            }
+            QPushButton#primaryButton:hover {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0f766e, stop:1 #065f46);
+            }
+            QPushButton#primaryButton:pressed {
+                background: #065f46;
+            }
+            QPushButton#primaryButton:disabled {
+                background: #9ca3af;
+                color: #f3f4f6;
+            }
+        """)
         self.btn_login.clicked.connect(self._do_login)
         card_layout.addWidget(self.btn_login)
+
+        # Footer divider and portal connection label
+        footer_frame = QFrame()
+        footer_frame.setStyleSheet("border-top: 1px solid #e5e7eb; margin-top: 4px; padding-top: 8px;")
+        footer_layout = QVBoxLayout(footer_frame)
+        footer_layout.setContentsMargins(0, 4, 0, 0)
+        footer_layout.setSpacing(2)
+
+        lbl_footer = QLabel("On-Screen Marking System • Scanner Studio")
+        lbl_footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl_footer.setStyleSheet("font-size: 11px; color: #6b7280; font-weight: 500; border: none;")
+        footer_layout.addWidget(lbl_footer)
+        card_layout.addWidget(footer_frame)
 
         main_layout.addWidget(card)
 
