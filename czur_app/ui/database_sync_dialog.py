@@ -29,7 +29,7 @@ from ..theme import theme_manager
 logger = logging.getLogger("OSM_DB")
 
 # SVG Icons
-SVG_DATABASE = """<svg viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+SVG_DATABASE = """<svg viewBox="0 0 24 24" fill="none" stroke="#0f766e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
   <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
   <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
   <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
@@ -39,7 +39,7 @@ SVG_SYNC = """<svg viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width
   <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path>
 </svg>"""
 
-SVG_REFRESH = """<svg viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+SVG_REFRESH = """<svg viewBox="0 0 24 24" fill="none" stroke="#0f766e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
   <polyline points="23 4 23 10 17 10"></polyline>
   <polyline points="1 20 1 14 7 14"></polyline>
   <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
@@ -61,7 +61,7 @@ SVG_EYE_ON = """<svg viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-wid
   <circle cx="12" cy="12" r="3"></circle>
 </svg>"""
 
-SVG_EYE_OFF = """<svg viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+SVG_EYE_OFF = """<svg viewBox="0 0 24 24" fill="none" stroke="#0f766e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
   <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
   <line x1="1" y1="23" x2="23" y2="1"></line>
 </svg>"""
@@ -552,10 +552,10 @@ class DatabaseSyncWidget(QWidget):
             bg_card_inner = "#0b1220"
             border_color = "#1e293b"
             border_input = "#334155"
-            border_focus = "#38bdf8"
+            border_focus = "#0f766e"
             text_primary = "#f8fafc"
             text_secondary = "#94a3b8"
-            accent_blue = "#38bdf8"
+            accent_blue = "#0f766e"
             accent_green = "#34d399"
             btn_sec_bg = "#1e293b"
             btn_sec_hover = "#334155"
@@ -571,10 +571,10 @@ class DatabaseSyncWidget(QWidget):
             bg_card_inner = "#ffffff"
             border_color = "#e2e8f0"
             border_input = "#cbd5e1"
-            border_focus = "#0284c7"
+            border_focus = "#0f766e"
             text_primary = "#0f172a"
             text_secondary = "#64748b"
-            accent_blue = "#0284c7"
+            accent_blue = "#0f766e"
             accent_green = "#059669"
             btn_sec_bg = "#ffffff"
             btn_sec_hover = "#f1f5f9"
@@ -738,7 +738,7 @@ class DatabaseSyncWidget(QWidget):
             }}
 
             #btnApplyConnection {{
-                background-color: #0284c7;
+                background-color: #0f766e;
                 color: #ffffff;
                 font-weight: 800;
                 font-size: 13px;
@@ -747,7 +747,7 @@ class DatabaseSyncWidget(QWidget):
                 border: none;
             }}
             #btnApplyConnection:hover {{
-                background-color: #0369a1;
+                background-color: #065f46;
             }}
 
             #btnTogglePw {{
@@ -1019,7 +1019,7 @@ class DatabaseSyncWidget(QWidget):
         is_dark = theme_manager.is_dark
         text_color = QColor("#f8fafc" if is_dark else "#0f172a")
         tbl_color = QColor("#94a3b8" if is_dark else "#64748b")
-        count_color = QColor("#38bdf8" if is_dark else "#0284c7")
+        count_color = QColor("#0f766e" if is_dark else "#0f766e")
         peer_color = QColor("#a78bfa" if is_dark else "#7c3aed")
         verified_color = QColor("#34d399" if is_dark else "#059669")
         sync_color = QColor("#fbbf24" if is_dark else "#d97706")
@@ -1112,7 +1112,7 @@ class DatabaseSyncWidget(QWidget):
                 f"All projects, templates, configurations, and records are in sync."
             )
         else:
-            self._log(f"✖ Duplex Sync Error: {result.message}")
+            self._log(f"[FAIL] Duplex Sync Error: {result.message}")
             details_str = ""
             if result.errors:
                 details_str = "\n\nWarning Details:\n" + "\n".join(f"• {e}" for e in result.errors[:5])
@@ -1138,7 +1138,7 @@ class DatabaseSyncWidget(QWidget):
                 self._log(f"✓ Connection test passed: {msg}")
                 QMessageBox.information(self, "Connection Active", f"MySQL database is reachable and active:\n\n{msg}")
             else:
-                self._log(f"✖ Connection test failed: {msg}")
+                self._log(f"[FAIL] Connection test failed: {msg}")
                 QMessageBox.critical(self, "Connection Error", f"Unable to reach MySQL database:\n\n{msg}")
 
         QTimer.singleShot(150, _do_test)
@@ -1193,7 +1193,7 @@ class DatabaseSyncWidget(QWidget):
                     self.lbl_feedback.setStyleSheet("background-color: #ecfdf5; color: #047857; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #86efac;")
                 self._log(f"Discovered {len(dbs)} database(s) on {host}:{port}")
             else:
-                self.lbl_feedback.setText(f"✖ Could not discover databases: {msg}")
+                self.lbl_feedback.setText(f"[FAIL] Could not discover databases: {msg}")
                 if is_dark:
                     self.lbl_feedback.setStyleSheet("background-color: #7f1d1d; color: #fca5a5; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #dc2626;")
                 else:
@@ -1228,12 +1228,12 @@ class DatabaseSyncWidget(QWidget):
                 self._log(f"✓ Test connection successful: {msg}")
                 QMessageBox.information(self, "Connection Successful", msg)
             else:
-                self.lbl_feedback.setText(f"✖ {msg}")
+                self.lbl_feedback.setText(f"[FAIL] {msg}")
                 if is_dark:
                     self.lbl_feedback.setStyleSheet("background-color: #7f1d1d; color: #fca5a5; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #dc2626;")
                 else:
                     self.lbl_feedback.setStyleSheet("background-color: #fef2f2; color: #b91c1c; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #fca5a5;")
-                self._log(f"✖ Test connection failed: {msg}")
+                self._log(f"[FAIL] Test connection failed: {msg}")
                 QMessageBox.warning(self, "Connection Test Failed", msg)
 
         QTimer.singleShot(100, _do_test)
@@ -1309,9 +1309,9 @@ class DatabaseSyncWidget(QWidget):
             # Switch back to sync tab
             self.tabs.setCurrentIndex(0)
         else:
-            self._log(f"✖ Failed to switch database: {msg}")
+            self._log(f"[FAIL] Failed to switch database: {msg}")
             self.lbl_feedback.setVisible(True)
-            self.lbl_feedback.setText(f"✖ Failed to switch database: {msg}")
+            self.lbl_feedback.setText(f"[FAIL] Failed to switch database: {msg}")
             if is_dark:
                 self.lbl_feedback.setStyleSheet("background-color: #7f1d1d; color: #fca5a5; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #dc2626;")
             else:
@@ -1385,7 +1385,7 @@ class DatabaseSyncDialog(QDialog):
                 }
                 QPushButton:hover {
                     background-color: #334155;
-                    border-color: #38bdf8;
+                    border-color: #0f766e;
                 }
             """)
         else:

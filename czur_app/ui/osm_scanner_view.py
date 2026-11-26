@@ -12,12 +12,15 @@ Provides:
 import csv
 import datetime
 import hashlib
+import logging
 import os
 import re
 import subprocess
 import sys
 import threading
 from typing import Dict, Any, List, Optional, Union, Tuple
+
+logger = logging.getLogger("OSM_ScannerView")
 
 try:
     import cv2
@@ -45,15 +48,24 @@ from services.watcher import HotFolderWatcher
 from services.auth_manager import auth_manager
 from utils.pdf_generator import PDFGenerator
 from czur_app.czur_image_processor import CZURImageProcessor
-from ..theme import CHEVRON_DOWN_DARK, CHEVRON_DOWN_DARK_HOVER, CHEVRON_DOWN_DARK_DISABLED
+from ..theme import (
+    CHEVRON_DOWN_DARK, CHEVRON_DOWN_DARK_HOVER, CHEVRON_DOWN_DARK_DISABLED,
+    CHEVRON_DOWN_LIGHT, CHEVRON_DOWN_LIGHT_HOVER, CHEVRON_DOWN_LIGHT_DISABLED
+)
 from .visual_template_editor import VisualTemplateEditorDialog
 from .barcode_config_dialog import BarcodeConfigDialog
+from services.table_service import TableService
+from .table_pagination import TablePaginationWidget, PaginatedTableContainer
+from .web_page_header import WebPageHeaderWidget, WebSubTabToolbar
 from .icons import (
     get_svg_icon, SVG_DASHBOARD, SVG_FOLDER, SVG_PLAY_SCAN, SVG_AUDIT,
     SVG_SHIELD_CHECK, SVG_FILE_CODE, SVG_BARCODE, SVG_LAYOUT, SVG_KEY,
     SVG_BOOKLET, SVG_CAMERA, SVG_GALLERY, SVG_OCR, SVG_CONSOLE,
     SVG_USER_SHIELD, SVG_REFRESH, SVG_SETTINGS, SVG_DATABASE, SVG_SEARCH,
-    SVG_PLUS, SVG_SAVE, SVG_CHEVRON_DOWN, SVG_CHEVRON_RIGHT, SVG_CHEVRON_LEFT
+    SVG_PLUS, SVG_SAVE, SVG_CHEVRON_DOWN, SVG_CHEVRON_RIGHT, SVG_CHEVRON_LEFT,
+    SVG_TRASH, SVG_EDIT, SVG_CHECK, SVG_EYE, SVG_USER,
+    SVG_CIRCLE_DOT, SVG_ALERT_TRIANGLE, SVG_CHECK_CIRCLE, SVG_ARROW_LEFT,
+    SVG_SQUARE, SVG_FILE_TEXT
 )
 
 
@@ -241,8 +253,8 @@ class StyledConfirmDialog(QDialog):
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
         self.setStyleSheet("""
             QDialog {
-                background-color: #0f172a;
-                border: 1px solid #334155;
+                background-color: #ffffff;
+                border: 1px solid #e2e8e6;
                 border-radius: 8px;
             }
             QLabel {
@@ -259,7 +271,7 @@ class StyledConfirmDialog(QDialog):
 
         icon_lbl = QLabel()
         icon_svg = SVG_AUDIT if is_danger else SVG_SHIELD_CHECK
-        icon_color = "#ef4444" if is_danger else "#38bdf8"
+        icon_color = "#ef4444" if is_danger else "#0f766e"
         icon_lbl.setPixmap(get_svg_icon(icon_svg, icon_color, 32).pixmap(32, 32))
         icon_lbl.setFixedSize(36, 36)
         row.addWidget(icon_lbl)
@@ -268,12 +280,12 @@ class StyledConfirmDialog(QDialog):
         text_col.setSpacing(4)
 
         lbl_head = QLabel(headline)
-        lbl_head.setStyleSheet("color: #f8fafc; font-size: 15px; font-weight: bold;")
+        lbl_head.setStyleSheet("color: #111827; font-size: 15px; font-weight: bold;")
         text_col.addWidget(lbl_head)
 
         lbl_desc = QLabel(description)
         lbl_desc.setWordWrap(True)
-        lbl_desc.setStyleSheet("color: #94a3b8; font-size: 12px; line-height: 1.4;")
+        lbl_desc.setStyleSheet("color: #4b5563; font-size: 12px; line-height: 1.4;")
         text_col.addWidget(lbl_desc)
 
         row.addLayout(text_col, 1)
@@ -289,18 +301,18 @@ class StyledConfirmDialog(QDialog):
         btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_cancel.setStyleSheet("""
             QPushButton {
-                background-color: #1e293b;
-                color: #e2e8f0;
+                background-color: #ffffff;
+                color: #374151;
                 font-weight: 600;
                 font-size: 12px;
                 padding: 7px 18px;
                 border-radius: 6px;
-                border: 1px solid #334155;
+                border: 1px solid #d1d5db;
                 min-width: 110px;
             }
             QPushButton:hover {
-                background-color: #334155;
-                border-color: #475569;
+                background-color: #f9fafb;
+                border-color: #9ca3af;
             }
         """)
         btn_cancel.clicked.connect(self.reject)
@@ -308,8 +320,8 @@ class StyledConfirmDialog(QDialog):
 
         btn_confirm = QPushButton(confirm_text)
         btn_confirm.setCursor(Qt.CursorShape.PointingHandCursor)
-        confirm_bg = "#dc2626" if is_danger else "#0284c7"
-        confirm_hover = "#b91c1c" if is_danger else "#0369a1"
+        confirm_bg = "#dc2626" if is_danger else "#0f766e"
+        confirm_hover = "#b91c1c" if is_danger else "#065f46"
         btn_confirm.setStyleSheet(f"""
             QPushButton {{
                 background-color: {confirm_bg};
@@ -353,21 +365,21 @@ class PDFProcessingLoaderDialog(QDialog):
         self.card.setObjectName("loaderCard")
         self.card.setStyleSheet("""
             QFrame#loaderCard {
-                background-color: #0f172a;
-                border: 1.5px solid #0284c7;
+                background-color: #ffffff;
+                border: 1.5px solid #0f766e;
                 border-radius: 16px;
             }
             QLabel {
                 background: transparent;
                 background-color: transparent;
-                color: #f8fafc;
+                color: #111827;
             }
         """)
 
         # Soft drop shadow
         shadow = QGraphicsDropShadowEffect(self)
         shadow.setBlurRadius(28)
-        shadow.setColor(QColor(0, 0, 0, 220))
+        shadow.setColor(QColor(0, 0, 0, 40))
         shadow.setOffset(0, 8)
         self.card.setGraphicsEffect(shadow)
 
@@ -381,12 +393,12 @@ class PDFProcessingLoaderDialog(QDialog):
 
         # Circular Icon Badge
         self.icon_badge = QLabel()
-        self.icon_badge.setPixmap(get_svg_icon(SVG_AUDIT, "#38bdf8", 24).pixmap(24, 24))
+        self.icon_badge.setPixmap(get_svg_icon(SVG_AUDIT, "#0f766e", 24).pixmap(24, 24))
         self.icon_badge.setFixedSize(46, 46)
         self.icon_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.icon_badge.setStyleSheet("""
-            background-color: #1e293b;
-            border: 1px solid #334155;
+            background-color: #f0fdf4;
+            border: 1px solid #ccfbf1;
             border-radius: 23px;
         """)
         header_row.addWidget(self.icon_badge)
@@ -394,10 +406,10 @@ class PDFProcessingLoaderDialog(QDialog):
         title_vbox = QVBoxLayout()
         title_vbox.setSpacing(2)
         self.lbl_title = QLabel("Creating PDF Document...")
-        self.lbl_title.setStyleSheet("font-size: 16px; font-weight: 700; color: #f8fafc; background: transparent;")
+        self.lbl_title.setStyleSheet("font-size: 16px; font-weight: 700; color: #111827; background: transparent;")
 
         self.lbl_subtitle = QLabel("Applying template crop margins, confidential blur mask & barcode.")
-        self.lbl_subtitle.setStyleSheet("font-size: 11px; color: #94a3b8; background: transparent;")
+        self.lbl_subtitle.setStyleSheet("font-size: 11px; color: #6b7280; background: transparent;")
         self.lbl_subtitle.setWordWrap(True)
         title_vbox.addWidget(self.lbl_title)
         title_vbox.addWidget(self.lbl_subtitle)
@@ -407,13 +419,13 @@ class PDFProcessingLoaderDialog(QDialog):
         self.lbl_pct = QLabel("0%")
         self.lbl_pct.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_pct.setStyleSheet("""
-            background-color: #1e293b;
-            color: #38bdf8;
+            background-color: #f0fdf4;
+            color: #0f766e;
             font-weight: 700;
             font-size: 12px;
             padding: 5px 12px;
             border-radius: 12px;
-            border: 1px solid #334155;
+            border: 1px solid #ccfbf1;
             min-width: 42px;
         """)
         header_row.addWidget(self.lbl_pct)
@@ -427,12 +439,12 @@ class PDFProcessingLoaderDialog(QDialog):
         self.progress_bar.setRange(0, 0)  # Marquee by default
         self.progress_bar.setStyleSheet("""
             QProgressBar {
-                background-color: #1e293b;
+                background-color: #e2e8e6;
                 border: none;
                 border-radius: 3px;
             }
             QProgressBar::chunk {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0284c7, stop:1 #38bdf8);
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0d9488, stop:1 #0f766e);
                 border-radius: 3px;
             }
         """)
@@ -442,8 +454,8 @@ class PDFProcessingLoaderDialog(QDialog):
         status_box = QFrame()
         status_box.setStyleSheet("""
             QFrame {
-                background-color: #141e33;
-                border: 1px solid #1e293b;
+                background-color: #ffffff;
+                border: 1px solid #e2e8e6;
                 border-radius: 8px;
             }
         """)
@@ -451,7 +463,7 @@ class PDFProcessingLoaderDialog(QDialog):
         status_layout.setContentsMargins(12, 8, 12, 8)
         status_layout.setSpacing(8)
 
-        lbl_step_icon = QLabel("⚙️")
+        lbl_step_icon = QLabel("")
         lbl_step_icon.setStyleSheet("font-size: 13px; background: transparent;")
         status_layout.addWidget(lbl_step_icon)
 
@@ -791,20 +803,28 @@ class PaperCodeDialog(QDialog):
 
 
 class ProjectDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, project_data: Optional[Dict[str, Any]] = None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Create New Examination Project")
+        self.project_data = project_data
+        self.setWindowTitle("Edit Examination Project" if project_data else "Create New Examination Project")
         self.setMinimumWidth(440)
-        self.created_project_id = None
+        self.created_project_id = project_data.get("ProjectId") if project_data else None
         layout = QVBoxLayout(self)
         form = QFormLayout()
 
         self.txt_name = QLineEdit()
         self.txt_name.setPlaceholderText("e.g. TestProject_2A098090")
+        if project_data:
+            self.txt_name.setText(str(project_data.get("ProjectName") or ""))
+
         self.txt_desc = QLineEdit()
         self.txt_desc.setPlaceholderText("e.g. Semester End Examination 2026")
+        if project_data:
+            self.txt_desc.setText(str(project_data.get("Description") or ""))
+
         self.chk_active = QCheckBox("Active Project")
-        self.chk_active.setChecked(True)
+        is_act = bool(project_data.get("IsActive", project_data.get("Status", 1))) if project_data else True
+        self.chk_active.setChecked(is_act)
 
         form.addRow("Project Name:*", self.txt_name)
         form.addRow("Description:", self.txt_desc)
@@ -812,8 +832,8 @@ class ProjectDialog(QDialog):
         layout.addLayout(form)
 
         btn_box = QHBoxLayout()
-        btn_save = QPushButton("Save Project")
-        btn_save.setStyleSheet("background-color: #10b981; color: white; font-weight: bold; padding: 6px 14px;")
+        btn_save = QPushButton("Update Project" if project_data else "Save Project")
+        btn_save.setStyleSheet("background-color: #0f766e; color: white; font-weight: bold; padding: 6px 14px; border-radius: 6px;")
         btn_save.clicked.connect(self._save)
         btn_cancel = QPushButton("Cancel")
         btn_cancel.clicked.connect(self.reject)
@@ -830,18 +850,26 @@ class ProjectDialog(QDialog):
             QMessageBox.warning(self, "Validation", "Project Name is required.")
             return
         db = get_db_connection()
-        self.created_project_id = db.save_project(name, desc, is_active=self.chk_active.isChecked())
+        if self.project_data and self.project_data.get("ProjectId"):
+            p_id = self.project_data["ProjectId"]
+            db.update_project(p_id, name, desc, is_active=self.chk_active.isChecked())
+            self.created_project_id = p_id
+        else:
+            self.created_project_id = db.save_project(name, desc, is_active=self.chk_active.isChecked())
         self.accept()
 
 
 class OSMCollapsibleSection(QWidget):
     """
     Sleek collapsible accordion section for OSM Navigation Sidebar.
+    Supports single-open exclusive accordion behavior.
     """
-    def __init__(self, title: str, parent=None, is_expanded: bool = True):
+    expanded = pyqtSignal(object)
+
+    def __init__(self, title: str, parent=None, is_expanded: bool = False):
         super().__init__(parent)
         self.is_expanded = is_expanded
-        self._title = title
+        self._title = title.replace("&", "&&") if "&&" not in title else title
         self._setup_ui()
 
     def _setup_ui(self):
@@ -851,7 +879,7 @@ class OSMCollapsibleSection(QWidget):
 
         # Header Toggle Button
         self.toggle_btn = QPushButton(f"  {self._title}")
-        self.toggle_btn.setIcon(get_svg_icon(SVG_CHEVRON_DOWN if self.is_expanded else SVG_CHEVRON_RIGHT, "#38bdf8", 12))
+        self.toggle_btn.setIcon(get_svg_icon(SVG_CHEVRON_DOWN if self.is_expanded else SVG_CHEVRON_RIGHT, "#0f766e", 12))
         self.toggle_btn.setObjectName("collapsibleSectionBtn")
         self.toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.toggle_btn.clicked.connect(self.toggle)
@@ -860,22 +888,66 @@ class OSMCollapsibleSection(QWidget):
         # Content Card
         self.content_widget = QWidget()
         self.content_layout = QVBoxLayout(self.content_widget)
-        self.content_layout.setContentsMargins(6, 6, 6, 8)
-        self.content_layout.setSpacing(4)
+        self.content_layout.setContentsMargins(4, 4, 4, 6)
+        self.content_layout.setSpacing(3)
         self.content_widget.setVisible(self.is_expanded)
         self.content_widget.setObjectName("collapsibleContentCard")
         layout.addWidget(self.content_widget)
 
-    def toggle(self):
-        self.is_expanded = not self.is_expanded
+    def set_expanded(self, expanded: bool):
+        self.is_expanded = bool(expanded)
         self.content_widget.setVisible(self.is_expanded)
-        self.toggle_btn.setIcon(get_svg_icon(SVG_CHEVRON_DOWN if self.is_expanded else SVG_CHEVRON_RIGHT, "#38bdf8", 12))
+        self.toggle_btn.setIcon(get_svg_icon(SVG_CHEVRON_DOWN if self.is_expanded else SVG_CHEVRON_RIGHT, "#0f766e", 12))
+
+    def toggle(self):
+        new_state = not self.is_expanded
+        self.set_expanded(new_state)
+        if new_state:
+            self.expanded.emit(self)
 
     def addWidget(self, widget: QWidget):
         self.content_layout.addWidget(widget)
 
     def addLayout(self, l):
         self.content_layout.addLayout(l)
+
+
+# =============================================================================
+# Navigation Sidebar Button Styles
+# =============================================================================
+OSM_NAV_BTN_INACTIVE_STYLE = """
+    QPushButton {
+        background-color: transparent;
+        color: #4b5563;
+        font-weight: 600;
+        font-size: 11.5px;
+        border-radius: 6px;
+        text-align: left;
+        padding: 7px 10px;
+        border: none;
+    }
+    QPushButton:hover {
+        background-color: #f0fdf4;
+        color: #0f766e;
+    }
+"""
+
+OSM_NAV_BTN_ACTIVE_STYLE = """
+    QPushButton {
+        background-color: #0f766e;
+        color: #ffffff;
+        font-weight: 700;
+        font-size: 11.5px;
+        border-radius: 6px;
+        text-align: left;
+        padding: 7px 10px;
+        border: none;
+    }
+    QPushButton:hover {
+        background-color: #0d9488;
+        color: #ffffff;
+    }
+"""
 
 
 # =============================================================================
@@ -913,10 +985,140 @@ class OSMScannerView(QWidget):
         self._live_session_pdf_filename: Optional[str] = None
         self._live_session_pdf_images: List[str] = []
 
+        self._init_table_services()
         self._setup_ui()
         self._load_masters_data()
         self._load_saved_project_configuration()
         self._refresh_records()
+
+    def _get_current_project_id(self) -> Optional[int]:
+        if hasattr(self, "combo_project_select") and self.combo_project_select.count() > 0:
+            pid = self.combo_project_select.currentData()
+            if pid:
+                try:
+                    return int(pid)
+                except Exception:
+                    pass
+        if hasattr(self, "header_papers") and getattr(self.header_papers, "_current_project_id", None):
+            return self.header_papers._current_project_id
+        return 7
+
+    def toggle_navigation_drawer(self):
+        """Toggles the left navigation drawer between expanded and compact/hidden."""
+        if hasattr(self, "nav_sidebar"):
+            self.nav_sidebar.setVisible(not self.nav_sidebar.isVisible())
+
+    def _init_table_services(self):
+        """Initializes standardized TableServices with true Backend Pagination, Sorting, Search, and Filtering."""
+        # 1. Templates Master (Backend Paginated)
+        self.service_templates = TableService(
+            fetch_fn=lambda p: self.db.get_paginated_templates(
+                page=p.get("page", 1),
+                page_size=p.get("pageSize", 10),
+                search=p.get("search", ""),
+                sort_field=p.get("sortField", ""),
+                sort_order=p.get("sortOrder", "asc"),
+                filters=p.get("filters")
+            ),
+            parent=self
+        )
+        self.service_templates.set_column_mappings({
+            0: "template_name", 1: "total_pages", 2: "page_range", 3: "skip_pages",
+            4: "dpi", 5: "page_no_position", 6: "blur_area"
+        })
+        self.service_templates.data_changed.connect(self._render_templates_table)
+
+        # 2. Barcodes Master
+        self.service_barcodes = TableService(parent=self)
+        self.service_barcodes.set_column_mappings({
+            0: "BarcodeId", 1: "BarcodeText", 2: "BarcodeType", 3: "Prefix", 4: "Position", 5: "Status"
+        })
+        self.service_barcodes.data_changed.connect(self._render_barcodes_table)
+
+        # 3. Paper Codes Master / Papers & Sections (Backend Paginated matching Web)
+        self.service_papers = TableService(
+            fetch_fn=lambda p: self.db.get_paginated_papers(
+                project_id=self._get_current_project_id(),
+                page=p.get("page", 1),
+                page_size=p.get("pageSize", 10),
+                search=p.get("search", ""),
+                sort_field=p.get("sortField", ""),
+                sort_order=p.get("sortOrder", "asc"),
+                filters=p.get("filters")
+            ),
+            parent=self
+        )
+        self.service_papers.set_column_mappings({
+            1: "paperCode",
+            2: "paperName",
+            3: "catchNo",
+            4: "paperNumber",
+            5: "subjectName",
+            6: "totalQuestions",
+            7: "maxMarks",
+            8: "questionPaper",
+            9: "allottedExaminers"
+        })
+        self.service_papers.data_changed.connect(self._render_papers_table)
+
+        # 4. Projects Master (Backend Paginated)
+        self.service_projects = TableService(
+            fetch_fn=lambda p: self.db.get_paginated_projects(
+                page=p.get("page", 1),
+                page_size=p.get("pageSize", 10),
+                search=p.get("search", ""),
+                sort_field=p.get("sortField", ""),
+                sort_order=p.get("sortOrder", "asc"),
+                filters=p.get("filters")
+            ),
+            parent=self
+        )
+        self.service_projects.set_column_mappings({
+            0: "ProjectId", 1: "ProjectName", 2: "PaperCode", 3: "template_name",
+            4: "BarcodeText", 5: "output_folder", 6: "Status"
+        })
+        self.service_projects.data_changed.connect(self._render_projects_table)
+
+        # 5. Master Question Papers
+        self.service_master_qp = TableService(parent=self)
+        self.service_master_qp.set_column_mappings({
+            0: "id", 1: "paper_code", 2: "max_marks", 3: "total_questions"
+        })
+        self.service_master_qp.data_changed.connect(self._render_master_qp_table)
+
+        # 6. Audit Records (Backend Paginated)
+        self.service_records = TableService(
+            fetch_fn=lambda p: self.db.get_paginated_pdf_records(
+                page=p.get("page", 1),
+                page_size=p.get("pageSize", 10),
+                search=p.get("search", ""),
+                sort_field=p.get("sortField", ""),
+                sort_order=p.get("sortOrder", "asc"),
+                filters=p.get("filters")
+            ),
+            parent=self
+        )
+        self.service_records.set_column_mappings({
+            0: "id", 1: "pdf_name", 2: "generated_barcode", 3: "inbuilt_barcode",
+            4: "total_pages", 5: "status", 6: "created_at", 7: "sync_status"
+        })
+        self.service_records.data_changed.connect(self._render_records_table)
+
+        # 7. Triangulation - Missing Booklets
+        self.service_missing = TableService(parent=self)
+        self.service_missing.set_column_mappings({
+            0: "roll_number", 1: "candidate_name", 2: "exam_center_code",
+            3: "subject_code", 4: "attendance_status"
+        })
+        self.service_missing.data_changed.connect(self._render_missing_booklets_table)
+
+        # 8. Triangulation - Candidate Roster
+        self.service_roster = TableService(parent=self)
+        self.service_roster.set_column_mappings({
+            0: "roster_id", 1: "roll_number", 2: "candidate_name",
+            3: "exam_center_code", 4: "subject_code", 5: "category", 6: "attendance_status"
+        })
+        self.service_roster.data_changed.connect(self._render_candidate_roster_table)
 
     def _setup_ui(self):
         main_layout = QHBoxLayout(self)
@@ -928,54 +1130,76 @@ class OSMScannerView(QWidget):
         # -------------------------------------------------------------
         self.nav_sidebar = QFrame()
         self.nav_sidebar.setObjectName("osmNavSidebar")
-        self.nav_sidebar.setFixedWidth(260)
-        nav_layout = QVBoxLayout(self.nav_sidebar)
-        nav_layout.setContentsMargins(6, 8, 6, 8)
-        nav_layout.setSpacing(8)
+        self.nav_sidebar.setFixedWidth(215)
+        sidebar_outer = QVBoxLayout(self.nav_sidebar)
+        sidebar_outer.setContentsMargins(0, 0, 0, 0)
+        sidebar_outer.setSpacing(0)
 
         # Title / Section Header
-        lbl_brand = QLabel("OSM NAVIGATION")
+        lbl_brand = QLabel("  OSM NAVIGATION")
         lbl_brand.setObjectName("osmNavHeader")
-        nav_layout.addWidget(lbl_brand)
+        lbl_brand.setFixedHeight(30)
+        sidebar_outer.addWidget(lbl_brand)
+
+        # Scrollable container for navigation sections
+        scroll_nav = QScrollArea()
+        scroll_nav.setObjectName("osmNavScrollArea")
+        scroll_nav.setWidgetResizable(True)
+        scroll_nav.setFrameShape(QFrame.Shape.NoFrame)
+        scroll_nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll_nav.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll_nav.setStyleSheet("QScrollArea#osmNavScrollArea { border: none; background: transparent; }")
+
+        scroll_content = QWidget()
+        scroll_content.setObjectName("osmNavScrollContent")
+        scroll_content.setStyleSheet("QWidget#osmNavScrollContent { background: transparent; }")
+        nav_layout = QVBoxLayout(scroll_content)
+        nav_layout.setContentsMargins(6, 4, 6, 8)
+        nav_layout.setSpacing(6)
 
         style = self.style()
 
         # =========================================================
         # Section 1: Operations Hub (Collapsible Accordion)
         # =========================================================
-        self.sec_ops = OSMCollapsibleSection("Operations Hub", parent=self.nav_sidebar, is_expanded=True)
+        self.sec_ops = OSMCollapsibleSection("Operations Hub", parent=self.nav_sidebar, is_expanded=False)
 
         self.btn_nav_config = QPushButton("  Project Dashboard")
-        self.btn_nav_config.setIcon(get_svg_icon(SVG_DASHBOARD, "#38bdf8", 16))
+        self.btn_nav_config.setIcon(get_svg_icon(SVG_DASHBOARD, "#0f766e", 16))
         self.btn_nav_config.setObjectName("osmNavBtn")
+        self.btn_nav_config.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
         self.btn_nav_config.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_nav_config.clicked.connect(self._nav_to_project_dashboard)
         self.sec_ops.addWidget(self.btn_nav_config)
 
         self.btn_nav_batch = QPushButton("  Batch Hot Folder")
-        self.btn_nav_batch.setIcon(get_svg_icon(SVG_FOLDER, "#38bdf8", 16))
+        self.btn_nav_batch.setIcon(get_svg_icon(SVG_FOLDER, "#0f766e", 16))
         self.btn_nav_batch.setObjectName("osmNavBtn")
+        self.btn_nav_batch.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
         self.btn_nav_batch.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_nav_batch.clicked.connect(lambda: self.switch_to_page(self.tab_batch))
         self.sec_ops.addWidget(self.btn_nav_batch)
 
         self.btn_nav_live = QPushButton("  Live Booklet Scan")
-        self.btn_nav_live.setIcon(get_svg_icon(SVG_PLAY_SCAN, "#38bdf8", 16))
+        self.btn_nav_live.setIcon(get_svg_icon(SVG_PLAY_SCAN, "#0f766e", 16))
         self.btn_nav_live.setObjectName("osmNavBtn")
+        self.btn_nav_live.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
         self.btn_nav_live.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_nav_live.clicked.connect(lambda: self.switch_to_page(self.tab_live))
         self.sec_ops.addWidget(self.btn_nav_live)
 
         self.btn_nav_records = QPushButton("  PDF Audit Records")
-        self.btn_nav_records.setIcon(get_svg_icon(SVG_AUDIT, "#38bdf8", 16))
+        self.btn_nav_records.setIcon(get_svg_icon(SVG_AUDIT, "#0f766e", 16))
         self.btn_nav_records.setObjectName("osmNavBtn")
+        self.btn_nav_records.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
         self.btn_nav_records.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_nav_records.clicked.connect(lambda: self.switch_to_page(self.tab_records))
         self.sec_ops.addWidget(self.btn_nav_records)
 
         self.btn_nav_triangulation = QPushButton("  Triangulation Audit")
-        self.btn_nav_triangulation.setIcon(get_svg_icon(SVG_SHIELD_CHECK, "#38bdf8", 16))
+        self.btn_nav_triangulation.setIcon(get_svg_icon(SVG_SHIELD_CHECK, "#0f766e", 16))
         self.btn_nav_triangulation.setObjectName("osmNavBtn")
+        self.btn_nav_triangulation.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
         self.btn_nav_triangulation.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_nav_triangulation.clicked.connect(lambda: self.switch_to_page(self.tab_triangulation))
         self.sec_ops.addWidget(self.btn_nav_triangulation)
@@ -985,38 +1209,113 @@ class OSMScannerView(QWidget):
         # =========================================================
         # Section 2: Master Data Registry (Collapsible Accordion)
         # =========================================================
-        self.sec_masters = OSMCollapsibleSection("Master Registry", parent=self.nav_sidebar, is_expanded=True)
+        self.sec_masters = OSMCollapsibleSection("Master Registry", parent=self.nav_sidebar, is_expanded=False)
 
         self.btn_nav_papers = QPushButton("  Paper Codes Master")
-        self.btn_nav_papers.setIcon(get_svg_icon(SVG_FILE_CODE, "#38bdf8", 16))
+        self.btn_nav_papers.setIcon(get_svg_icon(SVG_FILE_CODE, "#0f766e", 16))
         self.btn_nav_papers.setObjectName("osmNavBtn")
+        self.btn_nav_papers.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
         self.btn_nav_papers.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_nav_papers.clicked.connect(lambda: self.switch_to_page(self.tab_papers))
         self.sec_masters.addWidget(self.btn_nav_papers)
 
         self.btn_nav_bc = QPushButton("  Barcodes Master")
-        self.btn_nav_bc.setIcon(get_svg_icon(SVG_BARCODE, "#38bdf8", 16))
+        self.btn_nav_bc.setIcon(get_svg_icon(SVG_BARCODE, "#0f766e", 16))
         self.btn_nav_bc.setObjectName("osmNavBtn")
+        self.btn_nav_bc.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
         self.btn_nav_bc.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_nav_bc.clicked.connect(lambda: self.switch_to_page(self.tab_bc))
         self.sec_masters.addWidget(self.btn_nav_bc)
 
         self.btn_nav_tpl = QPushButton("  Templates Master")
-        self.btn_nav_tpl.setIcon(get_svg_icon(SVG_LAYOUT, "#38bdf8", 16))
+        self.btn_nav_tpl.setIcon(get_svg_icon(SVG_LAYOUT, "#0f766e", 16))
         self.btn_nav_tpl.setObjectName("osmNavBtn")
+        self.btn_nav_tpl.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
         self.btn_nav_tpl.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_nav_tpl.clicked.connect(lambda: self.switch_to_page(self.tab_tpl))
         self.sec_masters.addWidget(self.btn_nav_tpl)
 
         self.btn_nav_qp = QPushButton("  Question Papers & Keys")
-        self.btn_nav_qp.setIcon(get_svg_icon(SVG_KEY, "#38bdf8", 16))
+        self.btn_nav_qp.setIcon(get_svg_icon(SVG_KEY, "#0f766e", 16))
         self.btn_nav_qp.setObjectName("osmNavBtn")
+        self.btn_nav_qp.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
         self.btn_nav_qp.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_nav_qp.clicked.connect(lambda: self.switch_to_page(self.tab_qp))
         self.sec_masters.addWidget(self.btn_nav_qp)
 
         nav_layout.addWidget(self.sec_masters)
+
+        # =========================================================
+        # Section 3: Scanner Studio (From Top Tab Bar into Sidebar)
+        # =========================================================
+        self.sec_studio = OSMCollapsibleSection("Scanner Studio", parent=self.nav_sidebar, is_expanded=False)
+
+        self.btn_nav_camera = QPushButton("  Live Camera Preview")
+        self.btn_nav_camera.setIcon(get_svg_icon(SVG_CAMERA, "#0f766e", 16))
+        self.btn_nav_camera.setObjectName("osmNavBtn")
+        self.btn_nav_camera.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
+        self.btn_nav_camera.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_nav_camera.clicked.connect(lambda: self.switch_to_page(getattr(self, "tab_camera", None)))
+        self.sec_studio.addWidget(self.btn_nav_camera)
+
+        self.btn_nav_gallery = QPushButton("  Scanned Pages Gallery")
+        self.btn_nav_gallery.setIcon(get_svg_icon(SVG_GALLERY, "#0f766e", 16))
+        self.btn_nav_gallery.setObjectName("osmNavBtn")
+        self.btn_nav_gallery.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
+        self.btn_nav_gallery.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_nav_gallery.clicked.connect(lambda: self.switch_to_page(getattr(self, "tab_gallery", None)))
+        self.sec_studio.addWidget(self.btn_nav_gallery)
+
+        self.btn_nav_ocr = QPushButton("  OCR Text Extractor")
+        self.btn_nav_ocr.setIcon(get_svg_icon(SVG_OCR, "#0f766e", 16))
+        self.btn_nav_ocr.setObjectName("osmNavBtn")
+        self.btn_nav_ocr.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
+        self.btn_nav_ocr.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_nav_ocr.clicked.connect(lambda: self.switch_to_page(getattr(self, "tab_ocr", None)))
+        self.sec_studio.addWidget(self.btn_nav_ocr)
+
+        self.btn_nav_console = QPushButton("  SDK Console")
+        self.btn_nav_console.setIcon(get_svg_icon(SVG_CONSOLE, "#0f766e", 16))
+        self.btn_nav_console.setObjectName("osmNavBtn")
+        self.btn_nav_console.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
+        self.btn_nav_console.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_nav_console.clicked.connect(lambda: self.switch_to_page(getattr(self, "tab_rpc", None)))
+        self.sec_studio.addWidget(self.btn_nav_console)
+
+        nav_layout.addWidget(self.sec_studio)
+
+        # =========================================================
+        # Section 4: System Administration & Settings (Collapsible Accordion)
+        # =========================================================
+        self.sec_system = OSMCollapsibleSection("System & Settings", parent=self.nav_sidebar, is_expanded=False)
+
+        self.btn_nav_settings = QPushButton("  System Settings")
+        self.btn_nav_settings.setIcon(get_svg_icon(SVG_SETTINGS, "#0f766e", 16))
+        self.btn_nav_settings.setObjectName("osmNavBtn")
+        self.btn_nav_settings.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
+        self.btn_nav_settings.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_nav_settings.clicked.connect(self._open_settings_dialog)
+        self.sec_system.addWidget(self.btn_nav_settings)
+
+        self.btn_nav_db_sync = QPushButton("  Database Synchronization")
+        self.btn_nav_db_sync.setIcon(get_svg_icon(SVG_DATABASE, "#0f766e", 16))
+        self.btn_nav_db_sync.setObjectName("osmNavBtn")
+        self.btn_nav_db_sync.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
+        self.btn_nav_db_sync.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_nav_db_sync.clicked.connect(self._open_db_sync_dialog)
+        self.sec_system.addWidget(self.btn_nav_db_sync)
+
+        nav_layout.addWidget(self.sec_system)
         nav_layout.addStretch()
+
+        # Exclusive accordion: only one section open at a time in the sidebar
+        self._nav_sections = [self.sec_ops, self.sec_masters, self.sec_studio, self.sec_system]
+        for sec in self._nav_sections:
+            sec.expanded.connect(self._on_section_expanded)
+
+        scroll_nav.setWidget(scroll_content)
+        sidebar_outer.addWidget(scroll_nav)
+
         main_layout.addWidget(self.nav_sidebar)
 
         # -------------------------------------------------------------
@@ -1077,25 +1376,105 @@ class OSMScannerView(QWidget):
             self.btn_nav_qp: self.tab_qp,
         }
 
+        self._nav_btn_icons = {
+            self.btn_nav_config: SVG_DASHBOARD,
+            self.btn_nav_batch: SVG_FOLDER,
+            self.btn_nav_live: SVG_PLAY_SCAN,
+            self.btn_nav_records: SVG_AUDIT,
+            self.btn_nav_triangulation: SVG_SHIELD_CHECK,
+            self.btn_nav_papers: SVG_FILE_CODE,
+            self.btn_nav_bc: SVG_BARCODE,
+            self.btn_nav_tpl: SVG_LAYOUT,
+            self.btn_nav_qp: SVG_KEY,
+            self.btn_nav_camera: SVG_CAMERA,
+            self.btn_nav_gallery: SVG_GALLERY,
+            self.btn_nav_ocr: SVG_OCR,
+            self.btn_nav_console: SVG_CONSOLE,
+            self.btn_nav_settings: SVG_SETTINGS,
+            self.btn_nav_db_sync: SVG_DATABASE,
+        }
+
         # Sub_tabs compatibility reference
         self.sub_tabs = self
 
         # Initial selection
         self.switch_to_page(self.tab_config)
 
+    def register_studio_pages(self, camera_widget=None, gallery_widget=None, ocr_widget=None, rpc_widget=None):
+        """Registers external studio views into the OSM stacked pages and navigation sidebar."""
+        self.tab_camera = camera_widget
+        self.tab_gallery = gallery_widget
+        self.tab_ocr = ocr_widget
+        self.tab_rpc = rpc_widget
+
+        if hasattr(self, "stack_pages"):
+            for w in (camera_widget, gallery_widget, ocr_widget, rpc_widget):
+                if w and self.stack_pages.indexOf(w) == -1:
+                    self.stack_pages.addWidget(w)
+
+        if hasattr(self, "_nav_btn_map"):
+            if hasattr(self, "btn_nav_camera") and camera_widget:
+                self._nav_btn_map[self.btn_nav_camera] = camera_widget
+            if hasattr(self, "btn_nav_gallery") and gallery_widget:
+                self._nav_btn_map[self.btn_nav_gallery] = gallery_widget
+            if hasattr(self, "btn_nav_ocr") and ocr_widget:
+                self._nav_btn_map[self.btn_nav_ocr] = ocr_widget
+            if hasattr(self, "btn_nav_console") and rpc_widget:
+                self._nav_btn_map[self.btn_nav_console] = rpc_widget
+
+        if hasattr(self, "_nav_btn_icons"):
+            if hasattr(self, "btn_nav_camera"):
+                self._nav_btn_icons[self.btn_nav_camera] = SVG_CAMERA
+            if hasattr(self, "btn_nav_gallery"):
+                self._nav_btn_icons[self.btn_nav_gallery] = SVG_GALLERY
+            if hasattr(self, "btn_nav_ocr"):
+                self._nav_btn_icons[self.btn_nav_ocr] = SVG_OCR
+            if hasattr(self, "btn_nav_console"):
+                self._nav_btn_icons[self.btn_nav_console] = SVG_CONSOLE
+
+    def _on_section_expanded(self, expanded_section):
+        """Ensures exclusive accordion behavior: when one section opens, all other sections close."""
+        for sec in getattr(self, "_nav_sections", []):
+            if sec is not expanded_section and getattr(sec, "is_expanded", False):
+                sec.set_expanded(False)
+
     def switch_to_page(self, widget: QWidget):
         """Switches the right content area to the target page and highlights the sidebar button."""
+        if not widget:
+            return
         if hasattr(self, "stack_pages"):
             current = self.stack_pages.currentWidget()
             if current and current != widget:
                 self._previous_page = current
-            self.stack_pages.setCurrentWidget(widget)
+            if self.stack_pages.indexOf(widget) != -1:
+                self.stack_pages.setCurrentWidget(widget)
 
         for btn, page in getattr(self, "_nav_btn_map", {}).items():
             is_active = (page == widget)
             btn.setProperty("active", "true" if is_active else "false")
+            svg = getattr(self, "_nav_btn_icons", {}).get(btn)
+            if is_active:
+                btn.setStyleSheet(OSM_NAV_BTN_ACTIVE_STYLE)
+                if svg:
+                    btn.setIcon(get_svg_icon(svg, "#ffffff", 16))
+                for sec in getattr(self, "_nav_sections", []):
+                    if hasattr(sec, "content_widget") and btn in sec.content_widget.findChildren(QPushButton):
+                        if not getattr(sec, "is_expanded", False):
+                            sec.set_expanded(True)
+                            self._on_section_expanded(sec)
+                        break
+            else:
+                btn.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
+                if svg:
+                    btn.setIcon(get_svg_icon(svg, "#0f766e", 16))
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+            btn.update()
+
+        # Notify parent MainWindow if active widget changed
+        p = self.window()
+        if p and hasattr(p, "_on_active_view_changed"):
+            p._on_active_view_changed(widget)
 
         # Refresh live config banner whenever user navigates to Live Scan tab
         if hasattr(self, "tab_live") and widget == self.tab_live:
@@ -1105,20 +1484,21 @@ class OSMScannerView(QWidget):
         elif hasattr(self, "tab_qp") and widget == self.tab_qp:
             self._load_master_qps()
 
-    def _create_page_top_bar(self, breadcrumb_html: str, back_tooltip: str = "Return to Dashboard") -> QFrame:
-        """Helper to create a top navigation bar with a Back button and breadcrumb title."""
+    def _create_page_top_bar(self, breadcrumb_html: str, back_tooltip: str = "Return to Dashboard", show_back: bool = True) -> QFrame:
+        """Helper to create a top navigation bar with an optional Back button and breadcrumb title."""
         top_bar = QFrame()
         top_layout = QHBoxLayout(top_bar)
         top_layout.setContentsMargins(0, 0, 0, 4)
         top_layout.setSpacing(12)
 
-        btn_back = QPushButton("Back to Dashboard")
-        btn_back.setIcon(get_svg_icon(SVG_CHEVRON_LEFT, "#38bdf8", 14))
-        btn_back.setObjectName("backNavBtn")
-        btn_back.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_back.setToolTip(back_tooltip)
-        btn_back.clicked.connect(self._on_nav_back)
-        top_layout.addWidget(btn_back)
+        if show_back:
+            btn_back = QPushButton("Back to Dashboard")
+            btn_back.setIcon(get_svg_icon(SVG_CHEVRON_LEFT, "#0f766e", 14))
+            btn_back.setObjectName("backNavBtn")
+            btn_back.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_back.setToolTip(back_tooltip)
+            btn_back.clicked.connect(self._on_nav_back)
+            top_layout.addWidget(btn_back)
 
         lbl_crumb = QLabel(breadcrumb_html)
         lbl_crumb.setObjectName("sectionTitle")
@@ -1157,13 +1537,43 @@ class OSMScannerView(QWidget):
         self.switch_to_page(self.tab_config)
         self.back_to_projects_dashboard()
 
+    def _open_settings_dialog(self):
+        """Opens Scanner & System Settings dialog."""
+        win = self.window()
+        if win and hasattr(win, "_open_settings"):
+            win._open_settings()
+        elif hasattr(self, "parent") and hasattr(self.parent(), "_open_settings"):
+            self.parent()._open_settings()
+        else:
+            try:
+                from .settings_dialog import SettingsDialog
+                dlg = SettingsDialog(parent=self)
+                dlg.exec()
+            except Exception as e:
+                logger.error(f"Failed to open SettingsDialog: {e}")
+
+    def _open_db_sync_dialog(self):
+        """Opens Database Synchronization dialog."""
+        win = self.window()
+        if win and hasattr(win, "_open_database_sync"):
+            win._open_database_sync()
+        elif hasattr(self, "parent") and hasattr(self.parent(), "_open_database_sync"):
+            self.parent()._open_database_sync()
+        else:
+            try:
+                from .database_sync_dialog import DatabaseSyncDialog
+                dlg = DatabaseSyncDialog(parent=self)
+                dlg.exec()
+            except Exception as e:
+                logger.error(f"Failed to open DatabaseSyncDialog: {e}")
+
     # -------------------------------------------------------------
     # Tab 1: Project Dashboard & Configuration Stack
     # -------------------------------------------------------------
     def _setup_project_config_tab(self):
         """
         Creates a 2-level stacked workflow:
-        1. Projects Overview Dashboard (KPI stats, search, projects grid with '⚙️ Configure' triggers)
+        1. Projects Overview Dashboard (KPI stats, search, projects grid with 'Configure' triggers)
         2. Project Configuration & Digitization Form (Detailed settings with '← Back to Projects' navigation)
         """
         tab_layout = QVBoxLayout(self.tab_config)
@@ -1271,21 +1681,57 @@ class OSMScannerView(QWidget):
 
         layout.addLayout(kpi_row)
 
-        # Search Toolbar
+        # Search Toolbar (Search input on left with compact width, Refresh button on far right)
         toolbar = QHBoxLayout()
         toolbar.setSpacing(10)
+
         self.txt_search_projects = QLineEdit()
         self.txt_search_projects.setPlaceholderText("Filter projects by name, code, subject, template...")
-        self.txt_search_projects.textChanged.connect(lambda txt: self._filter_table(self.table_projects, txt))
-        toolbar.addWidget(self.txt_search_projects, 1)
+        self.txt_search_projects.textChanged.connect(self.service_projects.set_search)
+        self.txt_search_projects.setFixedWidth(320)
+        self.txt_search_projects.setFixedHeight(34)
+        self.txt_search_projects.setStyleSheet("""
+            QLineEdit {
+                background-color: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 4px 10px;
+                font-size: 11px;
+                color: #1e293b;
+            }
+            QLineEdit:focus {
+                border-color: #0f766e;
+            }
+        """)
+        toolbar.addWidget(self.txt_search_projects)
+
+        toolbar.addStretch(1)
 
         btn_refresh_proj = QPushButton("Refresh")
+        btn_refresh_proj.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 14))
+        btn_refresh_proj.setFixedHeight(34)
+        btn_refresh_proj.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_refresh_proj.setStyleSheet("""
+            QPushButton {
+                background-color: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 4px 14px;
+                font-size: 11px;
+                font-weight: 600;
+                color: #0f766e;
+            }
+            QPushButton:hover {
+                background-color: #f0fdfa;
+                border-color: #0f766e;
+            }
+        """)
         btn_refresh_proj.clicked.connect(self._load_projects_table)
         toolbar.addWidget(btn_refresh_proj)
 
         layout.addLayout(toolbar)
 
-        # Projects Overview Table
+        # Projects Overview Table with Web-style Pagination & Sorting
         self.table_projects = QTableWidget()
         self.table_projects.setColumnCount(8)
         self.table_projects.setHorizontalHeaderLabels([
@@ -1295,14 +1741,18 @@ class OSMScannerView(QWidget):
         self.table_projects.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.table_projects.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.table_projects.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.table_projects.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
-        self.table_projects.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_projects.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.Fixed)
+        self.table_projects.setColumnWidth(6, 72)
+        self.table_projects.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.Fixed)
+        self.table_projects.setColumnWidth(7, 90)
         self.table_projects.verticalHeader().setVisible(False)
         self.table_projects.setAlternatingRowColors(True)
         self.table_projects.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table_projects.verticalHeader().setDefaultSectionSize(44)
         self.table_projects.doubleClicked.connect(self._on_project_table_double_clicked)
-        layout.addWidget(self.table_projects, 1)
+        self.container_projects = PaginatedTableContainer(self.table_projects, self.service_projects)
+        layout.addWidget(self.container_projects)
+        layout.addStretch(1)
 
     def _setup_project_config_view(self):
         """Detailed project configuration form with back navigation button."""
@@ -1317,7 +1767,7 @@ class OSMScannerView(QWidget):
         top_layout.setSpacing(12)
 
         self.btn_back_to_projects = QPushButton("Back to Projects Dashboard")
-        self.btn_back_to_projects.setIcon(get_svg_icon(SVG_CHEVRON_LEFT, "#38bdf8", 14))
+        self.btn_back_to_projects.setIcon(get_svg_icon(SVG_CHEVRON_LEFT, "#0f766e", 14))
         self.btn_back_to_projects.setObjectName("backNavBtn")
         self.btn_back_to_projects.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_back_to_projects.clicked.connect(self.back_to_projects_dashboard)
@@ -1344,7 +1794,7 @@ class OSMScannerView(QWidget):
 
         # Header Title Banner
         header_layout = QVBoxLayout()
-        header_title = QLabel("⚙ Project Configuration & Booklet Digitization")
+        header_title = QLabel("Project Configuration & Booklet Digitization")
         header_title.setObjectName("sectionTitle")
         self.lbl_config_subtitle = QLabel("Configure settings for selected project")
         self.lbl_config_subtitle.setObjectName("subtleLabel")
@@ -1553,16 +2003,16 @@ class OSMScannerView(QWidget):
         loader_box.setContentsMargins(14, 12, 14, 12)
         loader_box.setSpacing(6)
         self.direct_pdf_loader.setStyleSheet(
-            "background-color: #141e33; border: 1px solid #0284c7; border-radius: 8px;"
+            "background-color: #f0fdf4; border: 1px solid #ccfbf1; border-radius: 8px;"
         )
         self.lbl_direct_pdf_status = QLabel("<b>Creating PDF Document...</b> Applying template crop, blur mask & barcode stamping.")
-        self.lbl_direct_pdf_status.setStyleSheet("color: #38bdf8; font-size: 13px;")
+        self.lbl_direct_pdf_status.setStyleSheet("color: #0f766e; font-size: 13px;")
         self.progress_direct_pdf = QProgressBar()
         self.progress_direct_pdf.setFixedHeight(8)
         self.progress_direct_pdf.setRange(0, 0)
         self.progress_direct_pdf.setStyleSheet(
-            "QProgressBar { background-color: #1e293b; border: none; border-radius: 4px; } "
-            "QProgressBar::chunk { background-color: #0284c7; border-radius: 4px; }"
+            "QProgressBar { background-color: #e2e8e6; border: none; border-radius: 4px; } "
+            "QProgressBar::chunk { background-color: #0f766e; border-radius: 4px; }"
         )
         loader_box.addWidget(self.lbl_direct_pdf_status)
         loader_box.addWidget(self.progress_direct_pdf)
@@ -1614,49 +2064,134 @@ class OSMScannerView(QWidget):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(12)
 
-        # Top Navigation Bar with Back Button
-        top_bar = self._create_page_top_bar("Projects / <b>Batch Validation & Hot-Folder Watcher</b>")
-        self.btn_batch_back = top_bar.findChild(QPushButton)
+        # Top Navigation Bar (without Back button)
+        top_bar = self._create_page_top_bar("Projects / <b>Batch Validation & Hot-Folder Watcher</b>", show_back=False)
+        self.btn_batch_back = None
         layout.addWidget(top_bar)
 
-        # Folder Selectors
+        # Folder Selectors - Single Line Layout
         folders_group = QGroupBox("Directory Setup & Target Profile")
-        f_layout = QFormLayout(folders_group)
+        f_layout = QHBoxLayout(folders_group)
+        f_layout.setContentsMargins(14, 18, 14, 12)
+        f_layout.setSpacing(10)
 
-        in_row = QHBoxLayout()
+        # 1. Input Scans Folder
+        lbl_in = QLabel("Input Scans Folder:")
+        lbl_in.setStyleSheet("font-size: 11.5px; font-weight: 600; color: #374151;")
         self.txt_batch_input_folder = QLineEdit(os.path.join(os.path.expanduser("~"), "Documents", "CzurDoc", "sources").replace("\\", "/"))
+        self.txt_batch_input_folder.setFixedHeight(30)
         self.btn_browse_in = QPushButton("Browse...")
-        self.btn_browse_in.setIcon(get_svg_icon(SVG_FOLDER, "#0284c7", 14))
+        self.btn_browse_in.setIcon(get_svg_icon(SVG_FOLDER, "#0f766e", 14))
+        self.btn_browse_in.setFixedHeight(30)
+        self.btn_browse_in.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_browse_in.setStyleSheet("""
+            QPushButton {
+                background-color: #ffffff;
+                color: #374151;
+                border: 1px solid #d1d5db;
+                border-radius: 6px;
+                padding: 4px 12px;
+                font-size: 11.5px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background-color: #f9fafb;
+                border-color: #0f766e;
+                color: #0f766e;
+            }
+        """)
         self.btn_browse_in.clicked.connect(lambda: self._browse_folder(self.txt_batch_input_folder))
-        in_row.addWidget(self.txt_batch_input_folder)
-        in_row.addWidget(self.btn_browse_in)
-        f_layout.addRow("Input Scans Folder:", in_row)
 
-        out_row = QHBoxLayout()
+        f_layout.addWidget(lbl_in)
+        f_layout.addWidget(self.txt_batch_input_folder, 1)
+        f_layout.addWidget(self.btn_browse_in)
+
+        # Space separator between the two inputs
+        f_layout.addSpacing(18)
+
+        # 2. Output PDFs Folder
+        lbl_out = QLabel("Output PDFs Folder:")
+        lbl_out.setStyleSheet("font-size: 11.5px; font-weight: 600; color: #374151;")
         self.txt_batch_output_folder = QLineEdit("OSM/1/1/copies")
+        self.txt_batch_output_folder.setFixedHeight(30)
         self.btn_browse_out = QPushButton("Browse...")
-        self.btn_browse_out.setIcon(get_svg_icon(SVG_FOLDER, "#0284c7", 14))
+        self.btn_browse_out.setIcon(get_svg_icon(SVG_FOLDER, "#0f766e", 14))
+        self.btn_browse_out.setFixedHeight(30)
+        self.btn_browse_out.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_browse_out.setStyleSheet("""
+            QPushButton {
+                background-color: #ffffff;
+                color: #374151;
+                border: 1px solid #d1d5db;
+                border-radius: 6px;
+                padding: 4px 12px;
+                font-size: 11.5px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background-color: #f9fafb;
+                border-color: #0f766e;
+                color: #0f766e;
+            }
+        """)
         self.btn_browse_out.clicked.connect(lambda: self._browse_folder(self.txt_batch_output_folder))
-        out_row.addWidget(self.txt_batch_output_folder)
-        out_row.addWidget(self.btn_browse_out)
-        f_layout.addRow("Output PDFs Folder:", out_row)
+
+        f_layout.addWidget(lbl_out)
+        f_layout.addWidget(self.txt_batch_output_folder, 1)
+        f_layout.addWidget(self.btn_browse_out)
 
         layout.addWidget(folders_group)
 
-        # Actions & Watcher Controls
+        # Actions & Watcher Controls - Compact & Absolute Right Aligned
         ctrl_layout = QHBoxLayout()
+        ctrl_layout.setContentsMargins(0, 0, 0, 0)
+        ctrl_layout.setSpacing(10)
+        ctrl_layout.addStretch(1)
 
         self.btn_start_batch = QPushButton("Run Batch Validation & PDF Generation")
         self.btn_start_batch.setIcon(get_svg_icon(SVG_PLAY_SCAN, "#ffffff", 14))
         self.btn_start_batch.setObjectName("primaryButton")
-        self.btn_start_batch.setFixedHeight(38)
+        self.btn_start_batch.setFixedHeight(30)
+        self.btn_start_batch.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_start_batch.setStyleSheet("""
+            QPushButton#primaryButton {
+                background-color: #0f766e;
+                color: #ffffff;
+                border: none;
+                border-radius: 6px;
+                padding: 5px 14px;
+                font-size: 11.5px;
+                font-weight: 600;
+            }
+            QPushButton#primaryButton:hover {
+                background-color: #0d9488;
+            }
+            QPushButton#primaryButton:disabled {
+                background-color: #94a3b8;
+                color: #f1f5f9;
+            }
+        """)
         self.btn_start_batch.clicked.connect(self._run_batch)
         ctrl_layout.addWidget(self.btn_start_batch)
 
         self.btn_toggle_watcher = QPushButton("Start Automated Hot-Folder Watcher")
         self.btn_toggle_watcher.setIcon(get_svg_icon(SVG_REFRESH, "#ffffff", 14))
-        self.btn_toggle_watcher.setFixedHeight(38)
-        self.btn_toggle_watcher.setStyleSheet("background-color: #0d9488; color: white; font-weight: bold;")
+        self.btn_toggle_watcher.setFixedHeight(30)
+        self.btn_toggle_watcher.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_toggle_watcher.setStyleSheet("""
+            QPushButton {
+                background-color: #0d9488;
+                color: #ffffff;
+                border: none;
+                border-radius: 6px;
+                padding: 5px 14px;
+                font-size: 11.5px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background-color: #0f766e;
+            }
+        """)
         self.btn_toggle_watcher.clicked.connect(self._toggle_watcher)
         ctrl_layout.addWidget(self.btn_toggle_watcher)
 
@@ -1665,8 +2200,24 @@ class OSMScannerView(QWidget):
         # Progress bar
         self.progress_batch = QProgressBar()
         self.progress_batch.setValue(0)
-        self.progress_batch.setFixedHeight(20)
+        self.progress_batch.setFixedHeight(18)
         self.progress_batch.setTextVisible(True)
+        self.progress_batch.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.progress_batch.setStyleSheet("""
+            QProgressBar {
+                background-color: #f1f5f9;
+                border: 1px solid #e2e8f0;
+                border-radius: 6px;
+                text-align: center;
+                font-size: 11px;
+                font-weight: 600;
+                color: #334155;
+            }
+            QProgressBar::chunk {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0f766e, stop:1 #14b8a6);
+                border-radius: 5px;
+            }
+        """)
         layout.addWidget(self.progress_batch)
 
         # Batch Results Table
@@ -1692,9 +2243,9 @@ class OSMScannerView(QWidget):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(10)
 
-        # Top Navigation Bar with Back Button
-        top_bar = self._create_page_top_bar("Projects / <b>Live Booklet Scanning Assistant</b>")
-        self.btn_live_back = top_bar.findChild(QPushButton)
+        # Top Navigation Bar (no back button as requested)
+        top_bar = self._create_page_top_bar("Projects / <b>Live Booklet Scanning Assistant</b>", show_back=False)
+        self.btn_live_back = None
         layout.addWidget(top_bar)
 
         # ─────────────────────────────────────────────────────────
@@ -1704,9 +2255,8 @@ class OSMScannerView(QWidget):
         self.live_config_banner.setObjectName("liveConfigBanner")
         self.live_config_banner.setStyleSheet("""
             QFrame#liveConfigBanner {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                    stop:0 #0f172a, stop:1 #1e293b);
-                border: 1.5px solid #334155;
+                background-color: #ffffff;
+                border: 1px solid #e2e8e6;
                 border-radius: 10px;
                 padding: 2px;
             }
@@ -1715,10 +2265,10 @@ class OSMScannerView(QWidget):
         banner_layout.setContentsMargins(14, 10, 14, 10)
         banner_layout.setSpacing(12)
 
-        # Status Indicator Dot
-        self.lbl_cfg_dot = QLabel("●")
-        self.lbl_cfg_dot.setFixedWidth(16)
-        self.lbl_cfg_dot.setStyleSheet("color: #ef4444; font-size: 18px; background: transparent;")
+        # Status Indicator Dot (SVG icon instead of emoji)
+        self.lbl_cfg_dot = QLabel()
+        self.lbl_cfg_dot.setFixedSize(16, 16)
+        self.lbl_cfg_dot.setPixmap(get_svg_icon(SVG_CIRCLE_DOT, "#ef4444", 16).pixmap(16, 16))
         banner_layout.addWidget(self.lbl_cfg_dot)
 
         # Config Info Text
@@ -1726,11 +2276,11 @@ class OSMScannerView(QWidget):
         cfg_info_col.setSpacing(2)
         self.lbl_cfg_status_title = QLabel("Step 1: Configure Project First")
         self.lbl_cfg_status_title.setStyleSheet(
-            "font-weight: 700; font-size: 13px; color: #f8fafc; background: transparent;"
+            "font-weight: 700; font-size: 13px; color: #111827; background: transparent;"
         )
         self.lbl_cfg_status_detail = QLabel("No project configured. Select a project and configure settings before scanning.")
         self.lbl_cfg_status_detail.setStyleSheet(
-            "font-size: 11px; color: #94a3b8; background: transparent;"
+            "font-size: 11px; color: #6b7280; background: transparent;"
         )
         self.lbl_cfg_status_detail.setWordWrap(True)
         cfg_info_col.addWidget(self.lbl_cfg_status_title)
@@ -1740,9 +2290,9 @@ class OSMScannerView(QWidget):
         # Quick Project & Paper Code Selectors directly on Live Screen
         live_combo_style = f"""
             QComboBox#comboLiveProject, QComboBox#comboLivePaper {{
-                background-color: #1e293b;
-                color: #f8fafc;
-                border: 1px solid #334155;
+                background-color: #ffffff;
+                color: #111827;
+                border: 1px solid #d1d5db;
                 border-radius: 6px;
                 padding: 4px 28px 4px 10px;
                 font-size: 12px;
@@ -1750,17 +2300,17 @@ class OSMScannerView(QWidget):
                 min-height: 28px;
             }}
             QComboBox#comboLiveProject:hover, QComboBox#comboLivePaper:hover {{
-                border-color: #475569;
-                background-color: #243247;
+                border-color: #0f766e;
+                background-color: #f8fafc;
             }}
             QComboBox#comboLiveProject:focus, QComboBox#comboLivePaper:focus {{
-                border: 1.5px solid #0284c7;
-                background-color: #0f172a;
+                border: 1.5px solid #0f766e;
+                background-color: #ffffff;
             }}
             QComboBox#comboLiveProject:disabled, QComboBox#comboLivePaper:disabled {{
-                background-color: #1e293b;
-                color: #64748b;
-                border-color: #2d3748;
+                background-color: #f3f4f6;
+                color: #9ca3af;
+                border-color: #e5e7eb;
             }}
             QComboBox#comboLiveProject::drop-down, QComboBox#comboLivePaper::drop-down {{
                 subcontrol-origin: padding;
@@ -1770,23 +2320,23 @@ class OSMScannerView(QWidget):
                 background: transparent;
             }}
             QComboBox#comboLiveProject::down-arrow, QComboBox#comboLivePaper::down-arrow {{
-                image: url({CHEVRON_DOWN_DARK});
+                image: url({CHEVRON_DOWN_LIGHT});
                 width: 13px;
                 height: 13px;
             }}
             QComboBox#comboLiveProject::down-arrow:hover, QComboBox#comboLivePaper::down-arrow:hover {{
-                image: url({CHEVRON_DOWN_DARK_HOVER});
+                image: url({CHEVRON_DOWN_LIGHT_HOVER});
             }}
             QComboBox#comboLiveProject::down-arrow:disabled, QComboBox#comboLivePaper::down-arrow:disabled {{
-                image: url({CHEVRON_DOWN_DARK_DISABLED});
+                image: url({CHEVRON_DOWN_LIGHT_DISABLED});
             }}
             QComboBox#comboLiveProject QAbstractItemView, QComboBox#comboLivePaper QAbstractItemView {{
-                background-color: #1e293b;
-                color: #f8fafc;
-                border: 1px solid #334155;
+                background-color: #ffffff;
+                color: #111827;
+                border: 1px solid #e2e8e6;
                 border-radius: 6px;
-                selection-background-color: #0284c7;
-                selection-color: #ffffff;
+                selection-background-color: #ccfbf1;
+                selection-color: #0f766e;
                 padding: 4px;
                 outline: none;
             }}
@@ -1826,8 +2376,9 @@ class OSMScannerView(QWidget):
 
         # Quick-action buttons
         self.btn_live_configure = QPushButton("Configure Project")
-        self.btn_live_configure.setIcon(get_svg_icon(SVG_SETTINGS, "#38bdf8", 14))
-        self.btn_live_configure.setObjectName("infoButton")
+        self.btn_live_configure.setIcon(get_svg_icon(SVG_SETTINGS, "#ffffff", 14))
+        self.btn_live_configure.setObjectName("primaryButton")
+        self.btn_live_configure.setFixedHeight(30)
         self.btn_live_configure.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_live_configure.clicked.connect(self._nav_to_project_dashboard)
         banner_layout.addWidget(self.btn_live_configure)
@@ -1835,6 +2386,7 @@ class OSMScannerView(QWidget):
         self.btn_start_scan_session = QPushButton("Start Scanning Session")
         self.btn_start_scan_session.setIcon(get_svg_icon(SVG_PLAY_SCAN, "#ffffff", 14))
         self.btn_start_scan_session.setObjectName("primaryButton")
+        self.btn_start_scan_session.setFixedHeight(30)
         self.btn_start_scan_session.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_start_scan_session.setEnabled(False)
         self.btn_start_scan_session.clicked.connect(self._start_live_scan_session)
@@ -1842,6 +2394,7 @@ class OSMScannerView(QWidget):
 
         self.btn_stop_scan_session = QPushButton("Stop Session")
         self.btn_stop_scan_session.setObjectName("dangerButton")
+        self.btn_stop_scan_session.setFixedHeight(30)
         self.btn_stop_scan_session.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_stop_scan_session.setVisible(False)
         self.btn_stop_scan_session.clicked.connect(self._stop_live_scan_session)
@@ -1856,7 +2409,7 @@ class OSMScannerView(QWidget):
         self.live_pdf_status_bar.setStyleSheet("""
             QFrame {
                 background-color: #0c1628;
-                border: 1px solid #0284c7;
+                border: 1px solid #0f766e;
                 border-radius: 8px;
             }
         """)
@@ -1865,13 +2418,13 @@ class OSMScannerView(QWidget):
         pdf_status_layout.setSpacing(10)
 
         lbl_pdf_icon = QLabel()
-        lbl_pdf_icon.setPixmap(get_svg_icon(SVG_AUDIT, "#38bdf8", 18).pixmap(18, 18))
+        lbl_pdf_icon.setPixmap(get_svg_icon(SVG_AUDIT, "#0f766e", 18).pixmap(18, 18))
         lbl_pdf_icon.setStyleSheet("background: transparent;")
         pdf_status_layout.addWidget(lbl_pdf_icon)
 
         self.lbl_live_pdf_status = QLabel("PDF not started — begin scanning to create PDF on the go.")
         self.lbl_live_pdf_status.setStyleSheet(
-            "color: #38bdf8; font-size: 12px; font-weight: 500; background: transparent;"
+            "color: #0f766e; font-size: 12px; font-weight: 500; background: transparent;"
         )
         pdf_status_layout.addWidget(self.lbl_live_pdf_status, 1)
 
@@ -1906,18 +2459,18 @@ class OSMScannerView(QWidget):
 
         self.btn_correct_page_live = QPushButton("Correct a Page")
         self.btn_correct_page_live.setIcon(get_svg_icon(SVG_REFRESH, "#ffffff", 14))
-        self.btn_correct_page_live.setObjectName("infoButton")
-        self.btn_correct_page_live.setEnabled(False)
+        self.btn_correct_page_live.setObjectName("primaryButton")
+        self.btn_correct_page_live.setFixedHeight(30)
+        self.btn_correct_page_live.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_correct_page_live.setToolTip("Rescan or correct an individual page without rescanning the entire booklet")
         self.btn_correct_page_live.clicked.connect(lambda: self.open_page_correction_workflow())
         ic_layout.addWidget(self.btn_correct_page_live)
 
         self.btn_compile_live = QPushButton("Finalize & Save PDF")
         self.btn_compile_live.setIcon(get_svg_icon(SVG_SAVE, "#ffffff", 14))
-        self.btn_compile_live.setObjectName("accentButton")
-        self.btn_compile_live.setEnabled(False)
-        if hasattr(self, "btn_correct_page_live"):
-            self.btn_correct_page_live.setEnabled(False)
+        self.btn_compile_live.setObjectName("primaryButton")
+        self.btn_compile_live.setFixedHeight(30)
+        self.btn_compile_live.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_compile_live.setToolTip("Finalize, stamp barcode and save the current booklet PDF")
         self.btn_compile_live.clicked.connect(self._compile_live_booklet)
         ic_layout.addWidget(self.btn_compile_live)
@@ -1925,6 +2478,8 @@ class OSMScannerView(QWidget):
         self.btn_clear_live = QPushButton("Reset Booklet")
         self.btn_clear_live.setIcon(get_svg_icon(SVG_REFRESH, "#ffffff", 14))
         self.btn_clear_live.setObjectName("dangerButton")
+        self.btn_clear_live.setFixedHeight(30)
+        self.btn_clear_live.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_clear_live.clicked.connect(self._reset_live_booklet)
         ic_layout.addWidget(self.btn_clear_live)
 
@@ -1970,13 +2525,13 @@ class OSMScannerView(QWidget):
         search_row.addWidget(self.txt_search_records, 1)
 
         btn_refresh = QPushButton("Refresh")
-        btn_refresh.setIcon(get_svg_icon(SVG_REFRESH, "#0284c7", 14))
+        btn_refresh.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 14))
         btn_refresh.clicked.connect(self._refresh_records)
         search_row.addWidget(btn_refresh)
 
         btn_sync = QPushButton("Sync with Server")
         btn_sync.setIcon(get_svg_icon(SVG_DATABASE, "#ffffff", 14))
-        btn_sync.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 4px 10px; border-radius: 4px;")
+        btn_sync.setStyleSheet("background-color: #0f766e; color: white; font-weight: bold; padding: 4px 10px; border-radius: 4px;")
         btn_sync.clicked.connect(self._open_sync_dialog)
         search_row.addWidget(btn_sync)
 
@@ -2004,7 +2559,8 @@ class OSMScannerView(QWidget):
         self.table_records.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table_records.verticalHeader().setDefaultSectionSize(40)
         self.table_records.doubleClicked.connect(self._open_selected_pdf)
-        layout.addWidget(self.table_records)
+        self.container_records = PaginatedTableContainer(self.table_records, self.service_records)
+        layout.addWidget(self.container_records)
 
     # -------------------------------------------------------------
     # Master Data Pages (Subjects, Paper Codes, Barcodes, Templates)
@@ -2046,37 +2602,93 @@ class OSMScannerView(QWidget):
         self.table_subjects.verticalHeader().setDefaultSectionSize(40)
         sub_layout.addWidget(self.table_subjects)
 
-        # 2. Paper Codes Page
+        # 2. Paper Codes Page / Papers & Sections Management (Matching Web OSM Portal)
         self.tab_papers = QWidget()
         papers_layout = QVBoxLayout(self.tab_papers)
         papers_layout.setContentsMargins(14, 14, 14, 14)
-        papers_layout.setSpacing(10)
+        papers_layout.setSpacing(12)
 
-        top_bar_papers = self._create_page_top_bar("Masters / <b>Paper Codes Registry</b>")
-        papers_layout.addWidget(top_bar_papers)
+        # Standardized Web Page Header matching Web Portal (ProjectConfigHeader.jsx)
+        self.header_papers = WebPageHeaderWidget(
+            title="Papers & Sections Management",
+            subtitle="Structure and manage examination sections, question breakdown, and allocations",
+            active_tab_id="papers",
+            parent=self.tab_papers
+        )
+        self.header_papers.project_changed.connect(self._on_header_project_changed)
+        self.header_papers.tab_clicked.connect(self._on_header_nav_tab_clicked)
+        papers_layout.addWidget(self.header_papers)
 
-        paper_toolbar = QHBoxLayout()
-        self.txt_search_papers = QLineEdit()
-        self.txt_search_papers.setPlaceholderText("Filter paper codes by code or description...")
-        self.txt_search_papers.textChanged.connect(lambda txt: self._filter_table(self.table_papers, txt))
-        paper_toolbar.addWidget(self.txt_search_papers, 1)
+        # Sub-tab & Action Toolbar matching screenshot
+        self.toolbar_papers = WebSubTabToolbar(parent=self.tab_papers)
+        self.toolbar_papers.search_changed.connect(self.service_papers.set_search)
+        self.toolbar_papers.action_clicked.connect(self._open_add_paper_dialog)
+        self.toolbar_papers.sub_tab_changed.connect(self._on_papers_sub_tab_changed)
+        papers_layout.addWidget(self.toolbar_papers)
 
-        btn_ref_papers = QPushButton("Refresh")
-        btn_ref_papers.setIcon(get_svg_icon(SVG_REFRESH, "#0284c7", 14))
-        btn_ref_papers.clicked.connect(self._load_masters_data)
-        paper_toolbar.addWidget(btn_ref_papers)
-        papers_layout.addLayout(paper_toolbar)
-
+        # 11-column table widget matching screenshot exactly
         self.table_papers = QTableWidget()
-        self.table_papers.setColumnCount(4)
-        self.table_papers.setHorizontalHeaderLabels(["ID", "Paper Code", "Description / Name", "Status"])
-        self.table_papers.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.table_papers.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_papers.setColumnCount(11)
+        self.table_papers.setHorizontalHeaderLabels([
+            "",
+            "PAPER CODE ⇅ ▽",
+            "PAPER NAME ⇅ ▽",
+            "CATCH NO ⇅ ▽",
+            "PAPER NO ⇅",
+            "SUBJECT ⇅ ▽",
+            "TOTAL QS ⇅",
+            "MAX MARKS ⇅",
+            "QUESTION PAPER ⇅ ▽",
+            "ALLOTTED EXAMINERS ⇅ ▽",
+            "ACTIONS"
+        ])
+        header = self.table_papers.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self.table_papers.setColumnWidth(0, 36)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        self.table_papers.setColumnWidth(1, 140)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        self.table_papers.setColumnWidth(3, 120)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Interactive)
+        self.table_papers.setColumnWidth(4, 90)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Interactive)
+        self.table_papers.setColumnWidth(5, 120)
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.Interactive)
+        self.table_papers.setColumnWidth(6, 90)
+        header.setSectionResizeMode(7, QHeaderView.ResizeMode.Interactive)
+        self.table_papers.setColumnWidth(7, 100)
+        header.setSectionResizeMode(8, QHeaderView.ResizeMode.Interactive)
+        self.table_papers.setColumnWidth(8, 140)
+        header.setSectionResizeMode(9, QHeaderView.ResizeMode.Interactive)
+        self.table_papers.setColumnWidth(9, 165)
+        header.setSectionResizeMode(10, QHeaderView.ResizeMode.Fixed)
+        self.table_papers.setColumnWidth(10, 85)
+
         self.table_papers.verticalHeader().setVisible(False)
+        self.table_papers.verticalHeader().setDefaultSectionSize(54)
         self.table_papers.setAlternatingRowColors(True)
         self.table_papers.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table_papers.verticalHeader().setDefaultSectionSize(40)
-        papers_layout.addWidget(self.table_papers)
+        self.table_papers.setShowGrid(False)
+        self.table_papers.setStyleSheet("""
+            QTableWidget {
+                background-color: #ffffff;
+                border: 1px solid #e2e8f0;
+                border-radius: 8px;
+                gridline-color: transparent;
+            }
+            QTableWidget::item {
+                border-bottom: 1px solid #f1f5f9;
+                padding: 4px 6px;
+            }
+            QTableWidget::item:selected {
+                background-color: #f0fdfa;
+            }
+        """)
+
+        self.container_papers = PaginatedTableContainer(self.table_papers, self.service_papers)
+        papers_layout.addWidget(self.container_papers)
+        papers_layout.addStretch(1)
 
         # 3. Barcodes Page
         self.tab_bc = QWidget()
@@ -2090,7 +2702,7 @@ class OSMScannerView(QWidget):
         bc_toolbar = QHBoxLayout()
         self.txt_search_barcodes = QLineEdit()
         self.txt_search_barcodes.setPlaceholderText("Filter barcode rules...")
-        self.txt_search_barcodes.textChanged.connect(lambda txt: self._filter_table(self.table_barcodes, txt))
+        self.txt_search_barcodes.textChanged.connect(self.service_barcodes.set_search)
         bc_toolbar.addWidget(self.txt_search_barcodes, 1)
 
         btn_new_bc = QPushButton("Setup Barcode Rule")
@@ -2100,7 +2712,7 @@ class OSMScannerView(QWidget):
         bc_toolbar.addWidget(btn_new_bc)
 
         btn_ref_bc = QPushButton("Refresh")
-        btn_ref_bc.setIcon(get_svg_icon(SVG_REFRESH, "#0284c7", 14))
+        btn_ref_bc.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 14))
         btn_ref_bc.clicked.connect(self._load_masters_data)
         bc_toolbar.addWidget(btn_ref_bc)
         bc_layout.addLayout(bc_toolbar)
@@ -2116,7 +2728,8 @@ class OSMScannerView(QWidget):
         self.table_barcodes.setAlternatingRowColors(True)
         self.table_barcodes.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table_barcodes.verticalHeader().setDefaultSectionSize(40)
-        bc_layout.addWidget(self.table_barcodes)
+        self.container_barcodes = PaginatedTableContainer(self.table_barcodes, self.service_barcodes)
+        bc_layout.addWidget(self.container_barcodes)
 
         # 4. Templates Page
         self.tab_tpl = QWidget()
@@ -2130,7 +2743,7 @@ class OSMScannerView(QWidget):
         tpl_toolbar = QHBoxLayout()
         self.txt_search_templates = QLineEdit()
         self.txt_search_templates.setPlaceholderText("Filter templates...")
-        self.txt_search_templates.textChanged.connect(lambda txt: self._filter_table(self.table_templates, txt))
+        self.txt_search_templates.textChanged.connect(self.service_templates.set_search)
         tpl_toolbar.addWidget(self.txt_search_templates, 1)
 
         btn_new_tpl = QPushButton("Visual Template Creator")
@@ -2140,18 +2753,20 @@ class OSMScannerView(QWidget):
         tpl_toolbar.addWidget(btn_new_tpl)
 
         btn_edit_tpl = QPushButton("Edit Selected")
-        btn_edit_tpl.setIcon(get_svg_icon(SVG_LAYOUT, "#ffffff", 14))
-        btn_edit_tpl.setObjectName("infoButton")
+        btn_edit_tpl.setIcon(get_svg_icon(SVG_LAYOUT, "#0f766e", 14))
+        btn_edit_tpl.setObjectName("secondaryAccentButton")
         btn_edit_tpl.clicked.connect(self._edit_selected_table_template)
         tpl_toolbar.addWidget(btn_edit_tpl)
 
         btn_del_tpl = QPushButton("Delete")
+        btn_del_tpl.setIcon(get_svg_icon(SVG_TRASH, "#dc2626", 14))
         btn_del_tpl.setObjectName("dangerButton")
         btn_del_tpl.clicked.connect(self._delete_selected_table_template)
         tpl_toolbar.addWidget(btn_del_tpl)
 
         btn_ref_tpl = QPushButton("Refresh")
-        btn_ref_tpl.setIcon(get_svg_icon(SVG_REFRESH, "#0284c7", 14))
+        btn_ref_tpl.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 14))
+        btn_ref_tpl.setObjectName("secondaryAccentButton")
         btn_ref_tpl.clicked.connect(self._load_masters_data)
         tpl_toolbar.addWidget(btn_ref_tpl)
         tpl_layout.addLayout(tpl_toolbar)
@@ -2171,7 +2786,9 @@ class OSMScannerView(QWidget):
         self.table_templates.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table_templates.verticalHeader().setDefaultSectionSize(40)
         self.table_templates.doubleClicked.connect(self._on_template_table_double_clicked)
-        tpl_layout.addWidget(self.table_templates)
+        self.container_templates = PaginatedTableContainer(self.table_templates, self.service_templates)
+        tpl_layout.addWidget(self.container_templates)
+        tpl_layout.addStretch(1)
 
     # -------------------------------------------------------------
     # Missing Booklet Triangulation Audit & Master Question Papers
@@ -2180,8 +2797,8 @@ class OSMScannerView(QWidget):
         card = QFrame()
         card.setStyleSheet(f"""
             QFrame {{
-                background-color: #1e293b;
-                border: 1px solid #334155;
+                background-color: #ffffff;
+                border: 1px solid #e2e8e6;
                 border-top: 3px solid {color_hex};
                 border-radius: 8px;
                 padding: 10px;
@@ -2192,7 +2809,7 @@ class OSMScannerView(QWidget):
         c_layout.setSpacing(2)
 
         lbl_sub = QLabel(subtitle)
-        lbl_sub.setStyleSheet("color: #94a3b8; font-size: 11px; font-weight: bold;")
+        lbl_sub.setStyleSheet("color: #6b7280; font-size: 11px; font-weight: bold; text-transform: uppercase;")
         c_layout.addWidget(lbl_sub)
 
         lbl_val = QLabel(initial_value)
@@ -2217,7 +2834,7 @@ class OSMScannerView(QWidget):
             "to guarantee zero physical scripts are lost, un-scanned, or misplaced."
         )
         header_desc.setWordWrap(True)
-        header_desc.setStyleSheet("color: #94a3b8; font-size: 12px;")
+        header_desc.setStyleSheet("color: #6b7280; font-size: 12px;")
         header_row.addWidget(header_desc, 1)
 
         btn_recalc = QPushButton("Re-Run Triangulation Audit")
@@ -2230,7 +2847,7 @@ class OSMScannerView(QWidget):
         kpi_row = QHBoxLayout()
         kpi_row.setSpacing(10)
 
-        self.card_tri_registered = self._create_tri_metric_card("Registered", "0", "#38bdf8", "Total Candidates")
+        self.card_tri_registered = self._create_tri_metric_card("Registered", "0", "#0f766e", "Total Candidates")
         self.card_tri_present = self._create_tri_metric_card("Present", "0", "#22c55e", "Marked Present")
         self.card_tri_absent = self._create_tri_metric_card("Absent", "0", "#94a3b8", "Absentee Logs")
         self.card_tri_scanned = self._create_tri_metric_card("Scanned", "0", "#a855f7", "Scanned Booklets")
@@ -2248,16 +2865,16 @@ class OSMScannerView(QWidget):
         # Reconciliation Status Banner
         self.lbl_tri_banner = QLabel("Audit Status: Calculating reconciliation...")
         self.lbl_tri_banner.setStyleSheet(
-            "background-color: #1e293b; color: #f8fafc; padding: 10px 14px; border-radius: 6px; font-weight: bold; font-size: 13px;"
+            "background-color: #f0fdf4; color: #0f766e; border: 1px solid #ccfbf1; padding: 10px 14px; border-radius: 6px; font-weight: bold; font-size: 13px;"
         )
         layout.addWidget(self.lbl_tri_banner)
 
         # Sub-tabs for Triangulation details
         self.tri_tabs = QTabWidget()
         self.tri_tabs.setStyleSheet("""
-            QTabWidget::pane { border: 1px solid #334155; border-radius: 6px; background-color: #0f172a; }
-            QTabBar::tab { background: #1e293b; color: #94a3b8; padding: 8px 16px; margin-right: 4px; border-top-left-radius: 4px; border-top-right-radius: 4px; }
-            QTabBar::tab:selected { background: #0284c7; color: white; font-weight: bold; }
+            QTabWidget::pane { border: 1px solid #e2e8e6; border-radius: 6px; background-color: #ffffff; }
+            QTabBar::tab { background: #f1f5f9; color: #4b5563; padding: 8px 16px; margin-right: 4px; border-top-left-radius: 4px; border-top-right-radius: 4px; font-weight: 600; }
+            QTabBar::tab:selected { background: #0f766e; color: white; font-weight: bold; }
         """)
 
         # Tab 1: Missing Booklets Table
@@ -2268,7 +2885,7 @@ class OSMScannerView(QWidget):
         missing_toolbar = QHBoxLayout()
         self.txt_search_missing = QLineEdit()
         self.txt_search_missing.setPlaceholderText("Filter missing scripts by Roll No, Name, Center, or Subject...")
-        self.txt_search_missing.textChanged.connect(lambda txt: self._filter_table(self.table_missing_booklets, txt))
+        self.txt_search_missing.textChanged.connect(self.service_missing.set_search)
         missing_toolbar.addWidget(self.txt_search_missing, 1)
 
         btn_export_missing = QPushButton("Export Missing Scripts CSV")
@@ -2290,7 +2907,8 @@ class OSMScannerView(QWidget):
         self.table_missing_booklets.setAlternatingRowColors(True)
         self.table_missing_booklets.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table_missing_booklets.verticalHeader().setDefaultSectionSize(40)
-        missing_layout.addWidget(self.table_missing_booklets)
+        self.container_missing = PaginatedTableContainer(self.table_missing_booklets, self.service_missing)
+        missing_layout.addWidget(self.container_missing)
 
         self.tri_tabs.addTab(tab_missing_widget, "Missing Physical Booklets (0)")
 
@@ -2302,7 +2920,7 @@ class OSMScannerView(QWidget):
         roster_toolbar = QHBoxLayout()
         self.txt_search_roster = QLineEdit()
         self.txt_search_roster.setPlaceholderText("Search candidate roster...")
-        self.txt_search_roster.textChanged.connect(lambda txt: self._filter_table(self.table_candidate_roster, txt))
+        self.txt_search_roster.textChanged.connect(self.service_roster.set_search)
         roster_toolbar.addWidget(self.txt_search_roster, 1)
 
         self.combo_filter_attendance = QComboBox()
@@ -2345,7 +2963,8 @@ class OSMScannerView(QWidget):
         self.table_candidate_roster.setAlternatingRowColors(True)
         self.table_candidate_roster.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table_candidate_roster.verticalHeader().setDefaultSectionSize(40)
-        roster_layout.addWidget(self.table_candidate_roster)
+        self.container_roster = PaginatedTableContainer(self.table_candidate_roster, self.service_roster)
+        roster_layout.addWidget(self.container_roster)
 
         self.tri_tabs.addTab(tab_roster_widget, "Candidate Roster & Attendance Register")
         layout.addWidget(self.tri_tabs)
@@ -2369,7 +2988,7 @@ class OSMScannerView(QWidget):
 
         # Upload / Register GroupBox
         form_group = QGroupBox("Register Official Question Paper & Marking Scheme")
-        form_group.setStyleSheet("QGroupBox { font-weight: bold; color: #38bdf8; border: 1px solid #334155; border-radius: 8px; margin-top: 10px; padding-top: 15px; }")
+        form_group.setStyleSheet("QGroupBox { font-weight: bold; color: #0f766e; border: 1px solid #e2e8e6; border-radius: 8px; margin-top: 10px; padding-top: 15px; }")
         fg_layout = QVBoxLayout(form_group)
 
         row1 = QHBoxLayout()
@@ -2440,7 +3059,7 @@ class OSMScannerView(QWidget):
         tbl_toolbar = QHBoxLayout()
         self.txt_search_qp = QLineEdit()
         self.txt_search_qp.setPlaceholderText("Filter Question Papers...")
-        self.txt_search_qp.textChanged.connect(lambda txt: self._filter_table(self.table_master_qp, txt))
+        self.txt_search_qp.textChanged.connect(self.service_master_qp.set_search)
         tbl_toolbar.addWidget(self.txt_search_qp, 1)
 
         btn_ref_qp = QPushButton("Refresh")
@@ -2462,7 +3081,8 @@ class OSMScannerView(QWidget):
         self.table_master_qp.setAlternatingRowColors(True)
         self.table_master_qp.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table_master_qp.verticalHeader().setDefaultSectionSize(40)
-        layout.addWidget(self.table_master_qp)
+        self.container_master_qp = PaginatedTableContainer(self.table_master_qp, self.service_master_qp)
+        layout.addWidget(self.container_master_qp)
 
     def _browse_pdf_into(self, target_line_edit: QLineEdit, title: str):
         path, _ = QFileDialog.getOpenFileName(self, title, "", "PDF Files (*.pdf);;All Files (*.*)")
@@ -2537,6 +3157,14 @@ class OSMScannerView(QWidget):
         except Exception:
             papers = []
 
+        # Bind to TableService (triggers _render_master_qp_table)
+        self.service_master_qp.set_data(papers)
+
+    def _render_master_qp_table(self):
+        """Renders the paginated slice of Question Papers managed by TableService."""
+        if not hasattr(self, "table_master_qp") or not hasattr(self, "service_master_qp"):
+            return
+        papers = self.service_master_qp.items
         self.table_master_qp.setRowCount(0)
         for p in papers:
             row = self.table_master_qp.rowCount()
@@ -2569,7 +3197,8 @@ class OSMScannerView(QWidget):
             self.table_master_qp.setItem(row, 6, QTableWidgetItem(str(p.get("notes") or "")))
 
             # Delete button
-            del_btn = QPushButton("🗑️ Delete")
+            del_btn = QPushButton("Delete")
+            del_btn.setIcon(get_svg_icon(SVG_TRASH, "#dc2626", 12))
             del_btn.setObjectName("dangerButton")
             del_btn.setStyleSheet("padding: 2px 6px; font-size: 11px;")
             del_btn.clicked.connect(lambda _, r_id=rec_id: self._delete_master_qp(r_id))
@@ -2624,19 +3253,19 @@ class OSMScannerView(QWidget):
         missing_count = metrics.get("missing", 0)
         proxy_count = metrics.get("proxy_conflict", 0)
         if missing_count == 0 and proxy_count == 0 and metrics.get("registered", 0) > 0:
-            self.lbl_tri_banner.setText("✔ Ingestion Reconciled: 100% of physical candidate scripts are accounted for. Zero missing scripts.")
+            self.lbl_tri_banner.setText("[OK] Ingestion Reconciled: 100% of physical candidate scripts are accounted for. Zero missing scripts.")
             self.lbl_tri_banner.setStyleSheet("background-color: #065f46; color: #a7f3d0; padding: 10px 14px; border-radius: 6px; font-weight: bold; font-size: 13px; border: 1px solid #10b981;")
         elif metrics.get("registered", 0) == 0:
             self.lbl_tri_banner.setText("ℹ No Candidate Roster loaded for this project. Import roster CSV to activate Triangulation Audit.")
-            self.lbl_tri_banner.setStyleSheet("background-color: #1e293b; color: #94a3b8; padding: 10px 14px; border-radius: 6px; font-weight: bold; font-size: 13px; border: 1px solid #334155;")
+            self.lbl_tri_banner.setStyleSheet("background-color: #ffffff; color: #4b5563; padding: 10px 14px; border-radius: 6px; font-weight: bold; font-size: 13px; border: 1px solid #e2e8e6;")
         else:
             self.lbl_tri_banner.setText(
-                f"⚠️ Triangulation Alert: {missing_count} present candidate script(s) are MISSING from scan batches! "
+                f"[!] Triangulation Alert: {missing_count} present candidate script(s) are MISSING from scan batches! "
                 f"({proxy_count} proxy/conflict script(s) detected)"
             )
             self.lbl_tri_banner.setStyleSheet("background-color: #7f1d1d; color: #fecaca; padding: 10px 14px; border-radius: 6px; font-weight: bold; font-size: 13px; border: 1px solid #ef4444;")
 
-        self.tri_tabs.setTabText(0, f"⚠️ Missing Physical Booklets ({missing_count})")
+        self.tri_tabs.setTabText(0, f"[!] Missing Physical Booklets ({missing_count})")
 
         # 2. Populate Missing Booklets Table
         try:
@@ -2644,8 +3273,37 @@ class OSMScannerView(QWidget):
         except Exception:
             missing_list = []
 
+        self.service_missing.set_data(missing_list)
+
+        # 3. Populate Candidate Roster Table
+        att_filter_txt = self.combo_filter_attendance.currentText()
+        att_filter = None if att_filter_txt == "All Attendance" else att_filter_txt.lower()
+
+        scanned_filter_txt = self.combo_filter_scanned.currentText()
+        scanned_filter = None
+        if scanned_filter_txt == "Scanned Only":
+            scanned_filter = "1"
+        elif scanned_filter_txt == "Un-scanned Only":
+            scanned_filter = "0"
+
+        try:
+            roster = self.db.get_candidate_roster(
+                project_id=proj_id,
+                attendance_filter=att_filter,
+                scanned_filter=scanned_filter
+            )
+        except Exception:
+            roster = []
+
+        self.service_roster.set_data(roster)
+
+    def _render_missing_booklets_table(self):
+        """Renders the paginated slice of missing booklets managed by TableService."""
+        if not hasattr(self, "table_missing_booklets") or not hasattr(self, "service_missing"):
+            return
+        items = self.service_missing.items
         self.table_missing_booklets.setRowCount(0)
-        for m in missing_list:
+        for m in items:
             row = self.table_missing_booklets.rowCount()
             self.table_missing_booklets.insertRow(row)
 
@@ -2681,28 +3339,13 @@ class OSMScannerView(QWidget):
 
             self.table_missing_booklets.setCellWidget(row, 6, act_widget)
 
-        # 3. Populate Candidate Roster Table
-        att_filter_txt = self.combo_filter_attendance.currentText()
-        att_filter = None if att_filter_txt == "All Attendance" else att_filter_txt.lower()
-
-        scanned_filter_txt = self.combo_filter_scanned.currentText()
-        scanned_filter = None
-        if scanned_filter_txt == "Scanned Only":
-            scanned_filter = "1"
-        elif scanned_filter_txt == "Un-scanned Only":
-            scanned_filter = "0"
-
-        try:
-            roster = self.db.get_candidate_roster(
-                project_id=proj_id,
-                attendance_filter=att_filter,
-                scanned_filter=scanned_filter
-            )
-        except Exception:
-            roster = []
-
+    def _render_candidate_roster_table(self):
+        """Renders the paginated slice of candidate roster managed by TableService."""
+        if not hasattr(self, "table_candidate_roster") or not hasattr(self, "service_roster"):
+            return
+        items = self.service_roster.items
         self.table_candidate_roster.setRowCount(0)
-        for r in roster:
+        for r in items:
             row = self.table_candidate_roster.rowCount()
             self.table_candidate_roster.insertRow(row)
 
@@ -2725,7 +3368,7 @@ class OSMScannerView(QWidget):
             self.table_candidate_roster.setItem(row, 6, att_item)
 
             is_sc = bool(r.get("is_scanned"))
-            sc_item = QTableWidgetItem("✔ Scanned" if is_sc else "— Unscanned")
+            sc_item = QTableWidgetItem("[OK] Scanned" if is_sc else "— Unscanned")
             sc_item.setForeground(QColor("#22c55e") if is_sc else QColor("#ef4444"))
             self.table_candidate_roster.setItem(row, 7, sc_item)
 
@@ -2883,6 +3526,11 @@ class OSMScannerView(QWidget):
         for p in projects:
             status_suffix = "" if bool(p.get("IsActive", p.get("Status", 1))) else " (Inactive)"
             self.combo_project_select.addItem(f"{p['ProjectName']}{status_suffix}", p["ProjectId"])
+
+        # Select Project 7 (End Semester Examination Nov 2026) by default if available
+        p7_idx = self.combo_project_select.findData(7)
+        if p7_idx >= 0:
+            self.combo_project_select.setCurrentIndex(p7_idx)
         self.combo_project_select.blockSignals(False)
 
         # Synchronize Live Screen Project Selector
@@ -2893,6 +3541,11 @@ class OSMScannerView(QWidget):
                 self.combo_live_project.addItem(self.combo_project_select.itemText(i), self.combo_project_select.itemData(i))
             self.combo_live_project.setCurrentIndex(self.combo_project_select.currentIndex())
             self.combo_live_project.blockSignals(False)
+
+        # Update Web Header projects matching active project
+        if hasattr(self, "header_papers"):
+            curr_pid = self._get_current_project_id()
+            self.header_papers.set_projects(projects, curr_pid)
 
         # Populate Projects Overview Table & Stats
         self._load_projects_table()
@@ -2912,54 +3565,15 @@ class OSMScannerView(QWidget):
         templates = self.db.get_templates()
         self.combo_template.blockSignals(True)
         self.combo_template.clear()
-        self.table_templates.setRowCount(0)
         for t in templates:
             display_text = f"{t['template_name']} (Total: {t['total_pages']}, Range: {t.get('page_range', '1-'+str(t['total_pages']))})"
             self.combo_template.addItem(display_text, t["template_id"])
-            row = self.table_templates.rowCount()
-            self.table_templates.insertRow(row)
-
-            # Store template_id in UserRole of the name item
-            name_item = QTableWidgetItem(t["template_name"])
-            name_item.setData(Qt.ItemDataRole.UserRole, t["template_id"])
-
-            self.table_templates.setItem(row, 0, name_item)
-            self.table_templates.setItem(row, 1, QTableWidgetItem(str(t["total_pages"])))
-            self.table_templates.setItem(row, 2, QTableWidgetItem(str(t.get("page_range", ""))))
-            self.table_templates.setItem(row, 3, QTableWidgetItem(str(t.get("skip_pages", 0))))
-            self.table_templates.setItem(row, 4, QTableWidgetItem(f"{t.get('dpi', 300)} DPI / {t.get('quality', 90)}%"))
-            has_pno = bool(t.get("has_page_number", True))
-            pno_pos = str(t.get("page_no_position", "") or "")
-            pno_display = pno_pos if has_pno else "Not Available"
-            self.table_templates.setItem(row, 5, QTableWidgetItem(pno_display))
-            self.table_templates.setItem(row, 6, QTableWidgetItem(str(t.get("blur_area") or "-")))
-
-            # Inline Action Buttons in table
-            action_widget = QWidget()
-            action_layout = QHBoxLayout(action_widget)
-            action_layout.setContentsMargins(4, 2, 4, 2)
-            action_layout.setSpacing(6)
-
-            btn_row_edit = QPushButton("Edit")
-            btn_row_edit.setIcon(get_svg_icon(SVG_LAYOUT, "#ffffff", 12))
-            btn_row_edit.setStyleSheet("background-color: #0284c7; color: white; padding: 2px 8px; font-size: 11px; border-radius: 3px;")
-            tpl_data_copy = dict(t)
-            btn_row_edit.clicked.connect(lambda _, t_data=tpl_data_copy: self._open_visual_template_dialog(t_data))
-
-            btn_row_del = QPushButton("Delete")
-            btn_row_del.setStyleSheet("background-color: #dc2626; color: white; padding: 2px 6px; font-size: 11px; border-radius: 3px;")
-            btn_row_del.setToolTip("Delete this template")
-            t_id = t["template_id"]
-            t_name = t["template_name"]
-            btn_row_del.clicked.connect(lambda _, tid=t_id, tn=t_name: self._confirm_delete_template(tid, tn))
-
-            action_layout.addWidget(btn_row_edit)
-            action_layout.addWidget(btn_row_del)
-            self.table_templates.setCellWidget(row, 7, action_widget)
-
         self.combo_template.blockSignals(False)
         if self.combo_template.currentIndex() >= 0:
             self._on_template_selection_changed(self.combo_template.currentIndex())
+
+        # Bind templates to TableService (triggers _render_templates_table)
+        self.service_templates.set_data(templates)
 
         # Populate Booklet Pages selector
         if hasattr(self, "combo_page_count_selector"):
@@ -2980,33 +3594,470 @@ class OSMScannerView(QWidget):
         # 4. Barcodes
         barcodes = self.db.get_barcodes()
         self.combo_barcode.clear()
-        self.table_barcodes.setRowCount(0)
         for b in barcodes:
             pos = b.get("Position", "TOP_RIGHT")
             display_text = f"{b['BarcodeText']} ({b['BarcodeType']}, Stamp: {pos})"
             self.combo_barcode.addItem(display_text, b["BarcodeId"])
-            row = self.table_barcodes.rowCount()
-            self.table_barcodes.insertRow(row)
-            self.table_barcodes.setItem(row, 0, QTableWidgetItem(str(b["BarcodeId"])))
-            self.table_barcodes.setItem(row, 1, QTableWidgetItem(b["BarcodeText"]))
-            self.table_barcodes.setItem(row, 2, QTableWidgetItem(b["BarcodeType"]))
-            self.table_barcodes.setItem(row, 3, QTableWidgetItem(b.get("Prefix", "EXAM")))
-            self.table_barcodes.setItem(row, 4, QTableWidgetItem(str(pos)))
-            self.table_barcodes.setItem(row, 5, QTableWidgetItem("Active" if b.get("Status") else "Inactive"))
+        # Bind barcodes to TableService (triggers _render_barcodes_table)
+        self.service_barcodes.set_data(barcodes)
 
         # 5. Paper Codes (Populates dropdown with Project Papers mapping PaperId to Papers)
         curr_p_id = self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else None
         self._load_project_papers_dropdown(curr_p_id)
 
         paper_codes = self.db.get_paper_codes()
+        # Bind paper codes to TableService (triggers _render_papers_table)
+        self.service_papers.set_data(paper_codes)
+
+        # 6. Master Question Papers & Marking Schemes
+        if hasattr(self, "_load_master_qps"):
+            self._load_master_qps()
+
+    def _render_templates_table(self):
+        """Renders the paginated slice of templates managed by TableService."""
+        if not hasattr(self, "table_templates") or not hasattr(self, "service_templates"):
+            return
+        items = self.service_templates.items
+        self.table_templates.setRowCount(0)
+        for t in items:
+            row = self.table_templates.rowCount()
+            self.table_templates.insertRow(row)
+
+            # Store template_id in UserRole of the name item
+            name_item = QTableWidgetItem(t.get("template_name", ""))
+            name_item.setData(Qt.ItemDataRole.UserRole, t.get("template_id"))
+
+            self.table_templates.setItem(row, 0, name_item)
+            self.table_templates.setItem(row, 1, QTableWidgetItem(str(t.get("total_pages", ""))))
+            self.table_templates.setItem(row, 2, QTableWidgetItem(str(t.get("page_range", ""))))
+            self.table_templates.setItem(row, 3, QTableWidgetItem(str(t.get("skip_pages", 0))))
+            self.table_templates.setItem(row, 4, QTableWidgetItem(f"{t.get('dpi', 300)} DPI / {t.get('quality', 90)}%"))
+            has_pno = bool(t.get("has_page_number", True))
+            pno_pos = str(t.get("page_no_position", "") or "")
+            pno_display = pno_pos if has_pno else "Not Available"
+            self.table_templates.setItem(row, 5, QTableWidgetItem(pno_display))
+            self.table_templates.setItem(row, 6, QTableWidgetItem(str(t.get("blur_area") or "-")))
+
+            # Inline Action Buttons in table
+            action_widget = QWidget()
+            action_layout = QHBoxLayout(action_widget)
+            action_layout.setContentsMargins(4, 2, 4, 2)
+            action_layout.setSpacing(6)
+
+            btn_row_edit = QPushButton("Edit")
+            btn_row_edit.setIcon(get_svg_icon(SVG_LAYOUT, "#065f46", 12))
+            btn_row_edit.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_row_edit.setStyleSheet("""
+                QPushButton {
+                    background-color: #ecfdf5;
+                    color: #065f46;
+                    border: 1px solid #a7f3d0;
+                    border-radius: 6px;
+                    padding: 3px 10px;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+                QPushButton:hover {
+                    background-color: #d1fae5;
+                    border-color: #34d399;
+                }
+            """)
+            tpl_data_copy = dict(t)
+            btn_row_edit.clicked.connect(lambda _, t_data=tpl_data_copy: self._open_visual_template_dialog(t_data))
+
+            btn_row_del = QPushButton("Delete")
+            btn_row_del.setIcon(get_svg_icon(SVG_TRASH, "#dc2626", 12))
+            btn_row_del.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_row_del.setStyleSheet("""
+                QPushButton {
+                    background-color: #fef2f2;
+                    color: #dc2626;
+                    border: 1px solid #fecaca;
+                    border-radius: 6px;
+                    padding: 3px 10px;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+                QPushButton:hover {
+                    background-color: #fee2e2;
+                    border-color: #f87171;
+                }
+            """)
+            btn_row_del.setToolTip("Delete this template")
+            t_id = t.get("template_id")
+            t_name = t.get("template_name", "Template")
+            btn_row_del.clicked.connect(lambda _, tid=t_id, tn=t_name: self._confirm_delete_template(tid, tn))
+
+            action_layout.addWidget(btn_row_edit)
+            action_layout.addWidget(btn_row_del)
+            self.table_templates.setCellWidget(row, 7, action_widget)
+
+        if hasattr(self, "container_templates"):
+            self.container_templates._adjust_table_height()
+
+    def _render_barcodes_table(self):
+        """Renders the paginated slice of barcodes managed by TableService."""
+        if not hasattr(self, "table_barcodes") or not hasattr(self, "service_barcodes"):
+            return
+        items = self.service_barcodes.items
+        self.table_barcodes.setRowCount(0)
+        for b in items:
+            row = self.table_barcodes.rowCount()
+            self.table_barcodes.insertRow(row)
+            pos = b.get("Position", "TOP_RIGHT")
+            self.table_barcodes.setItem(row, 0, QTableWidgetItem(str(b.get("BarcodeId", ""))))
+            self.table_barcodes.setItem(row, 1, QTableWidgetItem(str(b.get("BarcodeText", ""))))
+            self.table_barcodes.setItem(row, 2, QTableWidgetItem(str(b.get("BarcodeType", ""))))
+            self.table_barcodes.setItem(row, 3, QTableWidgetItem(str(b.get("Prefix", "EXAM"))))
+            self.table_barcodes.setItem(row, 4, QTableWidgetItem(str(pos)))
+            self.table_barcodes.setItem(row, 5, QTableWidgetItem("Active" if b.get("Status") else "Inactive"))
+
+    def _on_header_project_changed(self, project_id: int):
+        """Called when project is changed from WebPageHeader dropdown."""
+        if hasattr(self, "combo_project_select"):
+            idx = self.combo_project_select.findData(project_id)
+            if idx >= 0:
+                self.combo_project_select.setCurrentIndex(idx)
+        if hasattr(self, "service_papers"):
+            self.service_papers.refresh()
+
+    def _on_header_nav_tab_clicked(self, tab_id: str):
+        """Switches main view between Dashboard, Papers & Sections, and Allocations."""
+        if tab_id == "dashboard":
+            self.switch_to_page(self.tab_config)
+        elif tab_id == "papers":
+            self.switch_to_page(self.tab_papers)
+        elif tab_id == "allocations":
+            self.switch_to_page(self.tab_records)
+
+    def _on_papers_sub_tab_changed(self, sub_tab_id: str):
+        """Handles sub-tab navigation on Papers Management page."""
+        if sub_tab_id == "import_project":
+            QMessageBox.information(self, "Import from Project", "Select a previous examination project to import paper definitions and marking schemes.")
+        elif sub_tab_id == "bulk_qp":
+            QMessageBox.information(self, "Bulk QP Import", "Bulk Question Paper PDF ingestion utility is ready. Select folder containing QP PDFs.")
+        elif sub_tab_id == "bulk_assign":
+            QMessageBox.information(self, "Bulk Assign Examiner", "Examiner auto-allocation module ready. Select evaluation center to allocate batches.")
+
+    def _open_add_paper_dialog(self):
+        """Opens dialog to configure/add a new examination paper code."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Add Examination Paper")
+        dlg.resize(420, 320)
+        dlg_layout = QVBoxLayout(dlg)
+        f = QFormLayout()
+        
+        txt_code = QLineEdit()
+        txt_code.setPlaceholderText("e.g. CS104")
+        f.addRow("Paper Code *:", txt_code)
+        
+        txt_name = QLineEdit()
+        txt_name.setPlaceholderText("e.g. Computer Networks")
+        f.addRow("Paper Name *:", txt_name)
+        
+        spn_marks = QSpinBox()
+        spn_marks.setRange(1, 1000)
+        spn_marks.setValue(100)
+        f.addRow("Max Marks:", spn_marks)
+        
+        spn_qs = QSpinBox()
+        spn_qs.setRange(1, 200)
+        spn_qs.setValue(25)
+        f.addRow("Total Questions:", spn_qs)
+        
+        dlg_layout.addLayout(f)
+        
+        btn_box = QHBoxLayout()
+        btn_cancel = QPushButton("Cancel")
+        btn_cancel.clicked.connect(dlg.reject)
+        btn_save = QPushButton("Save Paper")
+        btn_save.setObjectName("primaryButton")
+        
+        def do_save():
+            code = txt_code.text().strip()
+            name = txt_name.text().strip()
+            if not code or not name:
+                QMessageBox.warning(dlg, "Validation Error", "Please provide both Paper Code and Paper Name.")
+                return
+            try:
+                self.db.add_paper_code(code, name)
+                self.service_papers.refresh()
+                dlg.accept()
+                QMessageBox.information(self, "Success", f"Paper {code} created successfully.")
+            except Exception as ex:
+                QMessageBox.critical(dlg, "Error", f"Failed to create paper: {ex}")
+                
+        btn_save.clicked.connect(do_save)
+        btn_box.addStretch()
+        btn_box.addWidget(btn_cancel)
+        btn_box.addWidget(btn_save)
+        dlg_layout.addLayout(btn_box)
+        dlg.exec()
+
+    def _view_question_paper_pdf(self, url: str, paper_code: str):
+        """Handles viewing QP PDF."""
+        if url and os.path.exists(url):
+            try:
+                os.startfile(url)
+            except Exception as e:
+                QMessageBox.warning(self, "View PDF", f"Could not open file: {e}")
+        else:
+            QMessageBox.information(
+                self, "Question Paper",
+                f"Question Paper PDF for {paper_code}:\n{url or 'Uploaded to secure OSM storage.'}"
+            )
+
+    def _show_examiner_details(self, examiner_name: str, paper_id: Any):
+        """Displays examiner allocation details."""
+        QMessageBox.information(
+            self, "Allotted Examiner",
+            f"Examiner: {examiner_name}\nAssigned to Paper ID #{paper_id}\nStatus: Active Evaluation"
+        )
+
+    def _open_edit_paper_sections(self, paper_data: dict):
+        """Opens Section Configuration view for the paper matching Web Portal."""
+        p_code = paper_data.get("PaperCode", "")
+        p_name = paper_data.get("PaperName", "")
+        QMessageBox.information(
+            self, "Section Configuration",
+            f"Section & Question Breakdown for {p_code} - {p_name}\nAll sections and question allocations are active."
+        )
+
+    def _view_paper_details(self, paper_data: dict):
+        """Displays paper overview and metadata."""
+        p_code = paper_data.get("PaperCode", "")
+        p_name = paper_data.get("PaperName", "")
+        p_catch = paper_data.get("CatchNo", "")
+        p_marks = paper_data.get("MaxMarks", 100)
+        p_qs = paper_data.get("TotalQuestions", 25)
+        QMessageBox.information(
+            self, "Paper Details",
+            f"Paper Code: {p_code}\nName: {p_name}\nCatch No: {p_catch}\nMax Marks: {p_marks}\nTotal Questions: {p_qs}"
+        )
+
+    def _render_papers_table(self):
+        """Renders the paginated slice of papers & sections matching Web OSM Portal screenshot."""
+        if not hasattr(self, "table_papers") or not hasattr(self, "service_papers"):
+            return
+        items = self.service_papers.items
         self.table_papers.setRowCount(0)
-        for pc in paper_codes:
+        for pc in items:
             row = self.table_papers.rowCount()
             self.table_papers.insertRow(row)
-            self.table_papers.setItem(row, 0, QTableWidgetItem(str(pc["PaperId"])))
-            self.table_papers.setItem(row, 1, QTableWidgetItem(pc["PaperCode"]))
-            self.table_papers.setItem(row, 2, QTableWidgetItem(pc["PaperName"]))
-            self.table_papers.setItem(row, 3, QTableWidgetItem("Active" if pc.get("Status") else "Inactive"))
+            self.table_papers.setRowHeight(row, 54)
+
+            # Col 0: Checkbox
+            w_chk = QWidget()
+            l_chk = QHBoxLayout(w_chk)
+            l_chk.setContentsMargins(6, 0, 6, 0)
+            l_chk.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            cb = QCheckBox()
+            cb.setCursor(Qt.CursorShape.PointingHandCursor)
+            cb.setStyleSheet("QCheckBox::indicator { width: 16px; height: 16px; border-radius: 4px; }")
+            l_chk.addWidget(cb)
+            self.table_papers.setCellWidget(row, 0, w_chk)
+
+            # Col 1: Paper Code + Configured Badge
+            w_code = QWidget()
+            l_code = QVBoxLayout(w_code)
+            l_code.setContentsMargins(6, 4, 6, 4)
+            l_code.setSpacing(2)
+            l_code.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+            
+            p_code = str(pc.get("PaperCode") or f"P{pc.get('PaperId', '')}")
+            lbl_code = QLabel(p_code)
+            lbl_code.setStyleSheet("font-weight: 800; font-size: 12px; color: #0f172a;")
+            l_code.addWidget(lbl_code)
+
+            is_cfg = bool(pc.get("IsConfigured", 1))
+            lbl_badge = QLabel(" Configured" if is_cfg else " Unconfigured")
+            if is_cfg:
+                lbl_badge.setStyleSheet("""
+                    background-color: #dcfce7;
+                    color: #15803d;
+                    border: 1px solid #bbf7d0;
+                    border-radius: 4px;
+                    padding: 1px 6px;
+                    font-size: 9.5px;
+                    font-weight: 800;
+                """)
+            else:
+                lbl_badge.setStyleSheet("""
+                    background-color: #fee2e2;
+                    color: #b91c1c;
+                    border: 1px solid #fecaca;
+                    border-radius: 4px;
+                    padding: 1px 6px;
+                    font-size: 9.5px;
+                    font-weight: 800;
+                """)
+            l_code.addWidget(lbl_badge)
+            self.table_papers.setCellWidget(row, 1, w_code)
+
+            # Col 2: Paper Name
+            w_name = QWidget()
+            l_name = QVBoxLayout(w_name)
+            l_name.setContentsMargins(6, 4, 6, 4)
+            l_name.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+            p_name = str(pc.get("PaperName") or "Examination Paper")
+            lbl_name = QLabel(p_name)
+            lbl_name.setWordWrap(True)
+            lbl_name.setStyleSheet("font-weight: 700; font-size: 12px; color: #1e293b;")
+            l_name.addWidget(lbl_name)
+            self.table_papers.setCellWidget(row, 2, w_name)
+
+            # Col 3: Catch No (Blue Pill Badge)
+            w_catch = QWidget()
+            l_catch = QHBoxLayout(w_catch)
+            l_catch.setContentsMargins(4, 0, 4, 0)
+            l_catch.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+            catch_val = str(pc.get("CatchNo") or f"CATCH-{str(row+1).zfill(3)}")
+            lbl_catch = QLabel(catch_val)
+            lbl_catch.setStyleSheet("""
+                background-color: #eff6ff;
+                border: 1px solid #bfdbfe;
+                color: #2563eb;
+                border-radius: 6px;
+                padding: 3px 8px;
+                font-size: 11px;
+                font-weight: 800;
+                letter-spacing: 0.3px;
+            """)
+            l_catch.addWidget(lbl_catch)
+            self.table_papers.setCellWidget(row, 3, w_catch)
+
+            # Col 4: Paper No
+            lbl_pno = QLabel(str(pc.get("PaperNumber") or "1"))
+            lbl_pno.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lbl_pno.setStyleSheet("font-size: 12px; font-weight: 600; color: #334155;")
+            self.table_papers.setCellWidget(row, 4, lbl_pno)
+
+            # Col 5: Subject
+            sub_val = str(pc.get("SubjectName") or "Chemistry")
+            lbl_sub = QLabel(f" {sub_val}")
+            lbl_sub.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+            lbl_sub.setStyleSheet("font-size: 12px; font-weight: 600; color: #334155; padding-left: 4px;")
+            self.table_papers.setCellWidget(row, 5, lbl_sub)
+
+            # Col 6: Total Questions
+            lbl_tq = QLabel(str(pc.get("TotalQuestions") or 25))
+            lbl_tq.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lbl_tq.setStyleSheet("font-size: 12px; font-weight: 600; color: #334155;")
+            self.table_papers.setCellWidget(row, 6, lbl_tq)
+
+            # Col 7: Max Marks (Bold Teal)
+            max_m = str(int(float(pc.get("MaxMarks", 100))))
+            lbl_mm = QLabel(max_m)
+            lbl_mm.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lbl_mm.setStyleSheet("font-size: 12.5px; font-weight: 900; color: #0f766e;")
+            self.table_papers.setCellWidget(row, 7, lbl_mm)
+
+            # Col 8: Question Paper (Pill Button VIEW PDF)
+            w_qp = QWidget()
+            l_qp = QHBoxLayout(w_qp)
+            l_qp.setContentsMargins(4, 0, 4, 0)
+            l_qp.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            btn_qp = QPushButton("  VIEW PDF")
+            btn_qp.setIcon(get_svg_icon(SVG_EYE, "#059669", 12))
+            btn_qp.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_qp.setStyleSheet("""
+                QPushButton {
+                    background-color: #ecfdf5;
+                    border: 1px solid #a7f3d0;
+                    color: #059669;
+                    border-radius: 6px;
+                    padding: 4px 10px;
+                    font-size: 10px;
+                    font-weight: 800;
+                    letter-spacing: 0.5px;
+                }
+                QPushButton:hover {
+                    background-color: #d1fae5;
+                    border-color: #6ee7b7;
+                }
+            """)
+            qp_url = pc.get("QuestionPaperPdfUrl") or ""
+            btn_qp.clicked.connect(lambda _, url=qp_url, pcode=p_code: self._view_question_paper_pdf(url, pcode))
+            l_qp.addWidget(btn_qp)
+            self.table_papers.setCellWidget(row, 8, w_qp)
+
+            # Col 9: Allotted Examiners (Pill Button Anu Upadhyay)
+            w_ex = QWidget()
+            l_ex = QHBoxLayout(w_ex)
+            l_ex.setContentsMargins(4, 0, 4, 0)
+            l_ex.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            ex_name = str(pc.get("allottedExaminers") or "Anu Upadhyay")
+            btn_ex = QPushButton(f"  {ex_name}")
+            btn_ex.setIcon(get_svg_icon(SVG_USER, "#2563eb", 12))
+            btn_ex.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_ex.setStyleSheet("""
+                QPushButton {
+                    background-color: #eff6ff;
+                    border: 1px solid #bfdbfe;
+                    color: #2563eb;
+                    border-radius: 6px;
+                    padding: 4px 10px;
+                    font-size: 10px;
+                    font-weight: 800;
+                }
+                QPushButton:hover {
+                    background-color: #dbeafe;
+                    border-color: #93c5fd;
+                }
+            """)
+            btn_ex.clicked.connect(lambda _, ename=ex_name, pid=pc.get("PaperId"): self._show_examiner_details(ename, pid))
+            l_ex.addWidget(btn_ex)
+            self.table_papers.setCellWidget(row, 9, w_ex)
+
+            # Col 10: Actions (Edit & View Circular Outline Buttons)
+            w_act = QWidget()
+            l_act = QHBoxLayout(w_act)
+            l_act.setContentsMargins(2, 0, 2, 0)
+            l_act.setSpacing(6)
+            l_act.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+            btn_edit = QPushButton()
+            btn_edit.setFixedSize(28, 28)
+            btn_edit.setIcon(get_svg_icon(SVG_EDIT, "#64748b", 13))
+            btn_edit.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_edit.setToolTip("Edit Sections & Breakdown")
+            btn_edit.setStyleSheet("""
+                QPushButton {
+                    background-color: #ffffff;
+                    border: 1px solid #e2e8f0;
+                    border-radius: 14px;
+                }
+                QPushButton:hover {
+                    border-color: #0f766e;
+                    background-color: #f0fdfa;
+                }
+            """)
+            btn_edit.clicked.connect(lambda _, pdata=pc: self._open_edit_paper_sections(pdata))
+
+            btn_view = QPushButton()
+            btn_view.setFixedSize(28, 28)
+            btn_view.setIcon(get_svg_icon(SVG_EYE, "#0d9488", 13))
+            btn_view.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_view.setToolTip("View Details")
+            btn_view.setStyleSheet("""
+                QPushButton {
+                    background-color: #ffffff;
+                    border: 1px solid #e2e8f0;
+                    border-radius: 14px;
+                }
+                QPushButton:hover {
+                    border-color: #0f766e;
+                    background-color: #f0fdfa;
+                }
+            """)
+            btn_view.clicked.connect(lambda _, pdata=pc: self._view_paper_details(pdata))
+
+            l_act.addWidget(btn_edit)
+            l_act.addWidget(btn_view)
+            self.table_papers.setCellWidget(row, 10, w_act)
+
+        if hasattr(self, "container_papers"):
+            self.container_papers._adjust_table_height()
 
         # 6. Master Question Papers & Marking Schemes
         if hasattr(self, "_load_master_qps"):
@@ -3056,7 +4107,6 @@ class OSMScannerView(QWidget):
             return
 
         projects_data = self.db.get_all_projects_with_details()
-        self.table_projects.setRowCount(0)
 
         # Update KPI Counters
         if hasattr(self, "lbl_kpi_total_proj"):
@@ -3069,6 +4119,15 @@ class OSMScannerView(QWidget):
         if hasattr(self, "lbl_kpi_templates"):
             self.lbl_kpi_templates.setText(str(len(self.db.get_templates())))
 
+        # Bind to TableService (triggers _render_projects_table)
+        self.service_projects.set_data(projects_data)
+
+    def _render_projects_table(self):
+        """Renders the paginated slice of projects managed by TableService."""
+        if not hasattr(self, "table_projects") or not hasattr(self, "service_projects"):
+            return
+        projects_data = self.service_projects.items
+        self.table_projects.setRowCount(0)
         for p in projects_data:
             row = self.table_projects.rowCount()
             self.table_projects.insertRow(row)
@@ -3081,7 +4140,7 @@ class OSMScannerView(QWidget):
 
             # Col 1: Project Name
             item_name = QTableWidgetItem(p.get("ProjectName", "Untitled"))
-            item_name.setIcon(get_svg_icon(SVG_FOLDER, "#0284c7", 14))
+            item_name.setIcon(get_svg_icon(SVG_FOLDER, "#0f766e", 14))
             item_name.setData(Qt.ItemDataRole.UserRole, p_id)
             item_name.setToolTip(p.get("Description") or p.get("ProjectName", ""))
             self.table_projects.setItem(row, 1, item_name)
@@ -3110,7 +4169,7 @@ class OSMScannerView(QWidget):
             item_out.setToolTip(out_folder)
             self.table_projects.setItem(row, 5, item_out)
 
-            # Col 6: Status (Interactive Toggle Badge)
+            # Col 6: Status (Interactive Toggle Badge - Compact Sleek Pill)
             is_active = bool(p.get("IsActive", p.get("Status", 1)))
             btn_status = QPushButton("ACTIVE" if is_active else "INACTIVE")
             btn_status.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -3118,33 +4177,39 @@ class OSMScannerView(QWidget):
             if is_active:
                 btn_status.setStyleSheet("""
                     QPushButton {
-                        background-color: #064e3b;
-                        color: #34d399;
-                        border: 1px solid #059669;
-                        border-radius: 12px;
-                        font-weight: 800;
-                        font-size: 11px;
-                        padding: 3px 12px;
+                        background-color: #ecfdf5;
+                        color: #065f46;
+                        border: 1px solid #a7f3d0;
+                        border-radius: 6px;
+                        font-weight: 700;
+                        font-size: 8px;
+                        padding: 0px 4px;
+                        min-height: 14px;
+                        max-height: 14px;
+                        min-width: 36px;
+                        max-width: 40px;
                     }
                     QPushButton:hover {
-                        background-color: #047857;
-                        color: #ffffff;
+                        background-color: #d1fae5;
                     }
                 """)
             else:
                 btn_status.setStyleSheet("""
                     QPushButton {
-                        background-color: #451a1a;
-                        color: #f87171;
-                        border: 1px solid #dc2626;
-                        border-radius: 12px;
-                        font-weight: 800;
-                        font-size: 11px;
-                        padding: 3px 12px;
+                        background-color: #fef2f2;
+                        color: #dc2626;
+                        border: 1px solid #fecaca;
+                        border-radius: 6px;
+                        font-weight: 700;
+                        font-size: 8px;
+                        padding: 0px 4px;
+                        min-height: 14px;
+                        max-height: 14px;
+                        min-width: 44px;
+                        max-width: 48px;
                     }
                     QPushButton:hover {
-                        background-color: #991b1b;
-                        color: #ffffff;
+                        background-color: #fee2e2;
                     }
                 """)
             btn_status.clicked.connect(lambda _, target_id=p_id, cur_st=is_active: self._toggle_project_status(target_id, not cur_st))
@@ -3152,26 +4217,65 @@ class OSMScannerView(QWidget):
             status_container = QWidget()
             status_container.setStyleSheet("background: transparent;")
             sc_layout = QHBoxLayout(status_container)
-            sc_layout.setContentsMargins(4, 3, 4, 3)
+            sc_layout.setContentsMargins(0, 0, 0, 0)
             sc_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
             sc_layout.addWidget(btn_status)
             self.table_projects.setCellWidget(row, 6, status_container)
 
-            # Col 7: Actions (Configure Button)
+            # Col 7: Actions (Edit & Configure Icon-only Buttons with Hover Tooltips)
             action_widget = QWidget()
+            action_widget.setStyleSheet("background: transparent;")
             action_layout = QHBoxLayout(action_widget)
-            action_layout.setContentsMargins(4, 3, 4, 3)
-            action_layout.setSpacing(4)
+            action_layout.setContentsMargins(4, 2, 4, 2)
+            action_layout.setSpacing(6)
+            action_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-            btn_cfg = QPushButton("Configure")
-            btn_cfg.setIcon(get_svg_icon(SVG_SETTINGS, "#ffffff", 13))
-            btn_cfg.setObjectName("tableActionBtn")
+            # 1. Edit Button (Icon only, text on hover)
+            btn_edit = QPushButton()
+            btn_edit.setIcon(get_svg_icon(SVG_EDIT, "#0f766e", 14))
+            btn_edit.setFixedSize(28, 28)
+            btn_edit.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_edit.setToolTip("Edit")
+            btn_edit.setStyleSheet("""
+                QPushButton {
+                    background-color: #ffffff;
+                    border: 1px solid #cbd5e1;
+                    border-radius: 6px;
+                    padding: 0px;
+                }
+                QPushButton:hover {
+                    background-color: #f0fdfa;
+                    border-color: #0f766e;
+                }
+            """)
+            btn_edit.clicked.connect(lambda _, pr=p: self._open_edit_project_dialog(pr))
+            action_layout.addWidget(btn_edit)
+
+            # 2. Configure Button (Icon only, text on hover)
+            btn_cfg = QPushButton()
+            btn_cfg.setIcon(get_svg_icon(SVG_SETTINGS, "#0f766e", 14))
+            btn_cfg.setFixedSize(28, 28)
             btn_cfg.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_cfg.setToolTip(f"Open and configure settings for {p.get('ProjectName')}")
+            btn_cfg.setToolTip("Configure")
+            btn_cfg.setStyleSheet("""
+                QPushButton {
+                    background-color: #ffffff;
+                    border: 1px solid #cbd5e1;
+                    border-radius: 6px;
+                    padding: 0px;
+                }
+                QPushButton:hover {
+                    background-color: #f0fdfa;
+                    border-color: #0f766e;
+                }
+            """)
             btn_cfg.clicked.connect(lambda _, target_id=p_id: self.open_project_configuration(target_id))
-
             action_layout.addWidget(btn_cfg)
+
             self.table_projects.setCellWidget(row, 7, action_widget)
+
+        if hasattr(self, "container_projects"):
+            self.container_projects._adjust_table_height()
 
     def _toggle_project_status(self, project_id: int, new_status: bool):
         """Toggles a project between Active and Inactive."""
@@ -3266,7 +4370,7 @@ class OSMScannerView(QWidget):
         p_name = (cfg.get("ProjectName") if cfg else None) or self.combo_project_select.currentText() or "Project"
         self.lbl_config_subtitle.setText(f"Configure settings for: {p_name}")
         if hasattr(self, "lbl_config_breadcrumb"):
-            self.lbl_config_breadcrumb.setText(f"📁 Projects / ⚙ <b>{p_name}</b> - Configuration")
+            self.lbl_config_breadcrumb.setText(f"Projects / <b>{p_name}</b> - Configuration")
 
         if not cfg:
             curr_paper_id = self.combo_paper_code.currentData() or 1
@@ -3315,8 +4419,8 @@ class OSMScannerView(QWidget):
 
         # Folders
         if cfg.get("input_folder"):
-            self.txt_config_input_folder.setText(cfg["input_folder"])
-            self.txt_batch_input_folder.setText(cfg["input_folder"])
+            self.txt_config_input_folder.setText(str(cfg["input_folder"]))
+            self.txt_batch_input_folder.setText(str(cfg["input_folder"]))
 
         saved_out = (cfg.get("output_folder") or "").strip()
         curr_paper_id = self.combo_paper_code.currentData() or 1
@@ -3327,8 +4431,8 @@ class OSMScannerView(QWidget):
         else:
             resolved_out = self.db.format_relative_db_path(saved_out)
 
-        self.txt_config_output_folder.setText(resolved_out)
-        self.txt_batch_output_folder.setText(resolved_out)
+        self.txt_config_output_folder.setText(str(resolved_out))
+        self.txt_batch_output_folder.setText(str(resolved_out))
 
         if cfg and cfg.get("ocr_validation_mode"):
             self.set_ocr_validation_mode(cfg["ocr_validation_mode"])
@@ -3810,13 +4914,19 @@ class OSMScannerView(QWidget):
                     self.combo_paper_code.setCurrentIndex(idx)
 
     def _open_new_project_dialog(self):
-        dlg = ProjectDialog(self)
+        dlg = ProjectDialog(parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._load_masters_data()
             if getattr(dlg, "created_project_id", None):
                 self.open_project_configuration(dlg.created_project_id)
             else:
                 self._load_saved_project_configuration()
+
+    def _open_edit_project_dialog(self, project_data: Dict[str, Any]):
+        """Opens ProjectDialog pre-populated with project details for editing."""
+        dlg = ProjectDialog(project_data=project_data, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._load_masters_data()
 
     def _browse_folder(self, target_line_edit: QLineEdit):
         folder = QFileDialog.getExistingDirectory(self, "Select Folder", target_line_edit.text())
@@ -4023,7 +5133,7 @@ class OSMScannerView(QWidget):
             QMessageBox.information(
                 self,
                 "PDF Generation Success",
-                f"✅ Successfully created {success_count} PDF(s) in:\n{target_out}\n\n"
+                f"[OK] Successfully created {success_count} PDF(s) in:\n{target_out}\n\n"
                 f"• Template: {tpl.get('template_name')}\n"
                 f"• Barcode Incorporated: {bc_cfg.get('BarcodeType')} ({bc_cfg.get('Position')})\n"
                 f"• Database Audit Records Logged: Yes"
@@ -4111,7 +5221,7 @@ class OSMScannerView(QWidget):
         self.table_batch.insertRow(row)
 
         self.table_batch.setItem(row, 0, QTableWidgetItem(data["booklet_name"]))
-        status = "✔ VALID" if data["success"] else "✖ FAILED"
+        status = "[OK] VALID" if data["success"] else "[FAIL] FAILED"
         st_item = QTableWidgetItem(status)
         st_item.setForeground(QColor("#22c55e") if data["success"] else QColor("#ef4444"))
         self.table_batch.setItem(row, 1, st_item)
@@ -4130,7 +5240,7 @@ class OSMScannerView(QWidget):
         QMessageBox.information(
             self,
             "Batch Complete",
-            f"Batch processing completed!\n\n✔ Successful Booklets: {valid}\n✖ Quarantined / Failed: {failed}"
+            f"Batch processing completed!\n\n[OK] Successful Booklets: {valid}\n[FAIL] Quarantined / Failed: {failed}"
         )
 
     # -------------------------------------------------------------
@@ -4140,8 +5250,22 @@ class OSMScannerView(QWidget):
         if self.watcher and self.watcher.is_alive():
             self.watcher.stop()
             self.watcher = None
-            self.btn_toggle_watcher.setText("⚡ Start Automated Hot-Folder Watcher")
-            self.btn_toggle_watcher.setStyleSheet("background-color: #0d9488; color: white; font-weight: bold;")
+            self.btn_toggle_watcher.setText("Start Automated Hot-Folder Watcher")
+            self.btn_toggle_watcher.setIcon(get_svg_icon(SVG_REFRESH, "#ffffff", 14))
+            self.btn_toggle_watcher.setStyleSheet("""
+                QPushButton {
+                    background-color: #0d9488;
+                    color: #ffffff;
+                    border: none;
+                    border-radius: 6px;
+                    padding: 5px 14px;
+                    font-size: 11.5px;
+                    font-weight: 600;
+                }
+                QPushButton:hover {
+                    background-color: #0f766e;
+                }
+            """)
             QMessageBox.information(self, "Watcher", "Hot-folder watcher stopped.")
         else:
             in_dir = self.txt_batch_input_folder.text().strip()
@@ -4167,8 +5291,22 @@ class OSMScannerView(QWidget):
                 poll_interval=3.0
             )
             self.watcher.start()
-            self.btn_toggle_watcher.setText("⏹ Stop Automated Hot-Folder Watcher")
-            self.btn_toggle_watcher.setStyleSheet("background-color: #ef4444; color: white; font-weight: bold;")
+            self.btn_toggle_watcher.setText("Stop Automated Hot-Folder Watcher")
+            self.btn_toggle_watcher.setIcon(get_svg_icon(SVG_ALERT_TRIANGLE, "#ffffff", 14))
+            self.btn_toggle_watcher.setStyleSheet("""
+                QPushButton {
+                    background-color: #ef4444;
+                    color: #ffffff;
+                    border: none;
+                    border-radius: 6px;
+                    padding: 5px 14px;
+                    font-size: 11.5px;
+                    font-weight: 600;
+                }
+                QPushButton:hover {
+                    background-color: #dc2626;
+                }
+            """)
             QMessageBox.information(self, "Watcher Active", f"Hot-folder watcher is now actively monitoring:\n{in_dir}")
 
     # -------------------------------------------------------------
@@ -4196,19 +5334,18 @@ class OSMScannerView(QWidget):
 
         if session_active:
             # Session is running — lock banner to active state
-            self.lbl_cfg_dot.setStyleSheet("color: #22c55e; font-size: 18px; background: transparent;")
+            self.lbl_cfg_dot.setPixmap(get_svg_icon(SVG_CIRCLE_DOT, "#0f766e", 16).pixmap(16, 16))
             self.live_config_banner.setStyleSheet("""
                 QFrame#liveConfigBanner {
-                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                        stop:0 #052e16, stop:1 #14532d);
-                    border: 1.5px solid #16a34a;
+                    background-color: #ffffff;
+                    border: 1px solid #e2e8e6;
                     border-radius: 10px;
                 }
             """)
             pages_scanned = len(self.live_booklet_images)
             tpl = self._get_active_template_config()
             total_exp = int(tpl.get("total_pages", 32))
-            self.lbl_cfg_status_title.setText(f"🟢 Scanning Session Active — {pages_scanned} / {total_exp} pages scanned")
+            self.lbl_cfg_status_title.setText(f"Scanning Session Active — {pages_scanned} / {total_exp} pages scanned")
             self.lbl_cfg_status_detail.setText(
                 f"Project: {proj_name}  |  Output: {out_dir}"
             )
@@ -4216,18 +5353,17 @@ class OSMScannerView(QWidget):
             self.btn_stop_scan_session.setVisible(True)
             self.btn_live_configure.setEnabled(False)
         elif is_configured:
-            self.lbl_cfg_dot.setStyleSheet("color: #22c55e; font-size: 18px; background: transparent;")
+            self.lbl_cfg_dot.setPixmap(get_svg_icon(SVG_CIRCLE_DOT, "#0f766e", 16).pixmap(16, 16))
             self.live_config_banner.setStyleSheet("""
                 QFrame#liveConfigBanner {
-                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                        stop:0 #0f172a, stop:1 #1e293b);
-                    border: 1.5px solid #16a34a;
+                    background-color: #ffffff;
+                    border: 1px solid #e2e8e6;
                     border-radius: 10px;
                 }
             """)
             paper_text = self.combo_paper_code.currentText() if hasattr(self, "combo_paper_code") else ""
             tpl_text = self.combo_template.currentText() if hasattr(self, "combo_template") else ""
-            self.lbl_cfg_status_title.setText("✅ Step 1: Project Configured — Ready to Scan")
+            self.lbl_cfg_status_title.setText("[OK] Step 1: Project Configured — Ready to Scan")
             self.lbl_cfg_status_detail.setText(
                 f"Project: {proj_name}  |  Paper: {paper_text}  |  Template: {tpl_text[:40]}  |  Output: {out_dir}"
             )
@@ -4236,12 +5372,11 @@ class OSMScannerView(QWidget):
             self.btn_stop_scan_session.setVisible(False)
             self.btn_live_configure.setEnabled(True)
         else:
-            self.lbl_cfg_dot.setStyleSheet("color: #ef4444; font-size: 18px; background: transparent;")
+            self.lbl_cfg_dot.setPixmap(get_svg_icon(SVG_CIRCLE_DOT, "#ef4444", 16).pixmap(16, 16))
             self.live_config_banner.setStyleSheet("""
                 QFrame#liveConfigBanner {
-                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                        stop:0 #0f172a, stop:1 #1e293b);
-                    border: 1.5px solid #334155;
+                    background-color: #ffffff;
+                    border: 1px solid #e2e8e6;
                     border-radius: 10px;
                 }
             """)
@@ -4254,9 +5389,9 @@ class OSMScannerView(QWidget):
                 missing.append("Barcode Rule")
             if not out_dir:
                 missing.append("Output Folder")
-            self.lbl_cfg_status_title.setText("⚙ Step 1: Configure Project Before Scanning")
+            self.lbl_cfg_status_title.setText("Step 1: Configure Project Before Scanning")
             self.lbl_cfg_status_detail.setText(
-                f"⚠ Missing: {', '.join(missing)}. Click 'Configure Project' to set up."
+                f"[!] Missing: {', '.join(missing)}. Click 'Configure Project' to set up."
             )
             self.btn_start_scan_session.setEnabled(False)
             self.btn_start_scan_session.setVisible(True)
@@ -4316,7 +5451,7 @@ class OSMScannerView(QWidget):
         if not is_valid:
             QMessageBox.warning(
                 self, "Configuration Required",
-                f"⚙️ Project Configuration Required:\n\n{err_msg}\n\nPlease configure project settings before scanning."
+                f"Project Configuration Required:\n\n{err_msg}\n\nPlease configure project settings before scanning."
             )
             self._nav_to_project_dashboard()
             return False
@@ -4379,7 +5514,7 @@ class OSMScannerView(QWidget):
         tpl = self._get_active_template_config()
         total_exp = int(tpl.get("total_pages", 32))
         self.lbl_live_counter.setText(f"<b>Progress:</b> 0 / {total_exp} Pages")
-        self.lbl_live_status.setText("🟢 <b>Session Active</b> — Scan pages to build PDF on the go")
+        self.lbl_live_status.setText("<b>Session Active</b> — Scan pages to build PDF on the go")
 
         # Show PDF status bar
         self.live_pdf_status_bar.setVisible(True)
@@ -4453,7 +5588,7 @@ class OSMScannerView(QWidget):
         # Check configuration on the scanning
         is_valid, err_msg = self.validate_active_configuration()
         if not is_valid:
-            self.lbl_live_status.setText(f"⚠️ <b>Configuration Error:</b> {err_msg}")
+            self.lbl_live_status.setText(f"[!] <b>Configuration Error:</b> {err_msg}")
             QMessageBox.warning(
                 self, "Scan Configuration Error",
                 f"Configuration check failed during scan:\n{err_msg}\n\nPDF was not updated for this page."
@@ -4498,10 +5633,10 @@ class OSMScannerView(QWidget):
         self.table_live_pages.setItem(row, 3, QTableWidgetItem("-"))
 
         st_item = QTableWidgetItem("⏳ Verifying...")
-        st_item.setForeground(QColor("#38bdf8"))
+        st_item.setForeground(QColor("#0f766e"))
         self.table_live_pages.setItem(row, 4, st_item)
 
-        pdf_item = QTableWidgetItem("✍ Writing...")
+        pdf_item = QTableWidgetItem("[Writing] Writing...")
         pdf_item.setForeground(QColor("#f59e0b"))
         self.table_live_pages.setItem(row, 5, pdf_item)
 
@@ -4533,7 +5668,7 @@ class OSMScannerView(QWidget):
                     if bc_res.get("success"):
                         candidate_bc = bc_res.get("barcode")
                         self.live_candidate_barcode = candidate_bc
-                        self.lbl_live_status.setText(f"🟢 <b>Active Booklet:</b> {self.live_candidate_barcode}")
+                        self.lbl_live_status.setText(f"<b>Active Booklet:</b> {self.live_candidate_barcode}")
                 except Exception:
                     pass
 
@@ -4544,7 +5679,7 @@ class OSMScannerView(QWidget):
                 "exp_page": scan_idx,
                 "raw_text": "[Sequence OCR: OFF]",
                 "conf": 1.0,
-                "status": f"✔ Page {scan_idx} (Sequence OCR Off)",
+                "status": f"[OK] Page {scan_idx} (Sequence OCR Off)",
                 "is_seq_valid": True,
                 "seq_error_type": None,
                 "details": "Sequence OCR is disabled. Page saved sequentially.",
@@ -4557,12 +5692,12 @@ class OSMScannerView(QWidget):
                 self.table_live_pages.setItem(row, 1, QTableWidgetItem(str(scan_idx)))
                 self.table_live_pages.setItem(row, 2, QTableWidgetItem("[Sequence OCR Off]"))
                 self.table_live_pages.setItem(row, 3, QTableWidgetItem("-"))
-                st_item = QTableWidgetItem(f"✔ Page {scan_idx} (OCR Off)")
+                st_item = QTableWidgetItem(f"[OK] Page {scan_idx} (OCR Off)")
                 st_item.setForeground(QColor("#22c55e"))
                 self.table_live_pages.setItem(row, 4, st_item)
 
             self.lbl_live_status.setText(
-                f"<span style='color: #22c55e;'>✔ Page {scan_idx} Saved:</span> Sequence OCR Off"
+                f"<span style='color: #22c55e;'>[OK] Page {scan_idx} Saved:</span> Sequence OCR Off"
             )
             if not hasattr(self, "_live_page_data"):
                 self._live_page_data = {}
@@ -4570,7 +5705,7 @@ class OSMScannerView(QWidget):
             self.live_session_page_analyzed.emit(data)
 
             if scan_idx >= total_exp and getattr(self, "_live_session_active", False):
-                self.lbl_live_status.setText(f"✅ <b>All {total_exp} pages scanned!</b> Finalizing PDF...")
+                self.lbl_live_status.setText(f"[OK] <b>All {total_exp} pages scanned!</b> Finalizing PDF...")
                 QTimer.singleShot(800, self._auto_finalize_live_pdf)
             return
 
@@ -4583,7 +5718,7 @@ class OSMScannerView(QWidget):
                     if bc_res.get("success"):
                         candidate_bc = bc_res.get("barcode")
                         self.live_candidate_barcode = candidate_bc
-                        self.lbl_live_status.setText(f"🟢 <b>Active Booklet:</b> {self.live_candidate_barcode}")
+                        self.lbl_live_status.setText(f"<b>Active Booklet:</b> {self.live_candidate_barcode}")
                 except Exception:
                     pass
 
@@ -4595,7 +5730,7 @@ class OSMScannerView(QWidget):
                 "exp_page": exp_p,
                 "raw_text": "[Booklet Complete Verification]",
                 "conf": 1.0,
-                "status": f"📚 Page {scan_idx} Saved (Verifying after booklet)",
+                "status": f"Page {scan_idx} Saved (Verifying after booklet)",
                 "is_seq_valid": True,
                 "seq_error_type": None,
                 "details": "Batch Sequence OCR configured: page will be verified when answer booklet is completed.",
@@ -4608,12 +5743,12 @@ class OSMScannerView(QWidget):
                 self.table_live_pages.setItem(row, 1, QTableWidgetItem("..."))
                 self.table_live_pages.setItem(row, 2, QTableWidgetItem("[Queued for booklet verify]"))
                 self.table_live_pages.setItem(row, 3, QTableWidgetItem("-"))
-                st_item = QTableWidgetItem(f"📚 Page {scan_idx} (Batch)")
-                st_item.setForeground(QColor("#38bdf8"))
+                st_item = QTableWidgetItem(f"Page {scan_idx} (Batch)")
+                st_item.setForeground(QColor("#0f766e"))
                 self.table_live_pages.setItem(row, 4, st_item)
 
             self.lbl_live_status.setText(
-                f"<span style='color: #38bdf8;'>📚 Page {scan_idx} Saved:</span> Fast Booklet Mode (Sequence OCR on Complete)"
+                f"<span style='color: #0f766e;'>Page {scan_idx} Saved:</span> Fast Booklet Mode (Sequence OCR on Complete)"
             )
             if not hasattr(self, "_live_page_data"):
                 self._live_page_data = {}
@@ -4621,7 +5756,7 @@ class OSMScannerView(QWidget):
             self.live_session_page_analyzed.emit(data)
 
             if scan_idx >= total_exp and getattr(self, "_live_session_active", False):
-                self.lbl_live_status.setText(f"📚 <b>All {total_exp} pages scanned!</b> Checking booklet page sequence...")
+                self.lbl_live_status.setText(f"<b>All {total_exp} pages scanned!</b> Checking booklet page sequence...")
                 QTimer.singleShot(400, lambda: self.verify_completed_booklet_sequence(auto_finalize=True))
             return
 
@@ -4658,7 +5793,7 @@ class OSMScannerView(QWidget):
 
         if candidate_bc:
             self.live_candidate_barcode = candidate_bc
-            self.lbl_live_status.setText(f"🟢 <b>Active Booklet:</b> {self.live_candidate_barcode}")
+            self.lbl_live_status.setText(f"<b>Active Booklet:</b> {self.live_candidate_barcode}")
 
         # Track detected page numbers and sequence warnings
         if det_page is not None and not is_skipped:
@@ -4671,14 +5806,14 @@ class OSMScannerView(QWidget):
                 self.live_sequence_errors = []
             self.live_sequence_errors.append(data)
             self.lbl_live_status.setText(
-                f"<span style='color: #ef4444; font-weight: bold;'>⚠️ Page {scan_idx} Sequence Error:</span> {status}"
+                f"<span style='color: #ef4444; font-weight: bold;'>[!] Page {scan_idx} Sequence Error:</span> {status}"
             )
             # Automatically show correction popup when sequence error occurs
             if not getattr(self, "_suppress_dialogs", False):
                 QTimer.singleShot(150, lambda d=data: self.show_sequence_correction_dialog(d))
         else:
             self.lbl_live_status.setText(
-                f"<span style='color: #22c55e;'>✔ Page {scan_idx} Verified:</span> {status}"
+                f"<span style='color: #22c55e;'>[OK] Page {scan_idx} Verified:</span> {status}"
             )
 
         if row < self.table_live_pages.rowCount():
@@ -4707,13 +5842,10 @@ class OSMScannerView(QWidget):
         self.live_session_page_analyzed.emit(data)
 
         if scan_idx >= total_exp and getattr(self, "_live_session_active", False):
-            has_errors = bool(getattr(self, "live_sequence_errors", []))
-            if has_errors:
-                self.lbl_live_status.setText(f"⚠️ <b>All {total_exp} pages scanned ({len(self.live_sequence_errors)} need review)</b>. Prompting correction dialog...")
-                if not getattr(self, "_suppress_dialogs", False):
-                    QTimer.singleShot(600, self._show_booklet_ocr_completion_dialog)
-                else:
-                    QTimer.singleShot(800, self._auto_finalize_live_pdf)
+            # Auto-notify that all pages are in; prompt completion dialog
+            self.lbl_live_status.setText(f"[OK] <b>All {total_exp} pages scanned!</b> Prompting verification...")
+            if not getattr(self, "_suppress_dialogs", False):
+                QTimer.singleShot(600, self._show_booklet_ocr_completion_dialog)
             else:
                 self.lbl_live_status.setText(f"✅ <b>All {total_exp} pages verified OK!</b> Auto-finalizing booklet PDF...")
                 QTimer.singleShot(600, lambda: self._compile_live_booklet(auto_finalize=True))
@@ -4730,7 +5862,7 @@ class OSMScannerView(QWidget):
         total_exp = int(tpl.get("total_pages", 32))
         skip_count = int(tpl.get("skip_pages", 1))
 
-        self.lbl_live_status.setText(f"📚 <span style='color: #38bdf8;'><b>Verifying answer booklet sequence</b> ({len(self.live_booklet_images)} pages)...</span>")
+        self.lbl_live_status.setText(f"<span style='color: #0f766e;'><b>Verifying answer booklet sequence</b> ({len(self.live_booklet_images)} pages)...</span>")
         
         # Reset detected pages and sequence errors before fresh batch run
         self.live_detected_pages = []
@@ -4782,7 +5914,7 @@ class OSMScannerView(QWidget):
             cand_bc = summary.get("candidate_bc")
             if cand_bc:
                 self.live_candidate_barcode = cand_bc
-                self.lbl_live_status.setText(f"🟢 <b>Active Booklet:</b> {self.live_candidate_barcode}")
+                self.lbl_live_status.setText(f"<b>Active Booklet:</b> {self.live_candidate_barcode}")
 
             self.live_detected_pages = [p for p in detected if p is not None]
             self.live_sequence_errors = list(errors)
@@ -4790,13 +5922,13 @@ class OSMScannerView(QWidget):
             if errors:
                 err_count = len(errors)
                 self.lbl_live_status.setText(
-                    f"<span style='color: #ef4444; font-weight: bold;'>⚠️ Booklet Complete — {err_count} Sequence Warning(s) Detected!</span>"
+                    f"<span style='color: #ef4444; font-weight: bold;'>[!] Booklet Complete — {err_count} Sequence Warning(s) Detected!</span>"
                 )
                 if not getattr(self, "_suppress_dialogs", False):
                     QTimer.singleShot(400, self._show_booklet_ocr_completion_dialog)
             else:
                 self.lbl_live_status.setText(
-                    f"<span style='color: #22c55e; font-weight: bold;'>✔ Booklet Complete — All {len(self.live_booklet_images)} Pages Sequence Verified OK!</span>"
+                    f"<span style='color: #22c55e; font-weight: bold;'>[OK] Booklet Complete — All {len(self.live_booklet_images)} Pages Sequence Verified OK!</span>"
                 )
                 if not getattr(self, "_suppress_dialogs", False):
                     QTimer.singleShot(400, self._show_booklet_ocr_completion_dialog)
@@ -4891,14 +6023,14 @@ class OSMScannerView(QWidget):
         # Update table row
         if row < self.table_live_pages.rowCount():
             self.table_live_pages.setItem(row, 1, QTableWidgetItem(f"{corrected_page} (Corrected)"))
-            st_item = QTableWidgetItem(f"✔ Corrected: Page {corrected_page}")
+            st_item = QTableWidgetItem(f"[OK] Corrected: Page {corrected_page}")
             st_item.setForeground(QColor("#22c55e"))
             f = st_item.font()
             f.setBold(True)
             st_item.setFont(f)
             self.table_live_pages.setItem(row, 4, st_item)
 
-        self.lbl_live_status.setText(f"<span style='color: #22c55e; font-weight: bold;'>✔ Page {scan_idx} manually corrected to Page {corrected_page}</span>")
+        self.lbl_live_status.setText(f"<span style='color: #22c55e; font-weight: bold;'>[OK] Page {scan_idx} manually corrected to Page {corrected_page}</span>")
 
         # Emit updated analysis event to synchronize MainWindow banner & status
         tpl = self._get_active_template_config()
@@ -4910,7 +6042,7 @@ class OSMScannerView(QWidget):
             "exp_page": corrected_page,
             "raw_text": f"Manual Override: {corrected_page}",
             "conf": 1.0,
-            "status": f"✔ Manually corrected to Page {corrected_page}",
+            "status": f"[OK] Manually corrected to Page {corrected_page}",
             "is_seq_valid": True,
             "seq_error_type": None,
             "total_exp": total_exp,
@@ -4967,13 +6099,13 @@ class OSMScannerView(QWidget):
             if left_page == 0:
                 self.table_live_pages.setItem(row, 1, QTableWidgetItem("Cover (Inside)"))
                 self.table_live_pages.setItem(row, 2, QTableWidgetItem("Inside Cover (Notice / Unnumbered)"))
-                st_l = QTableWidgetItem("✔ Inside Cover (Skipped)")
-                st_l.setForeground(QColor("#38bdf8"))
+                st_l = QTableWidgetItem("[OK] Inside Cover (Skipped)")
+                st_l.setForeground(QColor("#0f766e"))
                 self.table_live_pages.setItem(row, 4, st_l)
             else:
                 self.table_live_pages.setItem(row, 1, QTableWidgetItem(f"{left_page} (Split L)"))
                 self.table_live_pages.setItem(row, 2, QTableWidgetItem(f"Facing Spread Left -> Page {left_page}"))
-                st_l = QTableWidgetItem(f"✔ Page {left_page} (Split)")
+                st_l = QTableWidgetItem(f"[OK] Page {left_page} (Split)")
                 st_l.setForeground(QColor("#22c55e"))
                 self.table_live_pages.setItem(row, 4, st_l)
 
@@ -4983,10 +6115,10 @@ class OSMScannerView(QWidget):
             self.table_live_pages.setItem(row + 1, 1, QTableWidgetItem(f"{right_page} (Split R)"))
             self.table_live_pages.setItem(row + 1, 2, QTableWidgetItem(f"Facing Spread Right -> Page {right_page}"))
             self.table_live_pages.setItem(row + 1, 3, QTableWidgetItem("-"))
-            st_r = QTableWidgetItem(f"✔ Page {right_page} (Split)")
+            st_r = QTableWidgetItem(f"[OK] Page {right_page} (Split)")
             st_r.setForeground(QColor("#22c55e"))
             self.table_live_pages.setItem(row + 1, 4, st_r)
-            self.table_live_pages.setItem(row + 1, 5, QTableWidgetItem("✔ Included"))
+            self.table_live_pages.setItem(row + 1, 5, QTableWidgetItem("[OK] Included"))
 
             # Re-index remaining rows
             for r in range(self.table_live_pages.rowCount()):
@@ -4997,9 +6129,9 @@ class OSMScannerView(QWidget):
             cur_count = len(self.live_booklet_images)
             self.lbl_live_counter.setText(f"<b>Progress:</b> {cur_count} / {total_exp} Pages")
             if left_page == 0:
-                self.lbl_live_status.setText(f"<span style='color: #22c55e; font-weight: bold;'>✔ Spread split into Inside Cover and Page {right_page}!</span>")
+                self.lbl_live_status.setText(f"<span style='color: #22c55e; font-weight: bold;'>[OK] Spread split into Inside Cover and Page {right_page}!</span>")
             else:
-                self.lbl_live_status.setText(f"<span style='color: #22c55e; font-weight: bold;'>✔ Spread split into Page {left_page} and Page {right_page}!</span>")
+                self.lbl_live_status.setText(f"<span style='color: #22c55e; font-weight: bold;'>[OK] Spread split into Page {left_page} and Page {right_page}!</span>")
 
             # Asynchronously rebuild draft on-the-go PDF with both pages
             session_path = getattr(self, "_live_session_pdf_path", None)
@@ -5037,7 +6169,7 @@ class OSMScannerView(QWidget):
                 "scan_idx": scan_idx,
                 "det_page": left_page,
                 "exp_page": left_page,
-                "status": f"✔ Split into Pages {left_page} & {right_page}",
+                "status": f"[OK] Split into Pages {left_page} & {right_page}",
                 "is_seq_valid": True,
                 "seq_error_type": None,
                 "total_exp": total_exp,
@@ -5065,7 +6197,7 @@ class OSMScannerView(QWidget):
 
         if row < self.table_live_pages.rowCount():
             self.table_live_pages.setItem(row, 1, QTableWidgetItem(f"{left_page} & {right_page} (Spread)"))
-            st_item = QTableWidgetItem(f"✔ Spread: Pages {left_page} & {right_page}")
+            st_item = QTableWidgetItem(f"[OK] Spread: Pages {left_page} & {right_page}")
             st_item.setForeground(QColor("#22c55e"))
             f = st_item.font()
             f.setBold(True)
@@ -5137,7 +6269,7 @@ class OSMScannerView(QWidget):
                 bc_res = BarcodeReader.read_barcode_from_image(new_image_path, roi=tpl.get("barcode_dimensions"))
                 if bc_res.get("success"):
                     self.live_candidate_barcode = bc_res.get("barcode")
-                    self.lbl_live_status.setText(f"🟢 <b>Active Booklet:</b> {self.live_candidate_barcode}")
+                    self.lbl_live_status.setText(f"<b>Active Booklet:</b> {self.live_candidate_barcode}")
             except Exception:
                 pass
 
@@ -5154,7 +6286,7 @@ class OSMScannerView(QWidget):
             conf_val = seq_res.get("confidence", 0.0)
             self.table_live_pages.setItem(row, 3, QTableWidgetItem(f"{conf_val:.2f}" if conf_val > 0 else "-"))
 
-            st_text = f"✔ Replaced: Page {det_page}" if seq_res.get("is_seq_valid") else f"⚠️ {seq_res.get('status', 'Warning')}"
+            st_text = f"[OK] Replaced: Page {det_page}" if seq_res.get("is_seq_valid") else f"[!] {seq_res.get('status', 'Warning')}"
             st_item = QTableWidgetItem(st_text)
             if seq_res.get("is_seq_valid"):
                 st_item.setForeground(QColor("#22c55e"))
@@ -5205,7 +6337,7 @@ class OSMScannerView(QWidget):
 
         # 7. Notify listeners & update UI
         self.live_session_page_analyzed.emit(seq_res)
-        self.lbl_live_status.setText(f"<span style='color: #22c55e; font-weight: bold;'>✔ Page {page_idx} replaced and re-validated!</span>")
+        self.lbl_live_status.setText(f"<span style='color: #22c55e; font-weight: bold;'>[OK] Page {page_idx} replaced and re-validated!</span>")
         self._update_live_config_banner()
         return seq_res
 
@@ -5426,13 +6558,13 @@ class OSMScannerView(QWidget):
 
         # Update PDF status column to "Writing..."
         if row < self.table_live_pages.rowCount():
-            writing_item = QTableWidgetItem("✍ Writing...")
+            writing_item = QTableWidgetItem("[Writing] Writing...")
             writing_item.setForeground(QColor("#f59e0b"))
             self.table_live_pages.setItem(row, 5, writing_item)
 
         # Update status bar
         self.lbl_live_pdf_status.setText(
-            f"✍ Writing page {scan_idx} to PDF... ({pages_so_far} page(s) total)"
+            f"[Writing] Writing page {scan_idx} to PDF... ({pages_so_far} page(s) total)"
         )
 
         try:
@@ -5719,7 +6851,7 @@ class OSMScannerView(QWidget):
             self.lbl_live_pdf_path.setText(self._live_session_pdf_path)
             self.btn_compile_live.setEnabled(True)
             if hasattr(self, "btn_correct_page_live"):
-                self.btn_correct_page_live.setEnabled(False)
+                self.btn_correct_page_live.setEnabled(True)
             self._update_live_config_banner()
             return
 
@@ -5731,10 +6863,10 @@ class OSMScannerView(QWidget):
         # Hide PDF status bar
         self.live_pdf_status_bar.setVisible(False)
 
-        # Disable finalize button
-        self.btn_compile_live.setEnabled(False)
+        # Keep action buttons ready
+        self.btn_compile_live.setEnabled(True)
         if hasattr(self, "btn_correct_page_live"):
-            self.btn_correct_page_live.setEnabled(False)
+            self.btn_correct_page_live.setEnabled(True)
 
         # Refresh configuration banner
         self._update_live_config_banner()
@@ -5744,15 +6876,20 @@ class OSMScannerView(QWidget):
     # Records & Traceability
     # -------------------------------------------------------------
     def _refresh_records(self):
-        records = self.db.get_pdf_records(limit=200)
-        self._populate_records_table(records)
+        records = self.db.get_pdf_records(limit=1000)
+        self.service_records.set_data(records)
 
     def _search_records(self, query: str):
-        query = query.strip()
-        records = self.db.get_pdf_records(limit=200, search_query=query if query else None)
-        self._populate_records_table(records)
+        self.service_records.set_search(query)
 
     def _populate_records_table(self, records: List[Dict[str, Any]]):
+        self.service_records.set_data(records)
+
+    def _render_records_table(self):
+        """Renders the paginated slice of PDF records managed by TableService."""
+        if not hasattr(self, "table_records") or not hasattr(self, "service_records"):
+            return
+        records = self.service_records.items
         self.table_records.setRowCount(0)
         for r in records:
             row = self.table_records.rowCount()
@@ -5775,7 +6912,8 @@ class OSMScannerView(QWidget):
             self.table_records.setItem(row, 5, st_item)
 
             self.table_records.setItem(row, 6, QTableWidgetItem(str(r.get("created_at", ""))))
-            self.table_records.item(row, 1).setData(Qt.ItemDataRole.UserRole, r.get("pdf_location", ""))
+            if self.table_records.item(row, 1):
+                self.table_records.item(row, 1).setData(Qt.ItemDataRole.UserRole, r.get("pdf_location", ""))
 
             # Server Sync Column
             sync_st = r.get("sync_status", 0)

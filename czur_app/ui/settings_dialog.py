@@ -62,7 +62,7 @@ class SettingsDialog(QDialog):
         self.txt_storage_path = QLineEdit(current_dir)
         self.txt_storage_path.setMinimumHeight(32)
         btn_browse_storage = QPushButton("Browse...")
-        btn_browse_storage.setIcon(get_svg_icon(SVG_FOLDER, "#38bdf8", 16))
+        btn_browse_storage.setIcon(get_svg_icon(SVG_FOLDER, "#0f766e", 16))
         btn_browse_storage.setObjectName("infoButton")
         btn_browse_storage.clicked.connect(self._browse_storage_folder)
 
@@ -76,7 +76,7 @@ class SettingsDialog(QDialog):
 
         storage_layout.addWidget(grp_save)
         storage_layout.addStretch()
-        tabs.addTab(tab_storage, get_svg_icon(SVG_FOLDER, "#38bdf8", 16), "Storage & Paths")
+        tabs.addTab(tab_storage, get_svg_icon(SVG_FOLDER, "#0f766e", 16), "Storage & Paths")
 
         # Tab: Appearance & Theme
         tab_appearance = QWidget()
@@ -111,7 +111,7 @@ class SettingsDialog(QDialog):
 
         app_layout.addWidget(grp_theme)
         app_layout.addStretch()
-        tabs.addTab(tab_appearance, get_svg_icon(SVG_LAYOUT, "#38bdf8", 16), "Appearance")
+        tabs.addTab(tab_appearance, get_svg_icon(SVG_LAYOUT, "#0f766e", 16), "Appearance")
 
         # Tab: DPI, Quality & Brightness Settings
         tab_quality = QWidget()
@@ -176,7 +176,7 @@ class SettingsDialog(QDialog):
         self.spin_quality.valueChanged.connect(self.slider_quality.setValue)
 
         self.lbl_qual_preset = QLabel(f"{saved_qual}%")
-        self.lbl_qual_preset.setStyleSheet("font-weight: bold; color: #38bdf8; min-width: 45px;")
+        self.lbl_qual_preset.setStyleSheet("font-weight: bold; color: #0f766e; min-width: 45px;")
         self.spin_quality.valueChanged.connect(lambda v: self.lbl_qual_preset.setText(f"{v}%"))
 
         h_qual.addWidget(self.slider_quality, 1)
@@ -223,7 +223,7 @@ class SettingsDialog(QDialog):
         quality_layout.addWidget(grp_bright)
         quality_layout.addStretch()
 
-        tabs.addTab(tab_quality, get_svg_icon(SVG_SETTINGS, "#38bdf8", 16), "Quality & Brightness")
+        tabs.addTab(tab_quality, get_svg_icon(SVG_SETTINGS, "#0f766e", 16), "Quality & Brightness")
 
         # Tab 2: SDK Daemon & Connection
         tab_sdk = QWidget()
@@ -267,7 +267,7 @@ class SettingsDialog(QDialog):
 
         sdk_layout.addWidget(grp_auth)
         sdk_layout.addStretch()
-        tabs.addTab(tab_sdk, get_svg_icon(SVG_CONSOLE, "#38bdf8", 16), "SDK & Connection")
+        tabs.addTab(tab_sdk, get_svg_icon(SVG_CONSOLE, "#0f766e", 16), "SDK & Connection")
 
         # Tab 3: Scanning & Hardware Controls
         tab_scan = QWidget()
@@ -433,7 +433,7 @@ class SettingsDialog(QDialog):
 
         scan_layout.addWidget(grp_illum)
         scan_layout.addStretch()
-        tabs.addTab(tab_scan, get_svg_icon(SVG_CAMERA, "#38bdf8", 16), "Scanning & Camera")
+        tabs.addTab(tab_scan, get_svg_icon(SVG_CAMERA, "#0f766e", 16), "Scanning & Camera")
 
         # Tab 4: Machine Identity & Registration
         tab_machine = QWidget()
@@ -487,7 +487,7 @@ class SettingsDialog(QDialog):
 
         mach_layout.addWidget(grp_mach)
         mach_layout.addStretch()
-        tabs.addTab(tab_machine, get_svg_icon(SVG_DATABASE, "#38bdf8", 16), "Machine Identity")
+        tabs.addTab(tab_machine, get_svg_icon(SVG_DATABASE, "#0f766e", 16), "Machine Identity")
 
         main_layout.addWidget(tabs)
 

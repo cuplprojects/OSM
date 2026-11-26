@@ -35,9 +35,10 @@ def main():
         QApplication.setAttribute(Qt.ApplicationAttribute.AA_UseHighDpiPixmaps, True)
 
     app = QApplication(sys.argv)
-    app.setApplicationName("OSM Scanner Studio")
+    app.setApplicationName("OSM Portal - Scanner Studio")
     app.setWindowIcon(get_app_icon())
     app.setFont(QFont("Segoe UI", 10))
+    theme_manager.apply_theme(theme_manager.THEME_LIGHT, app)
     app.setStyleSheet(theme_manager.get_theme_qss())
 
     # Authentication Gateway (Sign In - OSM Scanner Studio)

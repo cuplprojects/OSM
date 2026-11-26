@@ -17,7 +17,9 @@ from PyQt6.QtWidgets import (
 
 from database.connection import get_db_connection
 from services.auth_manager import auth_manager
+from services.table_service import TableService
 from .database_sync_dialog import DatabaseSyncWidget
+from czur_app.ui.table_pagination import PaginatedTableContainer
 from czur_app.theme import _CHECKBOX_CHECKED, _CHECKBOX_INDETERMINATE, _RADIO_CHECKED
 from czur_app.ui.icons import (
     get_svg_icon, SVG_USER_SHIELD, SVG_REFRESH, SVG_DATABASE, SVG_PLUS, SVG_SAVE
@@ -57,8 +59,12 @@ SVG_CHEVRON_DOWN = """<svg viewBox="0 0 24 24" fill="none" stroke="#0f766e" stro
 </svg>"""
 
 
-def get_svg_icon(svg_str: str, size: int = 16) -> QIcon:
-    renderer = QSvgRenderer(QByteArray(svg_str.encode("utf-8")))
+def get_svg_icon(svg_str: str, color: Any = "#0f766e", size: int = 16) -> QIcon:
+    if isinstance(color, int):
+        size = color
+        color = "#0f766e"
+    formatted_svg = svg_str.replace("currentColor", color) if "currentColor" in svg_str else svg_str
+    renderer = QSvgRenderer(QByteArray(formatted_svg.encode("utf-8")))
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
@@ -310,8 +316,8 @@ class ModulePermissionWidget(QWidget):
             self.lbl_count.setText(f"{checked_count}/{total}")
             self.lbl_count.setStyleSheet("""
                 QPushButton {
-                    background-color: #e0f2fe;
-                    color: #0369a1;
+                    background-color: #f0fdf4;
+                    color: #065f46;
                     font-size: 11px;
                     font-weight: 700;
                     padding: 2px 8px;
@@ -319,7 +325,7 @@ class ModulePermissionWidget(QWidget):
                     border-radius: 8px;
                     min-width: 24px;
                 }
-                QPushButton:hover { background-color: #bae6fd; }
+                QPushButton:hover { background-color: #a7f3d0; }
             """)
         else:
             self.lbl_count.setText(f"{total}")
@@ -479,8 +485,8 @@ class RoleEditDialog(QDialog):
                 background: #ffffff;
             }}
             QRadioButton::indicator:checked {{
-                background: #0284c7;
-                border-color: #0284c7;
+                background: #0f766e;
+                border-color: #0f766e;
                 image: url("{_RADIO_CHECKED}");
             }}
         """)
@@ -721,6 +727,19 @@ class RolesPermissionsDialog(QDialog):
         self.db = get_db_connection()
         self.all_roles: List[Dict[str, Any]] = []
 
+        # Exact Web Table Services for Roles and Users
+        self.service_roles = TableService(parent=self)
+        self.service_roles.set_column_mappings({
+            0: "RoleId", 1: "RoleName", 2: "IsActive"
+        })
+        self.service_roles.data_changed.connect(self._render_roles_table)
+
+        self.service_users = TableService(parent=self)
+        self.service_users.set_column_mappings({
+            0: "Id", 1: "Name", 2: "Email", 3: "RoleName", 4: "IsActive"
+        })
+        self.service_users.data_changed.connect(self._render_users_table)
+
         self._setup_ui()
         self._load_roles()
 
@@ -747,7 +766,7 @@ class RolesPermissionsDialog(QDialog):
                 margin-right: 4px;
             }
             QTabBar::tab:selected {
-                background: #0284c7;
+                background: #0f766e;
                 color: #ffffff;
             }
         """)
@@ -796,7 +815,7 @@ class RolesPermissionsDialog(QDialog):
                 background-color: #ffffff;
             }
         """)
-        self.txt_search_roles.textChanged.connect(self._filter_roles)
+        self.txt_search_roles.textChanged.connect(self.service_roles.set_search)
         header_row.addWidget(self.txt_search_roles)
 
         # NEW ROLE Button
@@ -868,23 +887,12 @@ class RolesPermissionsDialog(QDialog):
                 color: #0f172a;
             }
         """)
-        r_layout.addWidget(self.table_roles)
 
-        # Footer Pagination Row
-        footer_row = QHBoxLayout()
-        self.lbl_showing = QLabel("SHOWING 1-6 OF 6")
-        self.lbl_showing.setStyleSheet("font-size: 11px; font-weight: 700; color: #64748b; letter-spacing: 0.5px;")
-        footer_row.addWidget(self.lbl_showing)
-        footer_row.addStretch()
+        # Container with Top and Bottom Web-style Pagination
+        self.container_roles = PaginatedTableContainer(self.table_roles, self.service_roles)
+        r_layout.addWidget(self.container_roles)
 
-        combo_pages = QComboBox()
-        combo_pages.addItems(["10 PER PAGE", "25 PER PAGE", "50 PER PAGE"])
-        combo_pages.setFixedHeight(28)
-        combo_pages.setStyleSheet("font-size: 11px; font-weight: 600; padding: 2px 8px; border: 1px solid #cbd5e1; border-radius: 4px; background: #ffffff;")
-        footer_row.addWidget(combo_pages)
-        r_layout.addLayout(footer_row)
-
-        tabs.addTab(tab_roles, get_svg_icon(SVG_USER_SHIELD, "#0284c7", 16), "Role Management")
+        tabs.addTab(tab_roles, get_svg_icon(SVG_USER_SHIELD, "#0f766e", 16), "Role Management")
 
         # -------------------------------------------------------------
         # Tab 2: User Accounts Directory
@@ -912,10 +920,32 @@ class RolesPermissionsDialog(QDialog):
         """)
         btn_add_u.clicked.connect(self._open_new_user_dialog)
         u_bar.addWidget(btn_add_u)
+
+        self.txt_search_users = QLineEdit()
+        self.txt_search_users.setPlaceholderText("Search users by name, email, role...")
+        self.txt_search_users.setFixedWidth(280)
+        self.txt_search_users.setFixedHeight(36)
+        self.txt_search_users.setStyleSheet("""
+            QLineEdit {
+                border: 1.5px solid #e2e8f0;
+                border-radius: 6px;
+                padding: 6px 12px;
+                font-size: 13px;
+                background-color: #f8fafc;
+                color: #0f172a;
+            }
+            QLineEdit:focus {
+                border-color: #0f766e;
+                background-color: #ffffff;
+            }
+        """)
+        self.txt_search_users.textChanged.connect(self.service_users.set_search)
+        u_bar.addWidget(self.txt_search_users)
+
         u_bar.addStretch()
 
         btn_ref_u = QPushButton("Refresh")
-        btn_ref_u.setIcon(get_svg_icon(SVG_REFRESH, "#0284c7", 14))
+        btn_ref_u.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 14))
         btn_ref_u.setFixedHeight(36)
         btn_ref_u.setStyleSheet("padding: 6px 14px; font-weight: 600; border: 1px solid #cbd5e1; border-radius: 6px; background: #ffffff;")
         btn_ref_u.clicked.connect(self._load_users)
@@ -954,16 +984,19 @@ class RolesPermissionsDialog(QDialog):
                 border-bottom: 1px solid #f1f5f9;
             }
         """)
-        u_layout.addWidget(self.table_users)
 
-        tabs.addTab(tab_users, get_svg_icon(SVG_USER_SHIELD, "#0284c7", 16), "Users Directory")
+        # Container with Top and Bottom Web-style Pagination
+        self.container_users = PaginatedTableContainer(self.table_users, self.service_users)
+        u_layout.addWidget(self.container_users)
+
+        tabs.addTab(tab_users, get_svg_icon(SVG_USER_SHIELD, "#0f766e", 16), "Users Directory")
 
         # -------------------------------------------------------------
         # Tab 3: Database Connection & Synchronization
         # -------------------------------------------------------------
         self.db_sync_widget = DatabaseSyncWidget(self)
         self.db_sync_widget.connection_changed.connect(self._on_db_connection_changed)
-        tabs.addTab(self.db_sync_widget, get_svg_icon(SVG_DATABASE, "#0284c7", 16), "Database & Sync")
+        tabs.addTab(self.db_sync_widget, get_svg_icon(SVG_DATABASE, "#0f766e", 16), "Database & Sync")
 
         main_layout.addWidget(tabs)
 
@@ -996,12 +1029,12 @@ class RolesPermissionsDialog(QDialog):
 
     def _load_roles(self):
         self.all_roles = self.db.get_roles()
-        self._render_roles_table(self.all_roles)
+        self.service_roles.set_items(self.all_roles)
         self._load_users()
 
-    def _render_roles_table(self, roles: List[Dict[str, Any]]):
+    def _render_roles_table(self):
+        roles = self.service_roles.items
         self.table_roles.setRowCount(0)
-        self.lbl_showing.setText(f"SHOWING 1-{len(roles)} OF {len(roles)}")
 
         for r in roles:
             row = self.table_roles.rowCount()
@@ -1157,8 +1190,12 @@ class RolesPermissionsDialog(QDialog):
     # User Directory Logic
     # -------------------------------------------------------------
     def _load_users(self):
-        self.table_users.setRowCount(0)
         users = self.db.get_users()
+        self.service_users.set_items(users)
+
+    def _render_users_table(self):
+        self.table_users.setRowCount(0)
+        users = self.service_users.items
         for u in users:
             row = self.table_users.rowCount()
             self.table_users.insertRow(row)

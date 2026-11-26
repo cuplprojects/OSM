@@ -310,7 +310,7 @@ class InteractiveOCRCanvas(QWidget):
                     pen = QPen(QColor("#facc15"), 2.4)
                     brush = QBrush(QColor(250, 204, 21, 90))
                 elif is_hovered:
-                    pen = QPen(QColor("#38bdf8"), 2.0)
+                    pen = QPen(QColor("#0f766e"), 2.0)
                     brush = QBrush(QColor(56, 189, 248, 65))
                 else:
                     if conf >= 0.80:
@@ -426,7 +426,7 @@ class OCRInspectorWidget(QWidget):
         # Brand Title
         self.lbl_title = QLabel("<b>OCR Text Studio</b>")
         self.lbl_title.setObjectName("brandTitle")
-        self.lbl_title.setStyleSheet("font-size: 15px; color: #38bdf8; font-weight: bold;")
+        self.lbl_title.setStyleSheet("font-size: 15px; color: #0f766e; font-weight: bold;")
         top_bar1.addWidget(self.lbl_title)
 
         top_bar1.addSpacing(10)
@@ -482,7 +482,7 @@ class OCRInspectorWidget(QWidget):
         self.btn_run_ocr = QPushButton("⚡ Run OCR (Page)")
         self.btn_run_ocr.setObjectName("primaryButton")
         self.btn_run_ocr.setStyleSheet(
-            "background-color: #0284c7; color: white; font-weight: bold; padding: 6px 14px; border-radius: 4px;"
+            "background-color: #0f766e; color: white; font-weight: bold; padding: 6px 14px; border-radius: 4px;"
         )
         self.btn_run_ocr.clicked.connect(self._run_ocr_current)
         top_bar1.addWidget(self.btn_run_ocr)
@@ -491,7 +491,7 @@ class OCRInspectorWidget(QWidget):
         self.btn_batch_ocr = QPushButton("📚 OCR All Pages")
         self.btn_batch_ocr.setToolTip("Run OCR recognition across all pages in the document")
         self.btn_batch_ocr.setStyleSheet(
-            "background-color: #334155; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;"
+            "background-color: #0f766e; color: white; font-weight: bold; padding: 6px 12px; border-radius: 6px; border: none;"
         )
         self.btn_batch_ocr.clicked.connect(self._run_batch_ocr)
         top_bar1.addWidget(self.btn_batch_ocr)
@@ -543,12 +543,12 @@ class OCRInspectorWidget(QWidget):
         self.search_box.textChanged.connect(self._on_search_text)
         self.search_box.setFixedWidth(210)
         self.search_box.setStyleSheet(
-            "background-color: #1e293b; color: white; border: 1px solid #475569; border-radius: 4px; padding: 4px 8px;"
+            "background-color: #ffffff; color: #111827; border: 1px solid #d1d5db; border-radius: 6px; padding: 4px 8px;"
         )
         top_bar2.addWidget(self.search_box)
 
         self.lbl_search_count = QLabel("")
-        self.lbl_search_count.setStyleSheet("color: #facc15; font-size: 11px;")
+        self.lbl_search_count.setStyleSheet("color: #0f766e; font-size: 11px;")
         top_bar2.addWidget(self.lbl_search_count)
 
         top_bar2.addStretch()
@@ -571,7 +571,7 @@ class OCRInspectorWidget(QWidget):
 
         self.btn_export_pdf = QPushButton("📑 Searchable .PDF")
         self.btn_export_pdf.setToolTip("Export high-quality PDF with embedded invisible searchable text layer")
-        self.btn_export_pdf.setStyleSheet("color: #38bdf8; font-weight: bold;")
+        self.btn_export_pdf.setStyleSheet("color: #0f766e; font-weight: bold;")
         self.btn_export_pdf.clicked.connect(self._export_pdf)
         top_bar2.addWidget(self.btn_export_pdf)
 
@@ -583,7 +583,7 @@ class OCRInspectorWidget(QWidget):
         self.progress_bar.setVisible(False)
         self.progress_bar.setFixedHeight(5)
         self.progress_bar.setStyleSheet(
-            "QProgressBar { background-color: #1e293b; border: none; } QProgressBar::chunk { background-color: #38bdf8; }"
+            "QProgressBar { background-color: #e2e8e6; border: none; } QProgressBar::chunk { background-color: #0f766e; }"
         )
         main_layout.addWidget(self.progress_bar)
 
@@ -605,14 +605,14 @@ class OCRInspectorWidget(QWidget):
         editor_layout.setSpacing(4)
 
         lbl_editor_hdr = QLabel("<b>Extracted Text & Layout Structure:</b>")
-        lbl_editor_hdr.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        lbl_editor_hdr.setStyleSheet("color: #6b7280; font-size: 11px;")
         editor_layout.addWidget(lbl_editor_hdr)
 
         self.text_edit = QTextEdit()
         self.text_edit.setPlaceholderText("OCR recognized text will appear here. Click words to locate on image...")
         self.text_edit.setFont(QFont("Consolas", 11))
         self.text_edit.setStyleSheet(
-            "background-color: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 6px; padding: 8px;"
+            "background-color: #ffffff; color: #111827; border: 1px solid #e2e8e6; border-radius: 6px; padding: 8px;"
         )
         self.text_edit.cursorPositionChanged.connect(self._on_text_cursor_changed)
         editor_layout.addWidget(self.text_edit)

@@ -46,7 +46,7 @@ class InteractiveImageCanvas(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.setStyleSheet("background-color: #0b0f19; border: 1px solid #1e293b; border-radius: 6px;")
+        self.setStyleSheet("background-color: #ffffff; border: 1px solid #1e293b; border-radius: 6px;")
 
         self._pixmap_item: Optional[QGraphicsPixmapItem] = None
         self._current_zoom = 1.0
@@ -93,11 +93,11 @@ class InteractiveImageCanvas(QGraphicsView):
                     lx, ly, lw, lh = left_roi
                     self.scene.addRect(
                         QRectF(float(lx), float(ly), float(lw), float(lh)),
-                        QPen(QColor("#38bdf8"), 3, Qt.PenStyle.DashLine),
+                        QPen(QColor("#0f766e"), 3, Qt.PenStyle.DashLine),
                         QBrush(QColor(56, 189, 248, 35))
                     )
                     l_lbl = self.scene.addText("[Left Page ROI]", QFont("Segoe UI", 11, QFont.Weight.Bold))
-                    l_lbl.setDefaultTextColor(QColor("#38bdf8"))
+                    l_lbl.setDefaultTextColor(QColor("#0f766e"))
                     l_lbl.setPos(float(lx), max(0.0, float(ly) - 24.0))
 
                 if right_roi:
@@ -115,11 +115,11 @@ class InteractiveImageCanvas(QGraphicsView):
                 rx, ry, rw, rh = roi
                 self._roi_rect = self.scene.addRect(
                     QRectF(float(rx), float(ry), float(rw), float(rh)),
-                    QPen(QColor("#0284c7"), 4, Qt.PenStyle.DashLine),
+                    QPen(QColor("#0f766e"), 4, Qt.PenStyle.DashLine),
                     QBrush(QColor(2, 132, 199, 40))
                 )
                 label = self.scene.addText("[Page Number ROI]", QFont("Segoe UI", 12, QFont.Weight.Bold))
-                label.setDefaultTextColor(QColor("#38bdf8"))
+                label.setDefaultTextColor(QColor("#0f766e"))
                 label.setPos(float(rx), max(0.0, float(ry) - 28.0))
 
             self.fit_in_view()
@@ -253,8 +253,8 @@ class SequenceCorrectionDialog(QDialog):
         main_layout.setSpacing(10)
         self.setStyleSheet("""
             QDialog {
-                background-color: #0f172a;
-                color: #f8fafc;
+                background-color: #f7f9f8;
+                color: #111827;
             }
             QLabel {
                 color: #f8fafc;
@@ -285,7 +285,7 @@ class SequenceCorrectionDialog(QDialog):
         banner_frame.setObjectName("seqAlertBanner")
         banner_frame.setStyleSheet("""
             QFrame#seqAlertBanner {
-                background-color: #1e1b4b;
+                background-color: #fef2f2;
                 border: 1px solid #dc2626;
                 border-left: 6px solid #ef4444;
                 border-radius: 6px;
@@ -348,22 +348,22 @@ class SequenceCorrectionDialog(QDialog):
         toolbar.addStretch()
 
         btn_fit = QPushButton("Fit Page")
-        btn_fit.setStyleSheet("background-color: #1e293b; color: #e2e8f0; padding: 4px 10px; border-radius: 4px; border: 1px solid #334155; font-size: 11px;")
+        btn_fit.setStyleSheet("background-color: #ffffff; color: #374151; padding: 4px 10px; border-radius: 4px; border: 1px solid #d1d5db; font-size: 11px;")
         btn_fit.clicked.connect(lambda: self.canvas.fit_in_view())
         toolbar.addWidget(btn_fit)
 
         btn_in = QPushButton("Zoom In")
-        btn_in.setStyleSheet("background-color: #1e293b; color: #e2e8f0; padding: 4px 10px; border-radius: 4px; border: 1px solid #334155; font-size: 11px;")
+        btn_in.setStyleSheet("background-color: #ffffff; color: #374151; padding: 4px 10px; border-radius: 4px; border: 1px solid #d1d5db; font-size: 11px;")
         btn_in.clicked.connect(lambda: self.canvas.zoom_in())
         toolbar.addWidget(btn_in)
 
         btn_out = QPushButton("Zoom Out")
-        btn_out.setStyleSheet("background-color: #1e293b; color: #e2e8f0; padding: 4px 10px; border-radius: 4px; border: 1px solid #334155; font-size: 11px;")
+        btn_out.setStyleSheet("background-color: #ffffff; color: #374151; padding: 4px 10px; border-radius: 4px; border: 1px solid #d1d5db; font-size: 11px;")
         btn_out.clicked.connect(lambda: self.canvas.zoom_out())
         toolbar.addWidget(btn_out)
 
         btn_act = QPushButton("1:1 Actual")
-        btn_act.setStyleSheet("background-color: #1e293b; color: #e2e8f0; padding: 4px 10px; border-radius: 4px; border: 1px solid #334155; font-size: 11px;")
+        btn_act.setStyleSheet("background-color: #ffffff; color: #374151; padding: 4px 10px; border-radius: 4px; border: 1px solid #d1d5db; font-size: 11px;")
         btn_act.clicked.connect(lambda: self.canvas.zoom_actual())
         toolbar.addWidget(btn_act)
 
@@ -371,19 +371,19 @@ class SequenceCorrectionDialog(QDialog):
         toolbar.addSpacing(6)
         btn_rot_left = QPushButton("↶ 90°")
         btn_rot_left.setToolTip("Rotate 90° Counter-Clockwise")
-        btn_rot_left.setStyleSheet("background-color: #1e293b; color: #38bdf8; padding: 4px 8px; border-radius: 4px; border: 1px solid #0284c7; font-size: 11px; font-weight: bold;")
+        btn_rot_left.setStyleSheet("background-color: #ffffff; color: #0f766e; padding: 4px 8px; border-radius: 4px; border: 1px solid #0f766e; font-size: 11px; font-weight: bold;")
         btn_rot_left.clicked.connect(lambda: self.rotate_image_and_refresh(270))
         toolbar.addWidget(btn_rot_left)
 
         btn_rot_right = QPushButton("↷ 90°")
         btn_rot_right.setToolTip("Rotate 90° Clockwise")
-        btn_rot_right.setStyleSheet("background-color: #1e293b; color: #38bdf8; padding: 4px 8px; border-radius: 4px; border: 1px solid #0284c7; font-size: 11px; font-weight: bold;")
+        btn_rot_right.setStyleSheet("background-color: #ffffff; color: #0f766e; padding: 4px 8px; border-radius: 4px; border: 1px solid #0f766e; font-size: 11px; font-weight: bold;")
         btn_rot_right.clicked.connect(lambda: self.rotate_image_and_refresh(90))
         toolbar.addWidget(btn_rot_right)
 
-        btn_flip_180 = QPushButton("🔄 Flip 180°")
+        btn_flip_180 = QPushButton("Flip 180°")
         btn_flip_180.setToolTip("Rotate 180° (Fix Inverted / Upside-Down Scan)")
-        btn_flip_180.setStyleSheet("background-color: #1e293b; color: #f59e0b; padding: 4px 8px; border-radius: 4px; border: 1px solid #d97706; font-size: 11px; font-weight: bold;")
+        btn_flip_180.setStyleSheet("background-color: #ffffff; color: #b45309; padding: 4px 8px; border-radius: 4px; border: 1px solid #f59e0b; font-size: 11px; font-weight: bold;")
         btn_flip_180.clicked.connect(lambda: self.rotate_image_and_refresh(180))
         toolbar.addWidget(btn_flip_180)
 
@@ -394,7 +394,7 @@ class SequenceCorrectionDialog(QDialog):
         left_layout.addWidget(self.canvas, 1)
 
         lbl_hint = QLabel("<b>Click directly on the printed page number in the image above</b> to snap the detection box onto it.")
-        lbl_hint.setStyleSheet("font-size: 11px; color: #38bdf8; background-color: #0f172a; padding: 5px 8px; border-radius: 4px; border: 1px solid #1e293b;")
+        lbl_hint.setStyleSheet("font-size: 11px; color: #0f766e; background-color: #0f172a; padding: 5px 8px; border-radius: 4px; border: 1px solid #1e293b;")
         left_layout.addWidget(lbl_hint)
 
         splitter.addWidget(left_widget)
@@ -404,7 +404,7 @@ class SequenceCorrectionDialog(QDialog):
         right_scroll.setWidgetResizable(True)
         right_scroll.setFixedWidth(380)
         right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        right_scroll.setStyleSheet("background-color: #131c2e; border: 1px solid #1e293b; border-radius: 6px;")
+        right_scroll.setStyleSheet("background-color: #ffffff; border: 1px solid #1e293b; border-radius: 6px;")
 
         right_container = QWidget()
         right_layout = QVBoxLayout(right_container)
@@ -413,13 +413,13 @@ class SequenceCorrectionDialog(QDialog):
 
         # Card 1: Page Number ROI Zoom Preview
         crop_box = QFrame()
-        crop_box.setStyleSheet("background-color: #0b0f19; border: 1px solid #334155; border-radius: 6px; padding: 8px;")
+        crop_box.setStyleSheet("background-color: #ffffff; border: 1px solid #334155; border-radius: 6px; padding: 8px;")
         crop_layout = QVBoxLayout(crop_box)
         crop_layout.setContentsMargins(6, 6, 6, 6)
         crop_layout.setSpacing(6)
 
         lbl_crop_hdr = QLabel("<b>Page Number ROI Close-up:</b>")
-        lbl_crop_hdr.setStyleSheet("font-size: 11px; color: #38bdf8;")
+        lbl_crop_hdr.setStyleSheet("font-size: 11px; color: #0f766e;")
         crop_layout.addWidget(lbl_crop_hdr)
 
         # Single Preview
@@ -430,26 +430,26 @@ class SequenceCorrectionDialog(QDialog):
         self.lbl_crop_preview = QLabel("Loading close-up...")
         self.lbl_crop_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_crop_preview.setMinimumHeight(110)
-        self.lbl_crop_preview.setStyleSheet("background-color: #020617; border: 1px dashed #0284c7; border-radius: 4px;")
+        self.lbl_crop_preview.setStyleSheet("background-color: #020617; border: 1px dashed #0f766e; border-radius: 4px;")
         s_crop_layout.addWidget(self.lbl_crop_preview)
 
         s_nudge_row = QHBoxLayout()
         s_nudge_row.setSpacing(4)
         btn_s_left = QPushButton("◀")
         btn_s_left.setToolTip("Shift ROI Left (-20px)")
-        btn_s_left.setStyleSheet("background-color: #1e293b; color: #38bdf8; border: 1px solid #0284c7; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_s_left.setStyleSheet("background-color: #ffffff; color: #0f766e; border: 1px solid #0f766e; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
         btn_s_left.clicked.connect(lambda: self.nudge_single_roi(-20, 0))
         btn_s_up = QPushButton("▲")
         btn_s_up.setToolTip("Shift ROI Up (-20px)")
-        btn_s_up.setStyleSheet("background-color: #1e293b; color: #38bdf8; border: 1px solid #0284c7; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_s_up.setStyleSheet("background-color: #ffffff; color: #0f766e; border: 1px solid #0f766e; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
         btn_s_up.clicked.connect(lambda: self.nudge_single_roi(0, -20))
         btn_s_down = QPushButton("▼")
         btn_s_down.setToolTip("Shift ROI Down (+20px)")
-        btn_s_down.setStyleSheet("background-color: #1e293b; color: #38bdf8; border: 1px solid #0284c7; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_s_down.setStyleSheet("background-color: #ffffff; color: #0f766e; border: 1px solid #0f766e; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
         btn_s_down.clicked.connect(lambda: self.nudge_single_roi(0, 20))
         btn_s_right = QPushButton("▶")
         btn_s_right.setToolTip("Shift ROI Right (+20px)")
-        btn_s_right.setStyleSheet("background-color: #1e293b; color: #38bdf8; border: 1px solid #0284c7; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_s_right.setStyleSheet("background-color: #ffffff; color: #0f766e; border: 1px solid #0f766e; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
         btn_s_right.clicked.connect(lambda: self.nudge_single_roi(20, 0))
         s_nudge_row.addWidget(btn_s_left)
         s_nudge_row.addWidget(btn_s_up)
@@ -467,32 +467,32 @@ class SequenceCorrectionDialog(QDialog):
 
         # Left crop box
         l_crop_col = QVBoxLayout()
-        lbl_l_tag = QLabel("⬅ <b>Left Page # ROI:</b>")
-        lbl_l_tag.setStyleSheet("font-size: 10px; color: #38bdf8;")
+        lbl_l_tag = QLabel("<b>Left Page # ROI:</b>")
+        lbl_l_tag.setStyleSheet("font-size: 10px; color: #0f766e;")
         l_crop_col.addWidget(lbl_l_tag)
         self.lbl_crop_left = QLabel("Left ROI")
         self.lbl_crop_left.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_crop_left.setMinimumHeight(95)
-        self.lbl_crop_left.setStyleSheet("background-color: #020617; border: 1px dashed #38bdf8; border-radius: 4px;")
+        self.lbl_crop_left.setStyleSheet("background-color: #020617; border: 1px dashed #0f766e; border-radius: 4px;")
         l_crop_col.addWidget(self.lbl_crop_left)
 
         l_nudge_row = QHBoxLayout()
         l_nudge_row.setSpacing(4)
         btn_l_left = QPushButton("◀")
         btn_l_left.setToolTip("Shift Left Page ROI Left (-20px)")
-        btn_l_left.setStyleSheet("background-color: #1e293b; color: #38bdf8; border: 1px solid #0284c7; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_l_left.setStyleSheet("background-color: #ffffff; color: #0f766e; border: 1px solid #0f766e; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
         btn_l_left.clicked.connect(lambda: self.nudge_left_roi(-20, 0))
         btn_l_up = QPushButton("▲")
         btn_l_up.setToolTip("Shift Left Page ROI Up (-20px)")
-        btn_l_up.setStyleSheet("background-color: #1e293b; color: #38bdf8; border: 1px solid #0284c7; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_l_up.setStyleSheet("background-color: #ffffff; color: #0f766e; border: 1px solid #0f766e; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
         btn_l_up.clicked.connect(lambda: self.nudge_left_roi(0, -20))
         btn_l_down = QPushButton("▼")
         btn_l_down.setToolTip("Shift Left Page ROI Down (+20px)")
-        btn_l_down.setStyleSheet("background-color: #1e293b; color: #38bdf8; border: 1px solid #0284c7; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_l_down.setStyleSheet("background-color: #ffffff; color: #0f766e; border: 1px solid #0f766e; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
         btn_l_down.clicked.connect(lambda: self.nudge_left_roi(0, 20))
         btn_l_right = QPushButton("▶")
         btn_l_right.setToolTip("Shift Left Page ROI Right (+20px)")
-        btn_l_right.setStyleSheet("background-color: #1e293b; color: #38bdf8; border: 1px solid #0284c7; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_l_right.setStyleSheet("background-color: #ffffff; color: #0f766e; border: 1px solid #0f766e; font-size: 12px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
         btn_l_right.clicked.connect(lambda: self.nudge_left_roi(20, 0))
         l_nudge_row.addWidget(btn_l_left)
         l_nudge_row.addWidget(btn_l_up)
@@ -517,19 +517,19 @@ class SequenceCorrectionDialog(QDialog):
         r_nudge_row.setSpacing(4)
         btn_r_left = QPushButton("Left")
         btn_r_left.setToolTip("Shift Right Page ROI Left (-20px)")
-        btn_r_left.setStyleSheet("background-color: #1e293b; color: #34d399; border: 1px solid #059669; font-size: 10px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_r_left.setStyleSheet("background-color: #ffffff; color: #0f766e; border: 1px solid #0f766e; font-size: 10px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
         btn_r_left.clicked.connect(lambda: self.nudge_right_roi(-20, 0))
         btn_r_up = QPushButton("Up")
         btn_r_up.setToolTip("Shift Right Page ROI Up (-20px)")
-        btn_r_up.setStyleSheet("background-color: #1e293b; color: #34d399; border: 1px solid #059669; font-size: 10px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_r_up.setStyleSheet("background-color: #ffffff; color: #0f766e; border: 1px solid #0f766e; font-size: 10px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
         btn_r_up.clicked.connect(lambda: self.nudge_right_roi(0, -20))
         btn_r_down = QPushButton("Down")
         btn_r_down.setToolTip("Shift Right Page ROI Down (+20px)")
-        btn_r_down.setStyleSheet("background-color: #1e293b; color: #34d399; border: 1px solid #059669; font-size: 10px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_r_down.setStyleSheet("background-color: #ffffff; color: #0f766e; border: 1px solid #0f766e; font-size: 10px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
         btn_r_down.clicked.connect(lambda: self.nudge_right_roi(0, 20))
         btn_r_right = QPushButton("Right")
         btn_r_right.setToolTip("Shift Right Page ROI Right (+20px)")
-        btn_r_right.setStyleSheet("background-color: #1e293b; color: #34d399; border: 1px solid #059669; font-size: 10px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
+        btn_r_right.setStyleSheet("background-color: #ffffff; color: #0f766e; border: 1px solid #0f766e; font-size: 10px; font-weight: bold; padding: 3px 6px; border-radius: 3px;")
         btn_r_right.clicked.connect(lambda: self.nudge_right_roi(20, 0))
         r_nudge_row.addWidget(btn_r_left)
         r_nudge_row.addWidget(btn_r_up)
@@ -553,7 +553,7 @@ class SequenceCorrectionDialog(QDialog):
 
         # Card 2: Manual Correction Action
         correct_card = QFrame()
-        correct_card.setStyleSheet("background-color: #0b0f19; border: 1px solid #059669; border-radius: 6px; padding: 10px;")
+        correct_card.setStyleSheet("background-color: #ffffff; border: 1px solid #059669; border-radius: 6px; padding: 10px;")
         correct_layout = QVBoxLayout(correct_card)
         correct_layout.setContentsMargins(8, 8, 8, 8)
         correct_layout.setSpacing(8)
@@ -642,8 +642,8 @@ class SequenceCorrectionDialog(QDialog):
         # Left Spinbox
         l_spin_box = QVBoxLayout()
         l_spin_box.setSpacing(2)
-        lbl_l_spin = QLabel("⬅ Left Page #:")
-        lbl_l_spin.setStyleSheet("font-size: 12px; font-weight: 600; color: #38bdf8;")
+        lbl_l_spin = QLabel("Left Page #:")
+        lbl_l_spin.setStyleSheet("font-size: 12px; font-weight: 600; color: #0f766e;")
         self.spin_left_page = QSpinBox()
         self.spin_left_page.setRange(0, 500)
         self.spin_left_page.setValue(self.default_left_page)
@@ -651,10 +651,10 @@ class SequenceCorrectionDialog(QDialog):
         self.spin_left_page.setStyleSheet("""
             QSpinBox {
                 background-color: #1e293b;
-                color: #38bdf8;
+                color: #0f766e;
                 font-size: 15px;
                 font-weight: bold;
-                border: 2px solid #0284c7;
+                border: 2px solid #0f766e;
                 border-radius: 6px;
                 padding: 4px;
             }
@@ -751,7 +751,7 @@ class SequenceCorrectionDialog(QDialog):
 
         # Card 3: Alternative Actions (Rescan or Keep)
         alt_card = QFrame()
-        alt_card.setStyleSheet("background-color: #0b0f19; border: 1px solid #334155; border-radius: 6px; padding: 10px;")
+        alt_card.setStyleSheet("background-color: #ffffff; border: 1px solid #334155; border-radius: 6px; padding: 10px;")
         alt_layout = QVBoxLayout(alt_card)
         alt_layout.setContentsMargins(8, 8, 8, 8)
         alt_layout.setSpacing(8)
@@ -766,7 +766,7 @@ class SequenceCorrectionDialog(QDialog):
         self.btn_recapture_page.setToolTip("Capture a new scan for this page from the connected camera/scanner")
         self.btn_recapture_page.setStyleSheet("""
             QPushButton {
-                background-color: #0284c7;
+                background-color: #0f766e;
                 color: white;
                 font-size: 12px;
                 font-weight: bold;
@@ -774,7 +774,7 @@ class SequenceCorrectionDialog(QDialog):
                 border: none;
             }
             QPushButton:hover {
-                background-color: #0369a1;
+                background-color: #065f46;
             }
         """)
         self.btn_recapture_page.clicked.connect(self._on_recapture_page)

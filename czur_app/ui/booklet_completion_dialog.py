@@ -33,7 +33,7 @@ from PyQt6.QtWidgets import (
 from services.page_number_validator import PageNumberValidator
 from services.barcode_reader import BarcodeReader
 from czur_app.czur_image_processor import CZURImageProcessor, ColorMode
-from ..theme import CHEVRON_DOWN_DARK, CHEVRON_DOWN_DARK_HOVER
+from ..theme import CHEVRON_DOWN_LIGHT, CHEVRON_DOWN_LIGHT_HOVER
 from .icons import (
     get_svg_icon, SVG_SHIELD_CHECK, SVG_AUDIT, SVG_CAMERA,
     SVG_BOOKLET, SVG_REFRESH, SVG_SAVE, SVG_CHEVRON_RIGHT, SVG_SEARCH
@@ -57,7 +57,7 @@ class CorrectionImageCanvas(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.setStyleSheet("background-color: #0b0f19; border: 1px solid #1e293b; border-radius: 6px;")
+        self.setStyleSheet("background-color: #ffffff; border: 1px solid #1e293b; border-radius: 6px;")
         self._pixmap_item: Optional[QGraphicsPixmapItem] = None
 
     def set_image(self, pixmap: QPixmap, highlight_box: Optional[Tuple[int, int, int, int]] = None):
@@ -82,7 +82,7 @@ class CorrectionImageCanvas(QGraphicsView):
                     x, y, w, h = box_vals
                     self.scene.addRect(
                         QRectF(float(x), float(y), float(w), float(h)),
-                        QPen(QColor("#38bdf8"), 3, Qt.PenStyle.DashLine),
+                        QPen(QColor("#0f766e"), 3, Qt.PenStyle.DashLine),
                         QBrush(QColor(56, 189, 248, 40))
                     )
             self.fitInView(self.scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
@@ -144,14 +144,14 @@ class PostScanningCorrectionDialog(QDialog):
         self.setModal(True)
         self.setStyleSheet("""
             QDialog {
-                background-color: #0f172a;
-                color: #f8fafc;
+                background-color: #f7f9f8;
+                color: #111827;
             }
             QLabel {
                 color: #f8fafc;
             }
             QGroupBox {
-                background-color: #141e33;
+                background-color: #ffffff;
                 border: 1px solid #334155;
                 border-radius: 8px;
                 margin-top: 10px;
@@ -265,7 +265,7 @@ class PostScanningCorrectionDialog(QDialog):
         top_header = QFrame()
         top_header.setStyleSheet("""
             QFrame {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #1e293b, stop:1 #0f172a);
+                background-color: #ffffff;
                 border: 1px solid #334155;
                 border-radius: 8px;
                 padding: 10px 14px;
@@ -297,11 +297,11 @@ class PostScanningCorrectionDialog(QDialog):
         valid_cnt = sum(1 for r in self.page_records if r["category"] == "VALID")
         issue_cnt = len(self.page_records) - valid_cnt
 
-        self.lbl_stat_valid = QLabel(f"✔ {valid_cnt} Valid")
+        self.lbl_stat_valid = QLabel(f"[OK] {valid_cnt} Valid")
         self.lbl_stat_valid.setStyleSheet("background-color: #064e3b; color: #34d399; font-weight: 700; font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid #059669;")
         th_layout.addWidget(self.lbl_stat_valid)
 
-        self.lbl_stat_issues = QLabel(f"⚠️ {issue_cnt} Need Review")
+        self.lbl_stat_issues = QLabel(f"[!] {issue_cnt} Need Review")
         if issue_cnt > 0:
             self.lbl_stat_issues.setStyleSheet("background-color: #451a03; color: #fbbf24; font-weight: 700; font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid #d97706;")
         else:
@@ -312,7 +312,7 @@ class PostScanningCorrectionDialog(QDialog):
 
         # 2. Main Body Splitter (Left: Page List/Table | Right: Preview & Recapture Workspace)
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setStyleSheet("QSplitter::handle { background-color: #334155; width: 2px; }")
+        splitter.setStyleSheet("QSplitter::handle { background-color: #e2e8e6; width: 2px; }")
 
         # LEFT PANEL: Page Table with status indicators
         left_widget = QWidget()
@@ -353,17 +353,17 @@ class PostScanningCorrectionDialog(QDialog):
                 background: transparent;
             }}
             QComboBox::down-arrow {{
-                image: url({CHEVRON_DOWN_DARK});
+                image: url({CHEVRON_DOWN_LIGHT});
                 width: 12px;
                 height: 12px;
             }}
             QComboBox::down-arrow:hover {{
-                image: url({CHEVRON_DOWN_DARK_HOVER});
+                image: url({CHEVRON_DOWN_LIGHT_HOVER});
             }}
             QComboBox QAbstractItemView {{
                 background-color: #1e293b;
                 color: #f8fafc;
-                selection-background-color: #0284c7;
+                selection-background-color: #0f766e;
             }}
         """)
         self.combo_filter.currentIndexChanged.connect(self._apply_table_filter)
@@ -381,7 +381,7 @@ class PostScanningCorrectionDialog(QDialog):
         self.table_pages.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table_pages.setStyleSheet("""
             QTableWidget {
-                background-color: #141e33;
+                background-color: #ffffff;
                 color: #f8fafc;
                 gridline-color: #1e293b;
                 border: 1px solid #334155;
@@ -389,7 +389,7 @@ class PostScanningCorrectionDialog(QDialog):
                 font-size: 11px;
             }
             QTableWidget::item:selected {
-                background-color: #0284c7;
+                background-color: #0f766e;
                 color: #ffffff;
             }
             QHeaderView::section {
@@ -429,7 +429,7 @@ class PostScanningCorrectionDialog(QDialog):
         self.lbl_selected_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #f8fafc;")
         sp_layout.addWidget(self.lbl_selected_title)
 
-        self.lbl_selected_badge = QLabel("✔ Valid")
+        self.lbl_selected_badge = QLabel("[OK] Valid")
         self.lbl_selected_badge.setStyleSheet("font-size: 11px; font-weight: 600; color: #34d399; background: #064e3b; padding: 2px 8px; border-radius: 4px;")
         sp_layout.addWidget(self.lbl_selected_badge)
 
@@ -441,7 +441,7 @@ class PostScanningCorrectionDialog(QDialog):
 
         # Dual Canvas Viewer Splitter (Left: Current Image | Right: New Preview)
         self.view_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.view_splitter.setStyleSheet("QSplitter::handle { background-color: #334155; width: 2px; }")
+        self.view_splitter.setStyleSheet("QSplitter::handle { background-color: #e2e8e6; width: 2px; }")
 
         # Left Canvas: Current Scanned Page
         self.box_current_image = QGroupBox("Current Page Image")
@@ -455,10 +455,10 @@ class PostScanningCorrectionDialog(QDialog):
         self.box_staged_image = QGroupBox("Newly Captured Page (Preview)")
         self.box_staged_image.setStyleSheet("""
             QGroupBox {
-                border-color: #0284c7;
+                border-color: #0f766e;
             }
             QGroupBox::title {
-                color: #38bdf8;
+                color: #0f766e;
             }
         """)
         bsi_layout = QVBoxLayout(self.box_staged_image)
@@ -491,7 +491,7 @@ class PostScanningCorrectionDialog(QDialog):
         self.btn_recapture.setToolTip("Capture live frame from the connected scanner for this page")
         self.btn_recapture.setStyleSheet("""
             QPushButton {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0284c7, stop:1 #0369a1);
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0f766e, stop:1 #065f46);
                 color: #ffffff;
                 font-weight: 600;
                 font-size: 12px;
@@ -500,7 +500,7 @@ class PostScanningCorrectionDialog(QDialog):
                 min-height: 32px;
             }
             QPushButton:hover {
-                background: #0284c7;
+                background: #0f766e;
             }
         """)
         self.btn_recapture.clicked.connect(self._on_recapture_clicked)
@@ -684,25 +684,25 @@ class PostScanningCorrectionDialog(QDialog):
         """Creates styled table item with color-coded status badge."""
         item = QTableWidgetItem()
         if category == "VALID":
-            item.setText(f"✔ {desc}")
+            item.setText(f"[OK] {desc}")
             item.setForeground(QColor("#34d399"))
         elif category == "MISMATCH":
-            item.setText(f"⚠️ {desc}")
+            item.setText(f"[!] {desc}")
             item.setForeground(QColor("#f87171"))
             f = item.font()
             f.setBold(True)
             item.setFont(f)
         elif category == "DUPLICATE":
-            item.setText(f"⚠️ {desc}")
+            item.setText(f"[!] {desc}")
             item.setForeground(QColor("#fbbf24"))
             f = item.font()
             f.setBold(True)
             item.setFont(f)
         elif category == "MISSING":
-            item.setText(f"⚠️ {desc}")
+            item.setText(f"[!] {desc}")
             item.setForeground(QColor("#fbbf24"))
         elif category == "UNREADABLE":
-            item.setText(f"⚠️ {desc}")
+            item.setText(f"[!] {desc}")
             item.setForeground(QColor("#f87171"))
         else:
             item.setText(desc)
@@ -757,19 +757,19 @@ class PostScanningCorrectionDialog(QDialog):
 
         cat = rec["category"]
         if cat == "VALID":
-            self.lbl_selected_badge.setText("✔ Valid")
+            self.lbl_selected_badge.setText("[OK] Valid")
             self.lbl_selected_badge.setStyleSheet("font-size: 11px; font-weight: 600; color: #34d399; background: #064e3b; padding: 2px 8px; border-radius: 4px;")
         elif cat == "MISMATCH":
-            self.lbl_selected_badge.setText("⚠️ Number Mismatch")
+            self.lbl_selected_badge.setText("[!] Number Mismatch")
             self.lbl_selected_badge.setStyleSheet("font-size: 11px; font-weight: 600; color: #f87171; background: #450a0a; padding: 2px 8px; border-radius: 4px;")
         elif cat == "DUPLICATE":
-            self.lbl_selected_badge.setText("⚠️ Duplicate Page")
+            self.lbl_selected_badge.setText("[!] Duplicate Page")
             self.lbl_selected_badge.setStyleSheet("font-size: 11px; font-weight: 600; color: #fbbf24; background: #451a03; padding: 2px 8px; border-radius: 4px;")
         elif cat == "MISSING":
-            self.lbl_selected_badge.setText("⚠️ Missing Number")
+            self.lbl_selected_badge.setText("[!] Missing Number")
             self.lbl_selected_badge.setStyleSheet("font-size: 11px; font-weight: 600; color: #fbbf24; background: #451a03; padding: 2px 8px; border-radius: 4px;")
         else:
-            self.lbl_selected_badge.setText(f"⚠️ {cat}")
+            self.lbl_selected_badge.setText(f"[!] {cat}")
             self.lbl_selected_badge.setStyleSheet("font-size: 11px; font-weight: 600; color: #f87171; background: #450a0a; padding: 2px 8px; border-radius: 4px;")
 
         # Render Left Canvas
@@ -919,8 +919,8 @@ class PostScanningCorrectionDialog(QDialog):
         # Update stat counters
         valid_cnt = sum(1 for r in self.page_records if r["category"] == "VALID")
         issue_cnt = len(self.page_records) - valid_cnt
-        self.lbl_stat_valid.setText(f"✔ {valid_cnt} Valid")
-        self.lbl_stat_issues.setText(f"⚠️ {issue_cnt} Need Review")
+        self.lbl_stat_valid.setText(f"[OK] {valid_cnt} Valid")
+        self.lbl_stat_issues.setText(f"[!] {issue_cnt} Need Review")
         self.lbl_bottom_summary.setText(f"Total: {len(self.page_records)} pages  •  {valid_cnt} valid  •  {issue_cnt} warnings")
 
         # Select the replaced row again to show new state
@@ -932,7 +932,7 @@ class PostScanningCorrectionDialog(QDialog):
 
         QMessageBox.information(
             self, "Page Replaced",
-            f"✔ Page {page_idx} has been replaced and re-validated!\n\n"
+            f"[OK] Page {page_idx} has been replaced and re-validated!\n\n"
             f"Detected Page Number: {det_page if det_page is not None else 'None'}\n"
             f"Status: {seq_res.get('status', 'OK')}\n\n"
             "You may review other pages, or click 'Confirm & Generate PDF' when finished."
@@ -943,7 +943,7 @@ class PostScanningCorrectionDialog(QDialog):
         issue_cnt = sum(1 for r in self.page_records if r["category"] != "VALID")
         warn_txt = ""
         if issue_cnt > 0:
-            warn_txt = f"\n\n⚠️ Note: {issue_cnt} page warning(s) remain uncorrected."
+            warn_txt = f"\n\n[!] Note: {issue_cnt} page warning(s) remain uncorrected."
 
         msg_box = QMessageBox(self)
         msg_box.setWindowTitle("Confirm & Generate Final PDF")
@@ -999,7 +999,15 @@ class BookletCompletionDialog(QDialog):
         self.setWindowTitle("Booklet Scanning & OCR Completed")
         self.setMinimumWidth(560)
         self.setModal(True)
-        self.setStyleSheet("QDialog { background-color: #0f172a; color: #f8fafc; } QLabel { color: #f8fafc; }")
+        self.setStyleSheet("""
+            QDialog {
+                background-color: #f7f9f8;
+                color: #111827;
+            }
+            QLabel {
+                color: #111827;
+            }
+        """)
         self._setup_ui()
 
     def _setup_ui(self):
@@ -1015,7 +1023,7 @@ class BookletCompletionDialog(QDialog):
 
         header_text = QVBoxLayout()
         header_text.addWidget(QLabel(f"<b>Booklet Scanning & OCR Completed</b> ({self.scanned_pages}/{self.total_pages} Pages)"))
-        header_text.addWidget(QLabel(f"Booklet: <span style='color: #38bdf8;'>{self.booklet_id}</span>"))
+        header_text.addWidget(QLabel(f"Booklet: <span style='color: #0f766e;'>{self.booklet_id}</span>"))
         header_row.addLayout(header_text, 1)
         layout.addLayout(header_row)
 
@@ -1026,7 +1034,7 @@ class BookletCompletionDialog(QDialog):
         q_lbl.setStyleSheet("font-size: 13px;")
         pb_layout.addWidget(q_lbl)
         if has_warnings:
-            w_lbl = QLabel(f"⚠️ {len(self.sequence_errors)} page warning(s) were detected. You may correct individual pages now.")
+            w_lbl = QLabel(f"[!] {len(self.sequence_errors)} page warning(s) were detected. You may correct individual pages now.")
             w_lbl.setStyleSheet("color: #fde68a; font-size: 11px;")
             pb_layout.addWidget(w_lbl)
         layout.addWidget(prompt_box)

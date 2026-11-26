@@ -119,7 +119,7 @@ class RPCConsoleWidget(QWidget):
                 QMessageBox.warning(self, "Invalid JSON", "Request must contain a 'method' key.")
                 return
 
-            self._append_log(f"--> OUTGOING [{method}]:\n{json.dumps(payload, indent=2)}\n", color="#38bdf8")
+            self._append_log(f"--> OUTGOING [{method}]:\n{json.dumps(payload, indent=2)}\n", color="#0f766e")
             self.sdk_client.send_rpc(method, params)
 
         except Exception as e:
