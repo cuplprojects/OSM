@@ -25,6 +25,7 @@ from czur_app.ui.icons import (
 class PageViewerWidget(QWidget):
     """Interactive high-resolution image viewer with zoom/fit and mouse drag panning."""
     zoom_changed = pyqtSignal(float)
+    image_clicked = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -65,6 +66,7 @@ class PageViewerWidget(QWidget):
             self.zoom_out(1.15)
 
     def mousePressEvent(self, event):
+        self.image_clicked.emit()
         if event.button() == Qt.MouseButton.LeftButton:
             self._is_panning = True
             self._last_mouse_pos = event.position()
@@ -118,6 +120,7 @@ class GalleryReviewWidget(QWidget):
     page_selected = pyqtSignal(int)
     ocr_requested = pyqtSignal(int)
     export_requested = pyqtSignal()
+    image_clicked = pyqtSignal()
 
     def __init__(self, doc_manager: DocumentManager, parent=None):
         super().__init__(parent)
@@ -216,6 +219,7 @@ class GalleryReviewWidget(QWidget):
         # High-res Viewer
         self.viewer = PageViewerWidget()
         self.viewer.zoom_changed.connect(lambda z: self.lbl_zoom.setText(f"{int(round(z * 100))}%"))
+        self.viewer.image_clicked.connect(self.image_clicked.emit)
         splitter.addWidget(self.viewer)
 
         # Bottom Thumbnail Filmstrip
@@ -241,6 +245,7 @@ class GalleryReviewWidget(QWidget):
         self.thumb_list.setSpacing(10)
         self.thumb_list.setFixedHeight(210)
         self.thumb_list.currentRowChanged.connect(self._on_thumb_selected)
+        self.thumb_list.itemClicked.connect(lambda _item: self.image_clicked.emit())
         thumb_layout.addWidget(self.thumb_list)
 
         splitter.addWidget(thumb_container)

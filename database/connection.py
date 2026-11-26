@@ -964,8 +964,8 @@ class DatabaseManager:
         try:
             sql = """
             INSERT INTO template_configuration 
-            (template_name, barcode_dimensions, page_dimension, page_no_position, barcode_position, total_pages, page_range, has_barcode, has_page_number, skip_pages, blur_area, blur_pages_count, dpi, quality, brightness, brightness_pages, pages_per_image, page_layout, auto_split_facing, first_spread_inside_cover, ocr_validation_mode, right_page_no_position, status, created_at, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
+            (template_name, barcode_dimensions, page_dimension, page_no_position, barcode_position, total_pages, page_range, has_barcode, has_page_number, skip_pages, blur_area, blur_pages_count, dpi, quality, brightness, brightness_pages, pages_per_image, page_layout, auto_split_facing, first_spread_inside_cover, ocr_validation_mode, right_page_no_position, sample_images, status, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
             """
             pages_per_img = int(data.get("pages_per_image", 1) or 1)
             layout_str = str(data.get("page_layout") or ("facing_spread" if pages_per_img == 2 else "single"))
@@ -993,6 +993,7 @@ class DatabaseManager:
                 1 if data.get("first_spread_inside_cover", False) else 0,
                 ocr_mode,
                 data.get("right_page_no_position"),
+                data.get("sample_images"),
                 1
             )
             cursor.execute(sql, values)
@@ -1032,6 +1033,7 @@ class DatabaseManager:
                 first_spread_inside_cover = %s,
                 ocr_validation_mode = %s,
                 right_page_no_position = %s,
+                sample_images = COALESCE(%s, sample_images),
                 updated_at = NOW()
             WHERE template_id = %s
             """
@@ -1061,6 +1063,7 @@ class DatabaseManager:
                 1 if data.get("first_spread_inside_cover", False) else 0,
                 ocr_mode,
                 data.get("right_page_no_position"),
+                data.get("sample_images"),
                 int(template_id)
             )
             cursor.execute(sql, values)

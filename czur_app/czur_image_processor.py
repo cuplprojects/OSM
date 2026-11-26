@@ -303,16 +303,18 @@ class CZURImageProcessor:
         Adjusts image orientation to match target orientation ('portrait', 'landscape', or 'auto').
         - 'portrait': ensures height >= width. If image is landscape (width > height), rotates 90° clockwise.
         - 'landscape': ensures width >= height. If image is portrait (height > width), rotates 90° clockwise.
-        - 'auto': leaves image orientation unchanged.
+        - 'auto' / 'original' / 'as_clicked': leaves image orientation unchanged (as it was captured/clicked).
         """
-        if img is None or orientation in (None, "", "auto"):
+        if img is None or orientation in (None, "", "auto", "original", "as-is", "as_clicked"):
             return img
         if cv2 is None:
             return img
 
         h, w = img.shape[:2]
         norm_orient = str(orientation).strip().lower()
-        if norm_orient == "portrait" and w > h:
+        if norm_orient in ("auto", "original", "as-is", "as_clicked"):
+            return img
+        elif norm_orient == "portrait" and w > h:
             return cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
         elif norm_orient == "landscape" and h > w:
             return cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
@@ -394,6 +396,9 @@ class CZURImageProcessor:
 
         return img
 
+    # Direct compatibility alias for document scan processing
+    process_document_image = process_scanned_image
+
     # -------------------------------------------------------------
     # Document Scan Quality Enhancement & Color Filters
     # -------------------------------------------------------------
@@ -408,11 +413,14 @@ class CZURImageProcessor:
     ) -> "np.ndarray":
         """
         CZUR Commercial In-Built Scanner Quality Enhancement Pipeline:
-        1. Estimates channel-wise background illumination using large morphological spatial filter.
+        1. Estimates neutral luminance background illumination using morphological spatial filter.
+           Uses a single-channel illumination map across BGR channels to completely eliminate chromatic
+           divergence, green/yellow halos, and edge color fringing.
         2. Neutralizes shadows, ambient tint, and lighting gradients via illumination division.
-        3. Smooth Hermite paper tone curve whitens paper to pristine white while protecting 100% of text strokes.
-        4. Preserves color ink vibrancy (pink/red notices, blue ruled lines, stamps, signatures).
-        5. Sharpens text and line edges with unsharp masking for crystal-clear readability.
+        3. Smooth Hermite paper tone curve whitens paper background while protecting 100% of fine text
+           strokes, Hindi/English script, table grid lines, and pencil/pen marks.
+        4. Preserves authentic color ink vibrancy (pink/red notices, stamps, blue lines, signatures).
+        5. Edge-preserving unsharp masking for crystal-clear readability without noise ringing.
         """
         if img is None or img.size == 0 or cv2 is None or np is None:
             return img
@@ -436,61 +444,69 @@ class CZURImageProcessor:
         if float(np.std(small)) < 4.0:
             return img
 
-        # Large structural kernel so text and ruled lines NEVER distort the background estimate
-        k_size = max(45, (min(sh, sw) // 8) | 1)
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (k_size, k_size))
-
-        small_channels = cv2.split(small)
-        bg_channels = []
-        for ch in small_channels:
-            dilated = cv2.dilate(ch, kernel)
-            bg_small = cv2.medianBlur(dilated, 21)
-            bg_small = cv2.GaussianBlur(bg_small, (25, 25), 0)
-            bg_full = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_CUBIC)
-            bg_channels.append(np.maximum(bg_full.astype(np.float32), 20.0))
-        bg_merged = cv2.merge(bg_channels)
-
-        # Grayscale background for paper mask
+        # Convert to grayscale for neutral luminance background estimation (avoids per-channel color cast)
         gray_f = cv2.cvtColor(f_img, cv2.COLOR_BGR2GRAY)
-        gray_bg = cv2.cvtColor(bg_merged, cv2.COLOR_BGR2GRAY)
-        paper_mask = (gray_bg >= 40)
+        small_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
 
-        # 1. Illumination division (cancels out lighting gradients, dark shadows, yellow/green tints)
-        ratio = np.clip(f_img / bg_merged, 0.0, 1.5)
-        gray_ratio = np.clip(gray_f / np.maximum(gray_bg, 20.0), 0.0, 1.5)
+        # Structural kernel to eliminate lighting gradients without text distortion
+        k_size = max(35, (min(sh, sw) // 10) | 1)
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (k_size, k_size))
+        dilated = cv2.dilate(small_gray, kernel)
+        bg_small = cv2.medianBlur(dilated, 21)
+        bg_small = cv2.GaussianBlur(bg_small, (25, 25), 0)
+        bg_full = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+
+        bg_level = np.maximum(bg_full, 25.0)
+        bg_3ch = bg_level[:, :, None]
+
+        # 1. Illumination division (neutral luminance normalization: cancels shadows without tinting colors)
+        ratio = np.clip(f_img / bg_3ch, 0.0, 1.5)
+        gray_ratio = np.clip(gray_f / bg_level, 0.0, 1.5)
 
         # 2. Smooth Hermite paper tone mapping & stroke density preservation
-        # Avoids harsh clipping at 218 that erodes letter glyphs into hollow outlines
-        wt = 0.88 if gentle_mode else 0.82
-        low_t = wt - 0.12
+        # Higher white-point threshold protects fine text, table lines, and handwriting from erosion
+        wt = 0.90 if gentle_mode else 0.86
+        low_t = wt - 0.14
 
         paper_factor = np.clip((gray_ratio - low_t) / (wt - low_t), 0.0, 1.0)
         paper_factor = paper_factor * paper_factor * (3.0 - 2.0 * paper_factor)
 
         res = np.zeros_like(f_img)
-        gamma = 1.25 if not gentle_mode else 1.10
+        gamma = 1.15 if not gentle_mode else 1.08
         for c in range(3):
             r_c = ratio[:, :, c]
             ink_c = np.clip(r_c / wt, 0.0, 1.0) ** gamma * 255.0
             res[:, :, c] = (1.0 - paper_factor) * ink_c + paper_factor * 255.0
 
-        # Apply paper mask so dark borders don't blow up
+        paper_mask = (bg_level >= 35.0)
         res = np.where(paper_mask[:, :, None], res, f_img)
 
-        # 3. Saturation & Vibrancy for colored ink (red/pink notices, stamps, blue lines)
-        if boost_color and not gentle_mode:
-            res_u8 = np.clip(res, 0, 255).astype(np.uint8)
-            res_hsv = cv2.cvtColor(res_u8, cv2.COLOR_BGR2HSV).astype(np.float32)
-            h_c, s_c, v_c = cv2.split(res_hsv)
-            ink_mask = (v_c < 235) & (s_c > 15) & paper_mask
-            s_c[ink_mask] = np.clip(s_c[ink_mask] * 1.20, 0, 255)
-            res = cv2.cvtColor(cv2.merge([h_c, s_c, v_c]).astype(np.uint8), cv2.COLOR_HSV2BGR).astype(np.float32)
+        # 3. Suppress unnatural green/yellow ambient cast from room lights & lens flare
+        res_u8 = np.clip(res, 0, 255).astype(np.uint8)
+        res_hsv = cv2.cvtColor(res_u8, cv2.COLOR_BGR2HSV).astype(np.float32)
+        h_c, s_c, v_c = cv2.split(res_hsv)
 
-        # 4. Sharpening with edge-preserving unsharp mask
+        # Detect green-yellow cast (Hue 28° to 95°) on paper background or shadows
+        green_cast_mask = (h_c >= 28) & (h_c <= 95)
+        s_c[green_cast_mask] = s_c[green_cast_mask] * 0.04
+        # Cleanly lift faint green-tinted paper shadows toward pure neutral paper white
+        paper_tint_mask = green_cast_mask & (v_c > 160)
+        v_c[paper_tint_mask] = np.clip(v_c[paper_tint_mask] * 1.12, 0, 255)
+
+        # 4. Saturation & Vibrancy for genuine colored ink (red/pink notices, stamps, blue lines)
+        if boost_color and not gentle_mode:
+            # Only boost genuine high-saturation colored ink (red stamps, pink notice boxes, blue pen)
+            # Strictly excludes green cast so background noise is never amplified
+            ink_mask = (v_c < 225) & (s_c > 35) & (~green_cast_mask) & paper_mask
+            s_c[ink_mask] = np.clip(s_c[ink_mask] * 1.15, 0, 255)
+
+        res = cv2.cvtColor(cv2.merge([h_c, s_c, v_c]).astype(np.uint8), cv2.COLOR_HSV2BGR).astype(np.float32)
+
+        # 5. Sharpening with edge-preserving unsharp mask (clean, crisp, no ringing)
         if sharpen:
             res_u8 = np.clip(res, 0, 255).astype(np.uint8)
-            blurred = cv2.GaussianBlur(res_u8, (0, 0), sigmaX=0.8)
-            res = cv2.addWeighted(res_u8, 1.25, blurred, -0.25, 0)
+            blurred = cv2.GaussianBlur(res_u8, (0, 0), sigmaX=0.9)
+            res = cv2.addWeighted(res_u8, 1.18, blurred, -0.18, 0)
 
         return np.clip(res, 0, 255).astype(np.uint8)
 
