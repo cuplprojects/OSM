@@ -103,6 +103,17 @@ class PageNumberValidator:
             cls._easyocr_attempted = True
             return cls._easyocr_reader
 
+    @classmethod
+    def prewarm_in_background(cls):
+        """Asynchronously prewarms the EasyOCR reader in a background daemon thread."""
+        def _prewarm():
+            try:
+                cls.get_ocr_reader()
+            except Exception as e:
+                logger.debug(f"EasyOCR background prewarm: {e}")
+        t = threading.Thread(target=_prewarm, daemon=True, name="EasyOCRPrewarm")
+        t.start()
+
     @staticmethod
     def parse_dimensions(dim_input: Union[str, Tuple, List, None]) -> Optional[Tuple[int, int]]:
         """Parses '2193x2922', '2193,2922', (2193, 2922), or standard names ('A4') into (width, height)."""
@@ -647,15 +658,16 @@ class PageNumberValidator:
                     for v_idx, variant in enumerate(preprocessed_variants):
                         try:
                             # Clean allowlist with batching for high-speed parallel character classification
+                            # Include alphabet on primary variants so labels like "Page 5" or "Pg 5" are not distorted into fake digits
                             results = reader.readtext(
                                 variant,
-                                allowlist='0123456789[]()-/: ' if v_idx < 2 else '0123456789',
+                                allowlist='0123456789[]()-/: abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ' if v_idx < 2 else '0123456789[]()-/: ',
                                 text_threshold=0.20,
                                 low_text=0.10,
                                 link_threshold=0.15,
                                 batch_size=8,
-                                canvas_size=1600,
-                                mag_ratio=1.5,
+                                canvas_size=600,
+                                mag_ratio=1.0,
                                 paragraph=False,
                                 detail=1
                             )

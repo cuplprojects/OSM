@@ -6,19 +6,19 @@ Thumbnail filmstrip, high-res viewer, rotate, reorder, delete, and instant color
 import os
 from typing import Optional, List
 
-from PyQt6.QtCore import Qt, QSize, pyqtSignal, QPointF
+from PyQt6.QtCore import Qt, QSize, pyqtSignal, QPointF, QPoint
 from PyQt6.QtGui import QPixmap, QIcon, QImage, QPainter, QColor, QFont
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QListWidget, QListWidgetItem, QComboBox, QSplitter, QScrollArea,
-    QMessageBox, QButtonGroup, QRadioButton, QFrame
+    QMessageBox, QButtonGroup, QRadioButton, QFrame, QMenu, QDialog
 )
 
 from ..theme import theme_manager
 from ..document_manager import DocumentManager, ScannedPage
 from ..czur_image_processor import ColorMode
 from czur_app.ui.icons import (
-    get_svg_icon, SVG_FOLDER, SVG_OCR, SVG_REFRESH, SVG_AUDIT
+    get_svg_icon, SVG_FOLDER, SVG_OCR, SVG_REFRESH, SVG_AUDIT, SVG_TRASH
 )
 
 
@@ -246,6 +246,8 @@ class GalleryReviewWidget(QWidget):
         self.thumb_list.setFixedHeight(210)
         self.thumb_list.currentRowChanged.connect(self._on_thumb_selected)
         self.thumb_list.itemClicked.connect(lambda _item: self.image_clicked.emit())
+        self.thumb_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.thumb_list.customContextMenuRequested.connect(self._on_thumb_context_menu)
         thumb_layout.addWidget(self.thumb_list)
 
         splitter.addWidget(thumb_container)
@@ -254,11 +256,27 @@ class GalleryReviewWidget(QWidget):
 
         main_layout.addWidget(splitter)
 
-    def refresh_gallery(self, select_last: bool = False):
-        """Re-populates thumbnail filmstrip from DocumentManager."""
-        self.thumb_list.clear()
+    def refresh_gallery(self, select_last: bool = False, incremental: bool = True):
+        """Re-populates thumbnail filmstrip from DocumentManager with incremental append support."""
         pages = self.doc_manager.pages
+        total = len(pages)
+        curr_count = self.thumb_list.count()
 
+        if incremental and 0 < curr_count <= total:
+            for idx in range(curr_count, total):
+                page = pages[idx]
+                item = QListWidgetItem()
+                item.setText(f"Page {page.page_num}")
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if page.thumbnail_path and os.path.exists(page.thumbnail_path):
+                    pix = QPixmap(page.thumbnail_path)
+                    item.setIcon(QIcon(pix))
+                self.thumb_list.addItem(item)
+            if total > 0 and select_last:
+                self.thumb_list.setCurrentRow(total - 1)
+            return
+
+        self.thumb_list.clear()
         for idx, page in enumerate(pages):
             item = QListWidgetItem()
             item.setText(f"Page {page.page_num}")
@@ -329,6 +347,62 @@ class GalleryReviewWidget(QWidget):
             if dlg.exec() == QDialog.DialogCode.Accepted:
                 self.doc_manager.delete_page(self.current_page_idx)
                 self.refresh_gallery(select_last=False)
+
+    def _on_thumb_context_menu(self, pos: QPoint):
+        """Displays right-click context menu on thumbnail to Rotate or Delete."""
+        item = self.thumb_list.itemAt(pos)
+        if not item:
+            return
+        row = self.thumb_list.row(item)
+        if not (0 <= row < len(self.doc_manager.pages)):
+            return
+
+        self.current_page_idx = row
+        self._on_thumb_selected(row)
+
+        page_num = self.doc_manager.pages[row].page_num if row < len(self.doc_manager.pages) else (row + 1)
+
+        menu = QMenu(self)
+        menu.setStyleSheet("""
+            QMenu {
+                background-color: #ffffff;
+                color: #111827;
+                border: 1px solid #d1d5db;
+                border-radius: 6px;
+                padding: 4px;
+                font-size: 12px;
+            }
+            QMenu::item {
+                padding: 6px 20px 6px 10px;
+                border-radius: 4px;
+            }
+            QMenu::item:selected {
+                background-color: #f0fdf4;
+                color: #0f766e;
+                font-weight: 600;
+            }
+            QMenu::separator {
+                height: 1px;
+                background-color: #e5e7eb;
+                margin: 4px 6px;
+            }
+        """)
+
+        act_rot_l = menu.addAction("Rotate Left 90°")
+        act_rot_l.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 14))
+        act_rot_l.triggered.connect(lambda: self._rotate_current(-90))
+
+        act_rot_r = menu.addAction("Rotate Right 90°")
+        act_rot_r.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 14))
+        act_rot_r.triggered.connect(lambda: self._rotate_current(90))
+
+        menu.addSeparator()
+
+        act_del = menu.addAction(f"Delete Page {page_num}")
+        act_del.setIcon(get_svg_icon(SVG_TRASH, "#dc2626", 14))
+        act_del.triggered.connect(self._delete_current)
+
+        menu.exec(self.thumb_list.mapToGlobal(pos))
 
     def _clear_all_pages(self):
         if self.doc_manager.pages:

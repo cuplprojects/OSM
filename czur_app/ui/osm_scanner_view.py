@@ -2455,6 +2455,16 @@ class OSMScannerView(QWidget):
         self.lbl_live_counter.setObjectName("sectionTitle")
         ic_layout.addWidget(self.lbl_live_counter)
 
+        # Toggle for automatic error popup during fast On-The-Go scanning
+        self.chk_auto_popup_alert = QCheckBox("Auto-Popup Alert on Error")
+        self.chk_auto_popup_alert.setChecked(False)
+        self.chk_auto_popup_alert.setToolTip(
+            "When checked, sequence warnings immediately pop up as a blocking dialog.\n"
+            "When unchecked (default for fast continuous On-The-Go scanning), errors are marked in the table without stopping the scanner."
+        )
+        self.chk_auto_popup_alert.setStyleSheet("font-size: 11px; font-weight: 600; color: #475569;")
+        ic_layout.addWidget(self.chk_auto_popup_alert)
+
         ic_layout.addStretch()
 
         self.btn_correct_page_live = QPushButton("Correct a Page")
@@ -5597,12 +5607,23 @@ class OSMScannerView(QWidget):
 
         # Automatic 2-page facing spread detection & splitting
         if getattr(self, "chk_auto_split_facing", None) and self.chk_auto_split_facing.isChecked():
-            if cv2 is not None and os.path.exists(image_path):
+            if os.path.exists(image_path):
                 try:
-                    img = cv2.imdecode(np.fromfile(image_path, dtype=np.uint8), cv2.IMREAD_COLOR)
-                    if img is not None:
-                        h_p, w_p = img.shape[:2]
-                        if w_p > 1.15 * h_p:
+                    # Fast aspect-ratio check without decoding entire 20MP image into memory
+                    w_p, h_p = 0, 0
+                    try:
+                        from PIL import Image
+                        with Image.open(image_path) as im:
+                            w_p, h_p = im.size
+                    except Exception:
+                        if cv2 is not None:
+                            im_peek = cv2.imread(image_path)
+                            if im_peek is not None:
+                                h_p, w_p = im_peek.shape[:2]
+
+                    if w_p > 1.15 * h_p and cv2 is not None:
+                        img = cv2.imdecode(np.fromfile(image_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+                        if img is not None:
                             # Spread detected: split into individual Left Page and Right Page
                             left_img, right_img = CZURImageProcessor.split_facing_pages(img)
                             base, ext = os.path.splitext(image_path)
@@ -5808,8 +5829,11 @@ class OSMScannerView(QWidget):
             self.lbl_live_status.setText(
                 f"<span style='color: #ef4444; font-weight: bold;'>[!] Page {scan_idx} Sequence Error:</span> {status}"
             )
-            # Automatically show correction popup when sequence error occurs
-            if not getattr(self, "_suppress_dialogs", False):
+            # Show correction popup only if explicitly enabled by user (otherwise keep On-The-Go scanning fast and non-blocking)
+            should_popup = getattr(self, "auto_popup_sequence_alert", False) or (
+                hasattr(self, "chk_auto_popup_alert") and self.chk_auto_popup_alert.isChecked()
+            )
+            if should_popup and not getattr(self, "_suppress_dialogs", False):
                 QTimer.singleShot(150, lambda d=data: self.show_sequence_correction_dialog(d))
         else:
             self.lbl_live_status.setText(
@@ -6567,6 +6591,21 @@ class OSMScannerView(QWidget):
             f"[Writing] Writing page {scan_idx} to PDF... ({pages_so_far} page(s) total)"
         )
 
+        # If a background PDF compilation is already running, queue this update
+        # so workers do not thrash CPU/disk or race to write the same destination PDF.
+        if getattr(self, "_active_pdf_worker", None) is not None and self._active_pdf_worker.isRunning():
+            self._live_pdf_compile_pending = True
+            self._live_pdf_pending_meta = (row, scan_idx)
+            return
+
+        self._spawn_live_pdf_worker(row, scan_idx, sync=sync)
+
+    def _spawn_live_pdf_worker(self, row: int, scan_idx: int, sync: bool = False):
+        """Spawns a single LivePdfWorker for draft PDF compilation."""
+        session_path = getattr(self, "_live_session_pdf_path", None)
+        if not session_path:
+            return
+
         try:
             tpl = self._get_active_template_config()
             bc_cfg = self._get_active_barcode_config()
@@ -6577,7 +6616,7 @@ class OSMScannerView(QWidget):
 
             # Launch LivePdfWorker
             pdf_worker = LivePdfWorker(
-                image_paths=self._live_session_pdf_images,
+                image_paths=list(self._live_session_pdf_images),
                 output_pdf_path=session_path,
                 row=row,
                 scan_idx=scan_idx,
@@ -6585,6 +6624,7 @@ class OSMScannerView(QWidget):
                 barcode_config=bc_cfg,
                 skip_brightness_paths=skip_bright
             )
+            self._active_pdf_worker = pdf_worker
             pdf_worker.pdf_completed.connect(self._on_live_pdf_completed)
             if not hasattr(self, '_active_pdf_workers'):
                 self._active_pdf_workers = []
@@ -6595,7 +6635,11 @@ class OSMScannerView(QWidget):
             pdf_worker.start()
 
             # If synchronous execution requested or running in headless test, wait for completion
-            if sync or getattr(self, "_sync_pdf_mode", False) or not self.isVisible():
+            is_headless_test = (
+                QApplication.instance() is not None 
+                and not any(w.isVisible() for w in QApplication.topLevelWidgets() if w.isWindow())
+            )
+            if sync or getattr(self, "_sync_pdf_mode", False) or is_headless_test:
                 pdf_worker.wait()
         except Exception as e:
             if row < self.table_live_pages.rowCount():
@@ -6612,6 +6656,8 @@ class OSMScannerView(QWidget):
         pages_so_far = data.get("pages_so_far", 0)
         success = data.get("success", False)
         err = data.get("error", "")
+
+        self._active_pdf_worker = None
 
         if row < self.table_live_pages.rowCount():
             if success:
@@ -6630,6 +6676,12 @@ class OSMScannerView(QWidget):
                 self.lbl_live_pdf_status.setText(
                     f"Failed to write page {scan_idx} to PDF: {err or 'Check folder permissions'}"
                 )
+
+        # If more pages were queued while this compilation was active, trigger the next compilation
+        if getattr(self, "_live_pdf_compile_pending", False):
+            self._live_pdf_compile_pending = False
+            pending_row, pending_idx = getattr(self, "_live_pdf_pending_meta", (row, scan_idx))
+            self._spawn_live_pdf_worker(pending_row, pending_idx)
 
     def _auto_finalize_live_pdf(self):
         """Called automatically when all expected pages are scanned. Prompts completion & correction dialog."""

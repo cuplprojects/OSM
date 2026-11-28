@@ -240,8 +240,8 @@ class SequenceCorrectionDialog(QDialog):
         self.split_right_page = self.default_right_page
 
         self.setWindowTitle(f"Page Sequence Alert — Scan #{self.scan_idx} of {self.total_exp}")
-        self.setMinimumSize(1020, 720)
-        self.resize(1160, 780)
+        self.setMinimumSize(1020, 700)
+        self.resize(1180, 800)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMaximizeButtonHint)
 
         self._setup_ui()
@@ -253,11 +253,11 @@ class SequenceCorrectionDialog(QDialog):
         main_layout.setSpacing(10)
         self.setStyleSheet("""
             QDialog {
-                background-color: #f7f9f8;
-                color: #111827;
+                background-color: #f8fafc;
+                color: #0f172a;
             }
             QLabel {
-                color: #f8fafc;
+                color: #0f172a;
             }
             QMessageBox {
                 background-color: #0f172a;
@@ -285,11 +285,11 @@ class SequenceCorrectionDialog(QDialog):
         banner_frame.setObjectName("seqAlertBanner")
         banner_frame.setStyleSheet("""
             QFrame#seqAlertBanner {
-                background-color: #fef2f2;
+                background-color: #881337;
                 border: 1px solid #dc2626;
-                border-left: 6px solid #ef4444;
-                border-radius: 6px;
-                padding: 6px 12px;
+                border-left: 6px solid #f43f5e;
+                border-radius: 8px;
+                padding: 8px 14px;
             }
             QFrame#seqAlertBanner QLabel {
                 background: transparent;
@@ -304,21 +304,21 @@ class SequenceCorrectionDialog(QDialog):
         text_layout = QVBoxLayout()
         text_layout.setSpacing(2)
 
-        type_badge = f"<span style='background-color: #991b1b; color: #fecaca; font-weight: bold; padding: 2px 8px; border-radius: 4px; font-size: 11px;'>{self.seq_error_type}</span>"
-        spread_badge = " &nbsp; <span style='background-color: #312e81; color: #a5b4fc; font-weight: bold; padding: 2px 8px; border-radius: 4px; font-size: 11px;'>Two-Page Spread</span>" if self.is_spread else ""
+        type_badge = f"<span style='background-color: #4c0519; color: #fecdd3; font-weight: bold; padding: 2px 8px; border-radius: 4px; font-size: 11px; border: 1px solid #be123c;'>{self.seq_error_type}</span>"
+        spread_badge = " &nbsp; <span style='background-color: #1e1b4b; color: #c7d2fe; font-weight: bold; padding: 2px 8px; border-radius: 4px; font-size: 11px; border: 1px solid #4338ca;'>Two-Page Spread</span>" if self.is_spread else ""
         title_lbl = QLabel(f"<b>Sequence Validation Alert — Scan #{self.scan_idx} of {self.total_exp}</b> &nbsp; {type_badge}{spread_badge}")
-        title_lbl.setStyleSheet("font-size: 15px; color: #f8fafc;")
+        title_lbl.setStyleSheet("font-size: 15px; color: #ffffff; font-weight: bold;")
 
         desc_lbl = QLabel(f"<b>{self.status_msg}</b>")
-        desc_lbl.setStyleSheet("font-size: 13px; color: #fca5a5;")
+        desc_lbl.setStyleSheet("font-size: 13px; color: #fecdd3; font-weight: 600;")
         desc_lbl.setWordWrap(True)
 
         exp_str = f"Page {self.expected_page}" if self.expected_page is not None else "Unknown"
         det_str = f"Page {self.detected_page}" if self.detected_page is not None else "Undetected"
         conf_str = f" (Confidence: {int(self.confidence * 100)}%)" if self.confidence > 0 else ""
-        raw_str = f" &nbsp;•&nbsp; OCR Text: '<b>{self.raw_text}</b>'{conf_str}" if self.raw_text else ""
-        detail_lbl = QLabel(f"<span style='color: #94a3b8;'>Expected:</span> <b>{exp_str}</b> &nbsp;•&nbsp; <span style='color: #94a3b8;'>OCR Detected:</span> <b>{det_str}</b>{raw_str}")
-        detail_lbl.setStyleSheet("font-size: 12px; color: #e2e8f0;")
+        raw_str = f" &nbsp;•&nbsp; OCR Text: '<b style=\"color: #ffffff;\">{self.raw_text}</b>'{conf_str}" if self.raw_text else ""
+        detail_lbl = QLabel(f"<span style='color: #fda4af;'>Expected:</span> <b style='color: #ffffff;'>{exp_str}</b> &nbsp;•&nbsp; <span style='color: #fda4af;'>OCR Detected:</span> <b style='color: #ffffff;'>{det_str}</b>{raw_str}")
+        detail_lbl.setStyleSheet("font-size: 12px; color: #ffe4e6;")
 
         text_layout.addWidget(title_lbl)
         text_layout.addWidget(desc_lbl)
@@ -404,22 +404,48 @@ class SequenceCorrectionDialog(QDialog):
         right_scroll.setWidgetResizable(True)
         right_scroll.setFixedWidth(380)
         right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        right_scroll.setStyleSheet("background-color: #ffffff; border: 1px solid #1e293b; border-radius: 6px;")
+        right_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        right_scroll.setStyleSheet("""
+            QScrollArea {
+                background-color: #f1f5f9;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+            }
+            QScrollBar:vertical {
+                border: none;
+                background: #e2e8f0;
+                width: 9px;
+                border-radius: 4px;
+                margin: 2px 2px 2px 2px;
+            }
+            QScrollBar::handle:vertical {
+                background: #94a3b8;
+                border-radius: 4px;
+                min-height: 25px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: #64748b;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+        """)
 
         right_container = QWidget()
+        right_container.setStyleSheet("background-color: transparent;")
         right_layout = QVBoxLayout(right_container)
-        right_layout.setContentsMargins(14, 14, 14, 14)
-        right_layout.setSpacing(14)
+        right_layout.setContentsMargins(8, 8, 8, 8)
+        right_layout.setSpacing(8)
 
         # Card 1: Page Number ROI Zoom Preview
         crop_box = QFrame()
-        crop_box.setStyleSheet("background-color: #ffffff; border: 1px solid #334155; border-radius: 6px; padding: 8px;")
+        crop_box.setStyleSheet("background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px;")
         crop_layout = QVBoxLayout(crop_box)
         crop_layout.setContentsMargins(6, 6, 6, 6)
-        crop_layout.setSpacing(6)
+        crop_layout.setSpacing(4)
 
         lbl_crop_hdr = QLabel("<b>Page Number ROI Close-up:</b>")
-        lbl_crop_hdr.setStyleSheet("font-size: 11px; color: #0f766e;")
+        lbl_crop_hdr.setStyleSheet("font-size: 11px; color: #0f766e; font-weight: bold;")
         crop_layout.addWidget(lbl_crop_hdr)
 
         # Single Preview
@@ -553,19 +579,19 @@ class SequenceCorrectionDialog(QDialog):
 
         # Card 2: Manual Correction Action
         correct_card = QFrame()
-        correct_card.setStyleSheet("background-color: #ffffff; border: 1px solid #059669; border-radius: 6px; padding: 10px;")
+        correct_card.setStyleSheet("background-color: #ffffff; border: 1.5px solid #059669; border-radius: 6px; padding: 6px;")
         correct_layout = QVBoxLayout(correct_card)
         correct_layout.setContentsMargins(8, 8, 8, 8)
-        correct_layout.setSpacing(8)
+        correct_layout.setSpacing(6)
 
         lbl_corr_title = QLabel("<b>Page Correction & Verification:</b>")
-        lbl_corr_title.setStyleSheet("font-size: 13px; color: #34d399; font-weight: bold;")
+        lbl_corr_title.setStyleSheet("font-size: 13px; color: #0f766e; font-weight: bold;")
         correct_layout.addWidget(lbl_corr_title)
 
         # Spread Mode Checkbox Toggle
         self.chk_spread_mode = QCheckBox("Facing Spread (Two Pages in this Image)")
         self.chk_spread_mode.setChecked(self.is_spread)
-        self.chk_spread_mode.setStyleSheet("font-size: 11px; font-weight: 600; color: #a5b4fc;")
+        self.chk_spread_mode.setStyleSheet("font-size: 11px; font-weight: 600; color: #1e293b;")
         self.chk_spread_mode.toggled.connect(self._on_spread_mode_toggled)
         correct_layout.addWidget(self.chk_spread_mode)
 
@@ -573,29 +599,29 @@ class SequenceCorrectionDialog(QDialog):
         self.single_page_container = QWidget()
         single_layout = QVBoxLayout(self.single_page_container)
         single_layout.setContentsMargins(0, 0, 0, 0)
-        single_layout.setSpacing(6)
+        single_layout.setSpacing(4)
 
         lbl_single_hint = QLabel("Verify the printed page number from the image and confirm:")
-        lbl_single_hint.setStyleSheet("font-size: 11px; color: #94a3b8;")
+        lbl_single_hint.setStyleSheet("font-size: 11px; color: #475569;")
         lbl_single_hint.setWordWrap(True)
         single_layout.addWidget(lbl_single_hint)
 
         spin_row = QHBoxLayout()
         spin_row.setSpacing(8)
         lbl_page_prefix = QLabel("Actual Page #:")
-        lbl_page_prefix.setStyleSheet("font-size: 13px; font-weight: 600; color: #f8fafc;")
+        lbl_page_prefix.setStyleSheet("font-size: 13px; font-weight: 700; color: #0f172a;")
         self.spin_page_number = QSpinBox()
         self.spin_page_number.setRange(1, 500)
         default_val = self.expected_page if self.expected_page is not None else (self.detected_page or 1)
         self.spin_page_number.setValue(default_val)
-        self.spin_page_number.setMinimumHeight(38)
+        self.spin_page_number.setMinimumHeight(36)
         self.spin_page_number.setStyleSheet("""
             QSpinBox {
-                background-color: #1e293b;
-                color: #f8fafc;
+                background-color: #ffffff;
+                color: #0f172a;
                 font-size: 16px;
                 font-weight: bold;
-                border: 2px solid #10b981;
+                border: 2px solid #059669;
                 border-radius: 6px;
                 padding: 4px 8px;
             }
@@ -604,8 +630,8 @@ class SequenceCorrectionDialog(QDialog):
         spin_row.addWidget(self.spin_page_number, 1)
         single_layout.addLayout(spin_row)
 
-        self.btn_apply_correction = QPushButton("Confirm & Correct Page")
-        self.btn_apply_correction.setMinimumHeight(40)
+        self.btn_apply_correction = QPushButton("Confirm Correct Page")
+        self.btn_apply_correction.setMinimumHeight(38)
         self.btn_apply_correction.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_apply_correction.setStyleSheet("""
             QPushButton {
@@ -629,29 +655,29 @@ class SequenceCorrectionDialog(QDialog):
         self.spread_page_container = QWidget()
         spread_layout = QVBoxLayout(self.spread_page_container)
         spread_layout.setContentsMargins(0, 0, 0, 0)
-        spread_layout.setSpacing(8)
+        spread_layout.setSpacing(6)
 
         lbl_spread_hint = QLabel("This image contains two facing pages. Verify Left & Right page numbers:")
-        lbl_spread_hint.setStyleSheet("font-size: 11px; color: #94a3b8;")
+        lbl_spread_hint.setStyleSheet("font-size: 11px; color: #475569;")
         lbl_spread_hint.setWordWrap(True)
         spread_layout.addWidget(lbl_spread_hint)
 
         dual_spin_row = QHBoxLayout()
-        dual_spin_row.setSpacing(10)
+        dual_spin_row.setSpacing(8)
 
         # Left Spinbox
         l_spin_box = QVBoxLayout()
         l_spin_box.setSpacing(2)
         lbl_l_spin = QLabel("Left Page #:")
-        lbl_l_spin.setStyleSheet("font-size: 12px; font-weight: 600; color: #0f766e;")
+        lbl_l_spin.setStyleSheet("font-size: 12px; font-weight: 700; color: #0f766e;")
         self.spin_left_page = QSpinBox()
         self.spin_left_page.setRange(0, 500)
         self.spin_left_page.setValue(self.default_left_page)
-        self.spin_left_page.setMinimumHeight(38)
+        self.spin_left_page.setMinimumHeight(36)
         self.spin_left_page.setStyleSheet("""
             QSpinBox {
-                background-color: #1e293b;
-                color: #0f766e;
+                background-color: #ffffff;
+                color: #0f172a;
                 font-size: 15px;
                 font-weight: bold;
                 border: 2px solid #0f766e;
@@ -668,15 +694,15 @@ class SequenceCorrectionDialog(QDialog):
         r_spin_box = QVBoxLayout()
         r_spin_box.setSpacing(2)
         lbl_r_spin = QLabel("Right Page #:")
-        lbl_r_spin.setStyleSheet("font-size: 12px; font-weight: 600; color: #34d399;")
+        lbl_r_spin.setStyleSheet("font-size: 12px; font-weight: 700; color: #0f766e;")
         self.spin_right_page = QSpinBox()
         self.spin_right_page.setRange(1, 500)
         self.spin_right_page.setValue(self.default_right_page)
-        self.spin_right_page.setMinimumHeight(38)
+        self.spin_right_page.setMinimumHeight(36)
         self.spin_right_page.setStyleSheet("""
             QSpinBox {
-                background-color: #1e293b;
-                color: #34d399;
+                background-color: #ffffff;
+                color: #0f172a;
                 font-size: 15px;
                 font-weight: bold;
                 border: 2px solid #059669;
@@ -693,7 +719,7 @@ class SequenceCorrectionDialog(QDialog):
 
         # Checkbox: Left page is inside cover (Instructions / No Page Number)
         self.chk_left_is_cover = QCheckBox("Left Page is Inside Cover (No Page # / Notice)")
-        self.chk_left_is_cover.setStyleSheet("font-size: 11px; font-weight: 600; color: #f59e0b;")
+        self.chk_left_is_cover.setStyleSheet("font-size: 11px; font-weight: 600; color: #b45309;")
         is_first_spread = (self.expected_page == 1 or self.detected_page == 1 or self.scan_idx <= 2)
         self.chk_left_is_cover.setChecked(is_first_spread and self.is_spread)
         self.chk_left_is_cover.toggled.connect(self._on_left_is_cover_toggled)
@@ -751,13 +777,13 @@ class SequenceCorrectionDialog(QDialog):
 
         # Card 3: Alternative Actions (Rescan or Keep)
         alt_card = QFrame()
-        alt_card.setStyleSheet("background-color: #ffffff; border: 1px solid #334155; border-radius: 6px; padding: 10px;")
+        alt_card.setStyleSheet("background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px;")
         alt_layout = QVBoxLayout(alt_card)
-        alt_layout.setContentsMargins(8, 8, 8, 8)
-        alt_layout.setSpacing(8)
+        alt_layout.setContentsMargins(6, 6, 6, 6)
+        alt_layout.setSpacing(6)
 
         lbl_alt_title = QLabel("<b>Other Actions:</b>")
-        lbl_alt_title.setStyleSheet("font-size: 12px; color: #cbd5e1; font-weight: 600;")
+        lbl_alt_title.setStyleSheet("font-size: 12px; color: #0f172a; font-weight: 700;")
         alt_layout.addWidget(lbl_alt_title)
 
         self.btn_recapture_page = QPushButton("Recapture Page from Scanner")

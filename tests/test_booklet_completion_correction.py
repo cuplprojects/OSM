@@ -65,6 +65,14 @@ class TestBookletCompletionAndCorrection(unittest.TestCase):
         self.osm_view._live_session_active = True
         self.osm_view.live_booklet_images = list(self.page_paths)
         self.osm_view.live_detected_pages = [1, 99, 3, 4]  # Page 2 has an incorrect detected number 99
+        self.osm_view._get_active_template_config = lambda: {
+            "template_name": "Test 4-Page Template",
+            "total_pages": 4,
+            "skip_pages": 0,
+            "page_preset": "A4",
+            "has_barcode": True,
+            "has_page_number": True,
+        }
         self.osm_view.live_sequence_errors = [
             {"scan_idx": 2, "exp_page": 2, "det_page": 99, "status": "Mismatch: Expected 2, Detected 99"}
         ]
