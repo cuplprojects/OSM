@@ -5,7 +5,7 @@ from typing import Any, Dict
 
 logger = logging.getLogger("OSM_DB")
 
-# Path to persistent local database configuration file
+# Path to persistent local database configuration
 CONFIG_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(CONFIG_DIR, "db_config.json")
 

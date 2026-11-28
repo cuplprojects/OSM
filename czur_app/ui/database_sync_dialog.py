@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 
 from database.sync_service import get_sync_service, SyncResult
 from database.db_config import get_db_config
+from czur_app.ui.icons import get_svg_icon, enable_adaptive_tab_icons, SVG_REFRESH as SVG_ICONS_REFRESH, SVG_DATABASE as SVG_ICONS_DATABASE
 from ..theme import theme_manager
 
 logger = logging.getLogger("OSM_DB")
@@ -179,13 +180,28 @@ class DatabaseSyncWidget(QWidget):
         self.tabs = QTabWidget()
         self.tabs.setObjectName("dbSyncTabs")
 
+        def _make_scrollable_tab(w: QWidget) -> QScrollArea:
+            sa = QScrollArea()
+            sa.setWidgetResizable(True)
+            sa.setFrameShape(QFrame.Shape.NoFrame)
+            sa.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+            if sa.viewport():
+                sa.viewport().setStyleSheet("background: transparent;")
+            sa.setWidget(w)
+            return sa
+
         # Tab 1: Database Synchronization
-        self.tabs.addTab(self._build_sync_tab(), _svg_icon(SVG_REFRESH, 16), "Duplex Synchronization")
+        self.tabs.addTab(_make_scrollable_tab(self._build_sync_tab()), _svg_icon(SVG_REFRESH, 16), "Duplex Synchronization")
 
         # Tab 2: Change Database Connection
-        self.tabs.addTab(self._build_connection_tab(), _svg_icon(SVG_DATABASE, 16), "Change Database Connection")
+        self.tabs.addTab(_make_scrollable_tab(self._build_connection_tab()), _svg_icon(SVG_DATABASE, 16), "Change Database Connection")
 
         main_layout.addWidget(self.tabs, 1)
+
+        enable_adaptive_tab_icons(self.tabs, {
+            0: (SVG_ICONS_REFRESH, 16),
+            1: (SVG_ICONS_DATABASE, 16)
+        })
 
     # -------------------------------------------------------------
     # Tab 1: Synchronization Layout
@@ -409,89 +425,99 @@ class DatabaseSyncWidget(QWidget):
         # Connection Form Card
         self.grp_form = QGroupBox("MySQL Server Connection Parameters")
         self.grp_form.setObjectName("dbGroupBox")
-        form_layout = QFormLayout(self.grp_form)
-        form_layout.setContentsMargins(20, 22, 20, 20)
-        form_layout.setSpacing(14)
-        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        grp_layout = QVBoxLayout(self.grp_form)
+        grp_layout.setContentsMargins(14, 18, 14, 14)
+        grp_layout.setSpacing(6)
+
+        # All 6 Connection Parameters in One Single Row spanning full width
+        row_params = QHBoxLayout()
+        row_params.setContentsMargins(0, 0, 0, 0)
+        row_params.setSpacing(10)
+
+        def _field_col(lbl_txt: str, ctrl, is_layout: bool = False) -> QHBoxLayout:
+            h = QHBoxLayout()
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(5)
+            lbl = QLabel(lbl_txt)
+            lbl.setObjectName("formFieldLabel")
+            lbl.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
+            h.addWidget(lbl)
+            if is_layout:
+                h.addLayout(ctrl, 1)
+            else:
+                ctrl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+                h.addWidget(ctrl, 1)
+            return h
 
         curr_cfg = get_db_config()
 
-        # 1. Host
+        # 1. Server Host / IP (expands)
         self.txt_host = QLineEdit(str(curr_cfg.get("host", "192.168.1.27")))
-        self.txt_host.setFixedHeight(36)
-        self.txt_host.setPlaceholderText("e.g. 192.168.1.27 or localhost")
-        form_layout.addRow(self._make_field_label("Server Host / IP:"), self.txt_host)
+        self.txt_host.setFixedHeight(34)
+        self.txt_host.setMinimumWidth(95)
+        self.txt_host.setPlaceholderText("Host / IP")
+        row_params.addLayout(_field_col("Server Host / IP:", self.txt_host), 22)
 
-        # 2. Port
+        # 2. Port (compact fixed width for 4-5 digit number)
         self.spin_port = QSpinBox()
         self.spin_port.setRange(1, 65535)
         self.spin_port.setValue(int(curr_cfg.get("port", 3306)))
-        self.spin_port.setFixedHeight(36)
-        self.spin_port.setFixedWidth(140)
-        form_layout.addRow(self._make_field_label("Port:"), self.spin_port)
+        self.spin_port.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_port.setFixedHeight(34)
+        self.spin_port.setFixedWidth(70)
+        row_params.addLayout(_field_col("Port:", self.spin_port), 0)
 
-        # 3. Username
+        # 3. Username (expands)
         self.txt_user = QLineEdit(str(curr_cfg.get("user", "")))
-        self.txt_user.setFixedHeight(36)
-        self.txt_user.setPlaceholderText("Database user (e.g. root)")
-        form_layout.addRow(self._make_field_label("Username:"), self.txt_user)
+        self.txt_user.setFixedHeight(34)
+        self.txt_user.setMinimumWidth(75)
+        self.txt_user.setPlaceholderText("Username")
+        row_params.addLayout(_field_col("Username:", self.txt_user), 15)
 
-        # 4. Password with toggle
+        # 4. Password with toggle (expands)
         pw_box = QHBoxLayout()
-        pw_box.setSpacing(6)
+        pw_box.setContentsMargins(0, 0, 0, 0)
+        pw_box.setSpacing(2)
         self.txt_password = QLineEdit(str(curr_cfg.get("password", "")))
-        self.txt_password.setFixedHeight(36)
+        self.txt_password.setFixedHeight(34)
+        self.txt_password.setMinimumWidth(75)
+        self.txt_password.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.txt_password.setEchoMode(QLineEdit.EchoMode.Password)
-        self.txt_password.setPlaceholderText("Database password")
+        self.txt_password.setPlaceholderText("Password")
         self.btn_toggle_pw = QPushButton()
-        self.btn_toggle_pw.setIcon(_svg_icon(SVG_EYE_ON, 16))
-        self.btn_toggle_pw.setFixedSize(36, 36)
+        self.btn_toggle_pw.setIcon(_svg_icon(SVG_EYE_ON, 15))
+        self.btn_toggle_pw.setFixedSize(28, 34)
         self.btn_toggle_pw.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_toggle_pw.setToolTip("Show / Hide Password")
         self.btn_toggle_pw.setObjectName("btnTogglePw")
         self.btn_toggle_pw.clicked.connect(self._toggle_password_visibility)
         pw_box.addWidget(self.txt_password, 1)
-        pw_box.addWidget(self.btn_toggle_pw)
-        form_layout.addRow(self._make_field_label("Password:"), pw_box)
+        pw_box.addWidget(self.btn_toggle_pw, 0)
+        row_params.addLayout(_field_col("Password:", pw_box, is_layout=True), 16)
 
-        # 5. Target Database Selector & Discover Button
-        db_box = QHBoxLayout()
-        db_box.setSpacing(8)
-
+        # 5. Target Database Selector (expands)
         self.combo_database = QComboBox()
-        self.combo_database.setFixedHeight(36)
+        self.combo_database.setFixedHeight(34)
         self.combo_database.setEditable(True)
-        self.combo_database.setMinimumWidth(260)
+        self.combo_database.setMinimumWidth(115)
         curr_db = str(curr_cfg.get("database", "osm_desktop"))
         self.combo_database.addItem(curr_db)
         self.combo_database.setCurrentText(curr_db)
-        self.combo_database.setToolTip("Select an existing database or type a new database name")
-        db_box.addWidget(self.combo_database, 1)
+        self.combo_database.setToolTip("Target database schema name")
+        row_params.addLayout(_field_col("Target Database:", self.combo_database), 24)
 
-        self.btn_discover_dbs = QPushButton("Discover Databases")
-        self.btn_discover_dbs.setIcon(_svg_icon(SVG_DISCOVER, 16))
-        self.btn_discover_dbs.setObjectName("btnDiscover")
-        self.btn_discover_dbs.setFixedHeight(36)
-        self.btn_discover_dbs.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_discover_dbs.clicked.connect(self._discover_databases)
-        db_box.addWidget(self.btn_discover_dbs)
-
-        form_layout.addRow(self._make_field_label("Target Database:"), db_box)
-
-        # 6. Peer Sync Database Selector
-        peer_box = QHBoxLayout()
-        peer_box.setSpacing(8)
+        # 6. Peer Sync Database Selector (expands)
         self.combo_sync_peer_form = QComboBox()
-        self.combo_sync_peer_form.setFixedHeight(36)
+        self.combo_sync_peer_form.setFixedHeight(34)
         self.combo_sync_peer_form.setEditable(True)
-        self.combo_sync_peer_form.setMinimumWidth(260)
+        self.combo_sync_peer_form.setMinimumWidth(85)
         curr_peer = str(curr_cfg.get("sync_target_database", "osm"))
         self.combo_sync_peer_form.addItem(curr_peer)
         self.combo_sync_peer_form.setCurrentText(curr_peer)
         self.combo_sync_peer_form.setToolTip("Target peer database for duplex synchronization (e.g. osm)")
-        peer_box.addWidget(self.combo_sync_peer_form, 1)
-        form_layout.addRow(self._make_field_label("Peer Sync DB:"), peer_box)
+        row_params.addLayout(_field_col("Peer Sync DB:", self.combo_sync_peer_form), 17)
 
+        grp_layout.addLayout(row_params)
         layout.addWidget(self.grp_form)
 
         # Connection Feedback Banner
@@ -511,6 +537,14 @@ class DatabaseSyncWidget(QWidget):
         self.btn_test_form.setFixedHeight(38)
         self.btn_test_form.clicked.connect(self._test_form_connection)
         btn_box.addWidget(self.btn_test_form)
+
+        self.btn_discover_dbs = QPushButton("Discover Databases")
+        self.btn_discover_dbs.setIcon(_svg_icon(SVG_DISCOVER, 16))
+        self.btn_discover_dbs.setObjectName("btnDiscover")
+        self.btn_discover_dbs.setFixedHeight(38)
+        self.btn_discover_dbs.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_discover_dbs.clicked.connect(self._discover_databases)
+        btn_box.addWidget(self.btn_discover_dbs)
 
         self.btn_apply_connection = QPushButton("Save && Switch Database")
         self.btn_apply_connection.setIcon(_svg_icon(SVG_SAVE, 16))
@@ -559,6 +593,7 @@ class DatabaseSyncWidget(QWidget):
             accent_green = "#34d399"
             btn_sec_bg = "#1e293b"
             btn_sec_hover = "#334155"
+            tab_hover_bg = "#334155"
             log_bg = "#080c14"
             tbl_hdr_bg = "#0b1220"
             info_bg = "rgba(15, 23, 42, 0.75)"
@@ -578,6 +613,7 @@ class DatabaseSyncWidget(QWidget):
             accent_green = "#059669"
             btn_sec_bg = "#ffffff"
             btn_sec_hover = "#f1f5f9"
+            tab_hover_bg = "#e2e8f0"
             log_bg = "#0f172a"
             tbl_hdr_bg = "#f1f5f9"
             info_bg = "#eff6ff"
@@ -629,8 +665,12 @@ class DatabaseSyncWidget(QWidget):
                 color: #ffffff;
                 border-color: #0f766e;
             }}
+            QTabBar::tab:selected:hover {{
+                background: #0d655e;
+                border-color: #0d655e;
+            }}
             QTabBar::tab:hover:!selected {{
-                background: {btn_sec_hover};
+                background: {tab_hover_bg};
                 color: {text_primary};
             }}
 
@@ -690,7 +730,7 @@ class DatabaseSyncWidget(QWidget):
                 border: none;
             }}
             #btnPrimarySync:hover {{
-                background-color: #0d9488;
+                background-color: #0d655e;
             }}
             #btnPrimarySync:disabled {{
                 background-color: #64748b;
@@ -724,29 +764,22 @@ class DatabaseSyncWidget(QWidget):
                 color: {text_primary};
             }}
 
-            #btnDiscover {{
-                background-color: #047857;
-                color: #ffffff;
-                font-weight: 800;
-                font-size: 12px;
-                padding: 6px 16px;
-                border-radius: 6px;
-                border: none;
-            }}
-            #btnDiscover:hover {{
-                background-color: #059669;
-            }}
-
-            #btnApplyConnection {{
+            QPushButton#btnDiscover, #btnDiscover,
+            QPushButton#btnApplyConnection, #btnApplyConnection {{
                 background-color: #0f766e;
                 color: #ffffff;
-                font-weight: 800;
-                font-size: 13px;
-                padding: 6px 24px;
+                font-weight: 700;
+                font-size: 12.5px;
+                padding: 6px 18px;
                 border-radius: 6px;
                 border: none;
             }}
-            #btnApplyConnection:hover {{
+            QPushButton#btnDiscover:hover, #btnDiscover:hover,
+            QPushButton#btnApplyConnection:hover, #btnApplyConnection:hover {{
+                background-color: #0d655e;
+            }}
+            QPushButton#btnDiscover:pressed, #btnDiscover:pressed,
+            QPushButton#btnApplyConnection:pressed, #btnApplyConnection:pressed {{
                 background-color: #065f46;
             }}
 
@@ -820,20 +853,20 @@ class DatabaseSyncWidget(QWidget):
 
             /* Form Fields */
             #formFieldLabel {{
-                font-size: 13px;
+                font-size: 11.5px;
                 font-weight: 700;
                 color: {text_primary};
                 background: transparent;
             }}
-            QLineEdit, QSpinBox, QComboBox {{
+            QLineEdit, QComboBox {{
                 background-color: {bg_card_inner};
                 color: {text_primary};
                 border: 1.5px solid {border_input};
                 border-radius: 6px;
-                padding: 6px 12px;
-                font-size: 13px;
+                padding: 4px 8px;
+                font-size: 12px;
             }}
-            QLineEdit:focus, QSpinBox:focus, QComboBox:focus {{
+            QLineEdit:focus, QComboBox:focus {{
                 border-color: {border_focus};
             }}
             QComboBox QAbstractItemView {{
@@ -874,6 +907,144 @@ class DatabaseSyncWidget(QWidget):
             #dbProgressBar::chunk {{
                 background-color: #0f766e;
                 border-radius: 4px;
+            }}
+        """)
+
+        # Explicit button styling to guarantee solid brand backgrounds inside scroll areas & across themes
+        self.btn_sync_now.setStyleSheet("""
+            QPushButton {
+                background-color: #0f766e;
+                color: #ffffff;
+                font-weight: 800;
+                font-size: 13px;
+                padding: 6px 22px;
+                border-radius: 6px;
+                border: none;
+            }
+            QPushButton:hover {
+                background-color: #0d655e;
+            }
+            QPushButton:disabled {
+                background-color: #64748b;
+            }
+        """)
+
+        self.btn_toggle_auto_sync.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {btn_sec_bg};
+                color: {text_primary};
+                font-weight: 700;
+                font-size: 12px;
+                padding: 6px 18px;
+                border-radius: 6px;
+                border: 1px solid {border_input};
+            }}
+            QPushButton:hover {{
+                background-color: {btn_sec_hover};
+                border-color: {border_focus};
+            }}
+        """)
+
+        self.btn_test_active.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {btn_sec_bg};
+                color: {text_primary};
+                font-weight: 700;
+                font-size: 12px;
+                padding: 6px 18px;
+                border-radius: 6px;
+                border: 1px solid {border_input};
+            }}
+            QPushButton:hover {{
+                background-color: {btn_sec_hover};
+                border-color: {border_focus};
+            }}
+        """)
+
+        self.btn_refresh_status.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {btn_sec_bg};
+                color: {text_secondary};
+                font-weight: 600;
+                font-size: 12px;
+                padding: 6px 16px;
+                border-radius: 6px;
+                border: 1px solid {border_input};
+            }}
+            QPushButton:hover {{
+                background-color: {btn_sec_hover};
+                color: {text_primary};
+            }}
+        """)
+
+        self.btn_test_form.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {btn_sec_bg};
+                color: {text_primary};
+                font-weight: 700;
+                font-size: 12px;
+                padding: 6px 18px;
+                border-radius: 6px;
+                border: 1px solid {border_input};
+            }}
+            QPushButton:hover {{
+                background-color: {btn_sec_hover};
+                border-color: {border_focus};
+            }}
+        """)
+
+        btn_primary_action_qss = """
+            QPushButton {
+                background-color: #0f766e;
+                color: #ffffff;
+                font-weight: 700;
+                font-size: 12.5px;
+                border-radius: 6px;
+                border: none;
+                padding: 6px 18px;
+            }
+            QPushButton:hover {
+                background-color: #0d655e;
+            }
+            QPushButton:pressed {
+                background-color: #065f46;
+            }
+        """
+
+        self.btn_discover_dbs.setStyleSheet(btn_primary_action_qss)
+        self.btn_apply_connection.setStyleSheet(btn_primary_action_qss)
+
+        self.btn_reset.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {btn_sec_bg};
+                color: {text_secondary};
+                font-weight: 600;
+                font-size: 12px;
+                padding: 6px 16px;
+                border-radius: 6px;
+                border: 1px solid {border_input};
+            }}
+            QPushButton:hover {{
+                background-color: {btn_sec_hover};
+                color: {text_primary};
+            }}
+        """)
+
+        self.spin_port.setStyleSheet(f"""
+            QSpinBox {{
+                background-color: {bg_card_inner};
+                color: {text_primary};
+                border: 1.5px solid {border_input};
+                border-radius: 6px;
+                padding-right: 18px;
+                font-size: 12px;
+                font-weight: 600;
+            }}
+            QSpinBox:focus {{
+                border-color: {border_focus};
+            }}
+            QSpinBox::up-button, QSpinBox::down-button {{
+                width: 16px;
             }}
         """)
 

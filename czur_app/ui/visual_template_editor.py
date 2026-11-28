@@ -49,7 +49,7 @@ from ..theme import (
     CHEVRON_DOWN_LIGHT, CHEVRON_DOWN_LIGHT_HOVER
 )
 from czur_app.ui.icons import (
-    get_svg_icon, SVG_FOLDER, SVG_BOOKLET, SVG_CAMERA, SVG_GALLERY,
+    get_svg_icon, enable_adaptive_tab_icons, SVG_FOLDER, SVG_BOOKLET, SVG_CAMERA, SVG_GALLERY,
     SVG_OCR, SVG_CONSOLE, SVG_USER_SHIELD, SVG_REFRESH, SVG_SETTINGS,
     SVG_DATABASE, SVG_SEARCH, SVG_PLUS, SVG_SAVE, SVG_CHEVRON_DOWN,
     SVG_CHEVRON_RIGHT, SVG_CHEVRON_LEFT, SVG_CHECK, SVG_BARCODE, SVG_LAYOUT
@@ -908,9 +908,13 @@ class VisualTemplateEditorDialog(QDialog):
                 color: #ffffff;
                 border-color: #0f766e;
             }
+            QTabBar::tab:selected:hover {
+                background-color: #0d655e;
+                border-color: #0d655e;
+            }
             QTabBar::tab:hover:!selected {
-                background-color: #f0fdf4;
-                color: #0f766e;
+                background-color: #e2e8f0;
+                color: #111827;
             }
         """)
 
@@ -948,7 +952,8 @@ class VisualTemplateEditorDialog(QDialog):
         self.spin_total_pages = QSpinBox()
         self.spin_total_pages.setRange(1, 500)
         self.spin_total_pages.setValue(32)
-        self.spin_total_pages.setMinimumHeight(32)
+        self.spin_total_pages.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_total_pages.setFixedSize(80, 32)
         self.spin_total_pages.valueChanged.connect(self._on_total_or_skip_changed)
 
         self.btn_auto_default = QPushButton("Auto-Set Defaults")
@@ -958,8 +963,9 @@ class VisualTemplateEditorDialog(QDialog):
         self.btn_auto_default.setToolTip("Auto-configure page range, skip cover, confidential blur, DPI, and brightness for the current total pages")
         self.btn_auto_default.clicked.connect(lambda: self._apply_auto_defaults_for_current_pages())
 
-        row_pages.addWidget(self.spin_total_pages, 1)
+        row_pages.addWidget(self.spin_total_pages)
         row_pages.addWidget(self.btn_auto_default)
+        row_pages.addStretch()
         form_booklet.addRow("Total Pages:*", row_pages)
 
         # Capture Format
@@ -995,7 +1001,8 @@ class VisualTemplateEditorDialog(QDialog):
         self.spin_skip_pages = QSpinBox()
         self.spin_skip_pages.setRange(0, 20)
         self.spin_skip_pages.setValue(1)
-        self.spin_skip_pages.setMinimumHeight(32)
+        self.spin_skip_pages.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_skip_pages.setFixedSize(80, 32)
         self.spin_skip_pages.setToolTip("Number of unnumbered cover/instruction pages to skip from start before counting page 1")
         self.spin_skip_pages.valueChanged.connect(self._on_total_or_skip_changed)
         form_booklet.addRow("Skip Cover Pages:", self.spin_skip_pages)
@@ -1006,16 +1013,19 @@ class VisualTemplateEditorDialog(QDialog):
         self.spin_range_start = QSpinBox()
         self.spin_range_start.setRange(1, 500)
         self.spin_range_start.setValue(1)
-        self.spin_range_start.setMinimumHeight(32)
+        self.spin_range_start.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_range_start.setFixedSize(80, 32)
         self.spin_range_end = QSpinBox()
         self.spin_range_end.setRange(1, 500)
         self.spin_range_end.setValue(30)
-        self.spin_range_end.setMinimumHeight(32)
+        self.spin_range_end.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_range_end.setFixedSize(80, 32)
         range_lbl_to = QLabel("to")
         range_lbl_to.setStyleSheet("color: #94a3b8; font-weight: bold;")
-        range_box.addWidget(self.spin_range_start, 1)
+        range_box.addWidget(self.spin_range_start)
         range_box.addWidget(range_lbl_to)
-        range_box.addWidget(self.spin_range_end, 1)
+        range_box.addWidget(self.spin_range_end)
+        range_box.addStretch()
         form_booklet.addRow("Page Range:*", range_box)
 
         booklet_scroll.setWidget(booklet_container)
@@ -1126,7 +1136,8 @@ class VisualTemplateEditorDialog(QDialog):
         self.spin_blur_pages = QSpinBox()
         self.spin_blur_pages.setRange(0, 10)
         self.spin_blur_pages.setValue(1)
-        self.spin_blur_pages.setMinimumHeight(32)
+        self.spin_blur_pages.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_blur_pages.setFixedSize(80, 32)
         self.spin_blur_pages.setToolTip("Number of starting pages to apply confidential masking (e.g. 1 for cover page only)")
         self.spin_blur_pages.valueChanged.connect(self._on_blur_pages_changed)
         form_bc.addRow("Mask Pages Count:", self.spin_blur_pages)
@@ -1182,7 +1193,8 @@ class VisualTemplateEditorDialog(QDialog):
         self.spin_tpl_brightness = QSpinBox()
         self.spin_tpl_brightness.setRange(-100, 100)
         self.spin_tpl_brightness.setValue(0)
-        self.spin_tpl_brightness.setMinimumHeight(32)
+        self.spin_tpl_brightness.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_tpl_brightness.setFixedSize(80, 32)
         self.spin_tpl_brightness.valueChanged.connect(self._on_brightness_value_changed)
 
         bright_box.addWidget(self.combo_tpl_brightness_preset, 2)
@@ -1213,6 +1225,13 @@ class VisualTemplateEditorDialog(QDialog):
         self.tab_widget.addTab(tab_quality, get_svg_icon(SVG_SETTINGS, "#0f766e", 16), "Quality")
 
         right_layout.addWidget(self.tab_widget, 1)
+
+        enable_adaptive_tab_icons(self.tab_widget, {
+            0: (SVG_BOOKLET, 16),
+            1: (SVG_OCR, 16),
+            2: (SVG_BARCODE, 16),
+            3: (SVG_SETTINGS, 16)
+        })
 
         # Dialog Buttons
         btn_box = QHBoxLayout()

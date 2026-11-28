@@ -31,6 +31,10 @@ _CHECKBOX_INDETERMINATE = f"{_ASSETS_DIR}/checkbox_indeterminate.svg"
 _CHECKBOX_DISABLED = f"{_ASSETS_DIR}/checkbox_disabled.svg"
 _RADIO_CHECKED = f"{_ASSETS_DIR}/radio_checked.svg"
 _RADIO_DISABLED = f"{_ASSETS_DIR}/radio_disabled.svg"
+_SPIN_ARROW_UP = f"{_ASSETS_DIR}/spin_arrow_up.svg"
+_SPIN_ARROW_UP_HOVER = f"{_ASSETS_DIR}/spin_arrow_up_hover.svg"
+_SPIN_ARROW_DOWN = f"{_ASSETS_DIR}/spin_arrow_down.svg"
+_SPIN_ARROW_DOWN_HOVER = f"{_ASSETS_DIR}/spin_arrow_down_hover.svg"
 
 # -----------------------------------------------------------------------------
 # DARK THEME QSS (Deep Slate & Cyan/Sapphire)
@@ -89,8 +93,12 @@ QTabBar::tab {
 }
 
 QTabBar::tab:selected {
-    background-color: #0d9488; /* Sky 600 */
+    background-color: #0f766e;
     color: #ffffff;
+}
+
+QTabBar::tab:selected:hover {
+    background-color: #0d655e;
 }
 
 QTabBar::tab:hover:!selected {
@@ -144,7 +152,7 @@ QPushButton#primaryButton {
 }
 
 QPushButton#primaryButton:hover {
-    background-color: #0d9488;
+    background-color: #0d655e;
 }
 
 QPushButton#primaryButton:pressed {
@@ -355,7 +363,7 @@ QPushButton#osmNavBtn[active="true"] {
 }
 
 /* Inputs & Combos */
-QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox {
+QLineEdit, QTextEdit, QPlainTextEdit {
     background-color: #1e293b;
     border: 1px solid #334155;
     border-radius: 6px;
@@ -363,6 +371,65 @@ QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox {
     color: #f8fafc;
     selection-background-color: #0d9488;
     min-height: 24px;
+}
+
+QSpinBox, QDoubleSpinBox {
+    background-color: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding-left: 6px;
+    padding-right: 22px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #f8fafc;
+    min-height: 26px;
+}
+
+QSpinBox:focus, QDoubleSpinBox:focus {
+    border: 1.5px solid #14b8a6;
+    background-color: #0f172a;
+}
+
+QSpinBox::up-button, QDoubleSpinBox::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 16px;
+    height: 13px;
+    border: none;
+    background: transparent;
+    margin-right: 4px;
+    margin-top: 3px;
+}
+
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
+    image: url(__SPIN_ARROW_UP__);
+    width: 7px;
+    height: 5px;
+}
+
+QSpinBox::up-arrow:hover, QDoubleSpinBox::up-arrow:hover {
+    image: url(__SPIN_ARROW_UP_HOVER__);
+}
+
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 16px;
+    height: 13px;
+    border: none;
+    background: transparent;
+    margin-right: 4px;
+    margin-bottom: 3px;
+}
+
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
+    image: url(__SPIN_ARROW_DOWN__);
+    width: 7px;
+    height: 5px;
+}
+
+QSpinBox::down-arrow:hover, QDoubleSpinBox::down-arrow:hover {
+    image: url(__SPIN_ARROW_DOWN_HOVER__);
 }
 
 QComboBox {
@@ -375,7 +442,7 @@ QComboBox {
     min-height: 26px;
 }
 
-QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus {
+QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {
     border: 1px solid #14b8a6;
     background-color: #0f172a;
 }
@@ -468,7 +535,7 @@ QPushButton#backNavBtn {
 }
 
 QPushButton#backNavBtn:hover {
-    background-color: #0d9488;
+    background-color: #0d655e;
     border-color: #14b8a6;
     color: #ffffff;
 }
@@ -827,9 +894,14 @@ QTabBar::tab:selected {
     font-weight: 700;
 }
 
+QTabBar::tab:selected:hover {
+    background-color: #0d655e;
+    border-color: #0d655e;
+}
+
 QTabBar::tab:hover:!selected {
-    background-color: #f0fdf4;
-    color: #0f766e;
+    background-color: #e2e8f0;
+    color: #111827;
 }
 
 QTabBar::tab:disabled {
@@ -878,7 +950,7 @@ QPushButton#primaryButton {
 }
 
 QPushButton#primaryButton:hover {
-    background-color: #0d9488;
+    background-color: #0d655e;
 }
 
 QPushButton#primaryButton:pressed {
@@ -903,7 +975,7 @@ QPushButton#accentButton {
 }
 
 QPushButton#accentButton:hover {
-    background-color: #0d9488;
+    background-color: #0d655e;
 }
 
 QPushButton#accentButton:pressed {
@@ -972,7 +1044,7 @@ QPushButton#infoButton {
 }
 
 QPushButton#infoButton:hover {
-    background-color: #0d9488;
+    background-color: #0d655e;
 }
 
 QPushButton#infoButton:pressed {
@@ -1127,7 +1199,7 @@ QPushButton#exportActionBtn {
 }
 
 QPushButton#exportActionBtn:hover {
-    background-color: #0d9488;
+    background-color: #0d655e;
 }
 
 QPushButton#exportActionBtn:pressed {
@@ -1176,12 +1248,12 @@ QPushButton#osmNavBtn[active="true"] {
 }
 
 QPushButton#osmNavBtn[active="true"]:hover {
-    background-color: #0d9488;
+    background-color: #0d655e;
     color: #ffffff;
 }
 
 /* Inputs & Combos */
-QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox {
+QLineEdit, QTextEdit, QPlainTextEdit {
     background-color: #ffffff;
     border: 1px solid #d1d5db;
     border-radius: 8px;
@@ -1189,6 +1261,65 @@ QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox {
     color: #111827;
     selection-background-color: #0f766e;
     min-height: 24px;
+}
+
+QSpinBox, QDoubleSpinBox {
+    background-color: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding-left: 6px;
+    padding-right: 22px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #1e293b;
+    min-height: 26px;
+}
+
+QSpinBox:focus, QDoubleSpinBox:focus {
+    border: 1.5px solid #0f766e;
+    background-color: #ffffff;
+}
+
+QSpinBox::up-button, QDoubleSpinBox::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 16px;
+    height: 13px;
+    border: none;
+    background: transparent;
+    margin-right: 4px;
+    margin-top: 3px;
+}
+
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
+    image: url(__SPIN_ARROW_UP__);
+    width: 7px;
+    height: 5px;
+}
+
+QSpinBox::up-arrow:hover, QDoubleSpinBox::up-arrow:hover {
+    image: url(__SPIN_ARROW_UP_HOVER__);
+}
+
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 16px;
+    height: 13px;
+    border: none;
+    background: transparent;
+    margin-right: 4px;
+    margin-bottom: 3px;
+}
+
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
+    image: url(__SPIN_ARROW_DOWN__);
+    width: 7px;
+    height: 5px;
+}
+
+QSpinBox::down-arrow:hover, QDoubleSpinBox::down-arrow:hover {
+    image: url(__SPIN_ARROW_DOWN_HOVER__);
 }
 
 QComboBox {
@@ -1201,7 +1332,7 @@ QComboBox {
     min-height: 26px;
 }
 
-QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus {
+QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {
     border: 2px solid #0d9488;
     background-color: #ffffff;
 }
@@ -1611,6 +1742,14 @@ LIGHT_THEME_QSS = _RAW_LIGHT_THEME_QSS.replace(
     "__RADIO_CHECKED__", _RADIO_CHECKED
 ).replace(
     "__RADIO_DISABLED__", _RADIO_DISABLED
+).replace(
+    "__SPIN_ARROW_UP__", _SPIN_ARROW_UP
+).replace(
+    "__SPIN_ARROW_UP_HOVER__", _SPIN_ARROW_UP_HOVER
+).replace(
+    "__SPIN_ARROW_DOWN__", _SPIN_ARROW_DOWN
+).replace(
+    "__SPIN_ARROW_DOWN_HOVER__", _SPIN_ARROW_DOWN_HOVER
 )
 
 # Dark theme is aliased to Light theme to permanently enforce the Teal & White OSM Web aesthetic

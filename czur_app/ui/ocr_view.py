@@ -30,6 +30,22 @@ from PyQt6.QtWidgets import (
 
 from ..document_manager import DocumentManager, ScannedPage
 from ..czur_ocr_engine import CZUROCREngine, is_cuda_available, get_ocr_device_name
+from .icons import (
+    get_svg_icon,
+    SVG_CHEVRON_LEFT,
+    SVG_CHEVRON_RIGHT,
+    SVG_TARGET,
+    SVG_ZAP,
+    SVG_LAYOUT,
+    SVG_BOOK_OPEN,
+    SVG_PLUS,
+    SVG_MINUS,
+    SVG_MAXIMIZE,
+    SVG_COPY,
+    SVG_SAVE,
+    SVG_FILE_TEXT,
+    SVG_AUDIT,
+)
 
 
 # ---------------------------------------------------------------------
@@ -348,11 +364,11 @@ class InteractiveOCRCanvas(QWidget):
             if hit_block:
                 self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
                 conf_pct = hit_block.get("confidence", 0.0) * 100.0
-                conf_tag = "🟢 High" if conf_pct >= 80 else ("🟡 Med" if conf_pct >= 50 else "🔴 Low")
+                conf_tag = "High" if conf_pct >= 80 else ("Med" if conf_pct >= 50 else "Low")
                 tooltip_text = (
-                    f"📝 <b>Text:</b> \"{hit_block.get('text', '')}\"<br>"
-                    f"🎯 <b>Confidence:</b> {conf_pct:.1f}% ({conf_tag})<br>"
-                    f"📍 <b>Line:</b> {hit_block.get('line_no', 1)}, <b>Word:</b> {hit_block.get('word_no', 1)}"
+                    f"<b>Text:</b> \"{hit_block.get('text', '')}\"<br>"
+                    f"<b>Confidence:</b> {conf_pct:.1f}% ({conf_tag})<br>"
+                    f"<b>Line:</b> {hit_block.get('line_no', 1)}, <b>Word:</b> {hit_block.get('word_no', 1)}"
                 )
                 QToolTip.showText(event.globalPosition().toPoint(), tooltip_text, self)
             else:
@@ -417,6 +433,142 @@ class OCRInspectorWidget(QWidget):
         main_layout.setContentsMargins(10, 10, 10, 10)
         main_layout.setSpacing(8)
 
+        # Reusable Button and Input Styles (consistent 32px standard)
+        style_outline_btn = """
+            QPushButton {
+                background-color: #ffffff;
+                color: #334155;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                font-size: 11.5px;
+                font-weight: 600;
+                padding: 0 12px;
+            }
+            QPushButton:hover {
+                background-color: #f8fafc;
+                border-color: #94a3b8;
+            }
+            QPushButton:pressed {
+                background-color: #f1f5f9;
+            }
+            QPushButton:disabled {
+                color: #94a3b8;
+                border-color: #e2e8f0;
+                background-color: #f8fafc;
+            }
+        """
+
+        style_primary_btn = """
+            QPushButton {
+                background-color: #0f766e;
+                color: #ffffff;
+                border: none;
+                border-radius: 6px;
+                font-size: 11.5px;
+                font-weight: 600;
+                padding: 0 14px;
+            }
+            QPushButton:hover {
+                background-color: #0d655e;
+            }
+            QPushButton:pressed {
+                background-color: #0b534d;
+            }
+            QPushButton:disabled {
+                background-color: #94a3b8;
+                color: #e2e8f0;
+            }
+        """
+
+        style_pdf_btn = """
+            QPushButton {
+                background-color: #ffffff;
+                color: #0f766e;
+                border: 1px solid #0f766e;
+                border-radius: 6px;
+                font-size: 11.5px;
+                font-weight: 600;
+                padding: 0 12px;
+            }
+            QPushButton:hover {
+                background-color: #f0fdfa;
+                border-color: #0d655e;
+            }
+            QPushButton:pressed {
+                background-color: #ccfbf1;
+            }
+        """
+
+        style_combo = """
+            QComboBox {
+                background-color: #ffffff;
+                color: #1e293b;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                font-size: 11.5px;
+                font-weight: 500;
+                padding: 0 10px;
+            }
+            QComboBox:hover {
+                border-color: #94a3b8;
+            }
+            QComboBox:focus {
+                border-color: #0f766e;
+            }
+            QComboBox::drop-down {
+                subcontrol-origin: padding;
+                subcontrol-position: top right;
+                width: 24px;
+                border-left: none;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #ffffff;
+                color: #1e293b;
+                selection-background-color: #f0fdfa;
+                selection-color: #0f766e;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 4px;
+            }
+        """
+
+        style_tool_btn_square = """
+            QToolButton {
+                background-color: #ffffff;
+                color: #334155;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                font-size: 11.5px;
+                font-weight: 600;
+            }
+            QToolButton:hover {
+                background-color: #f8fafc;
+                border-color: #94a3b8;
+            }
+            QToolButton:pressed {
+                background-color: #f1f5f9;
+            }
+        """
+
+        style_tool_btn_fit = """
+            QToolButton {
+                background-color: #ffffff;
+                color: #334155;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                font-size: 11.5px;
+                font-weight: 600;
+                padding: 0 10px;
+            }
+            QToolButton:hover {
+                background-color: #f8fafc;
+                border-color: #94a3b8;
+            }
+            QToolButton:pressed {
+                background-color: #f1f5f9;
+            }
+        """
+
         # -------------------------------------------------------------
         # TOP TOOLBAR 1: Navigation, Mode, Engine Controls
         # -------------------------------------------------------------
@@ -429,41 +581,53 @@ class OCRInspectorWidget(QWidget):
         self.lbl_title.setStyleSheet("font-size: 15px; color: #0f766e; font-weight: bold;")
         top_bar1.addWidget(self.lbl_title)
 
-        top_bar1.addSpacing(10)
+        top_bar1.addSpacing(6)
 
         # Page Navigation
-        self.btn_prev_page = QPushButton("◀ Prev")
+        self.btn_prev_page = QPushButton("Prev")
+        self.btn_prev_page.setIcon(get_svg_icon(SVG_CHEVRON_LEFT, "#334155", 14))
+        self.btn_prev_page.setIconSize(QSize(14, 14))
+        self.btn_prev_page.setFixedHeight(32)
+        self.btn_prev_page.setStyleSheet(style_outline_btn)
         self.btn_prev_page.setToolTip("Go to previous scanned page")
         self.btn_prev_page.clicked.connect(self._on_prev_page)
         top_bar1.addWidget(self.btn_prev_page)
 
         self.lbl_page_counter = QLabel("Page 0 of 0")
-        self.lbl_page_counter.setStyleSheet("color: #94a3b8; font-weight: bold; min-width: 80px; text-align: center;")
+        self.lbl_page_counter.setStyleSheet("color: #64748b; font-weight: bold; min-width: 65px; text-align: center; font-size: 11.5px;")
         self.lbl_page_counter.setAlignment(Qt.AlignmentFlag.AlignCenter)
         top_bar1.addWidget(self.lbl_page_counter)
 
-        self.btn_next_page = QPushButton("Next ▶")
+        self.btn_next_page = QPushButton("Next")
+        self.btn_next_page.setIcon(get_svg_icon(SVG_CHEVRON_RIGHT, "#334155", 14))
+        self.btn_next_page.setIconSize(QSize(14, 14))
+        self.btn_next_page.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.btn_next_page.setFixedHeight(32)
+        self.btn_next_page.setStyleSheet(style_outline_btn)
         self.btn_next_page.setToolTip("Go to next scanned page")
         self.btn_next_page.clicked.connect(self._on_next_page)
         top_bar1.addWidget(self.btn_next_page)
 
-        top_bar1.addSpacing(14)
+        top_bar1.addSpacing(8)
 
         # OCR Recognition Mode Selector
         lbl_mode = QLabel("Mode:")
-        lbl_mode.setStyleSheet("color: #94a3b8;")
+        lbl_mode.setStyleSheet("color: #64748b; font-size: 11.5px; font-weight: 500;")
         top_bar1.addWidget(lbl_mode)
 
         self.combo_mode = QComboBox()
-        self.combo_mode.addItem("🎯 High Accuracy (Ensemble)", "accurate")
-        self.combo_mode.addItem("⚡ Fast Mode (Single-Pass)", "fast")
-        self.combo_mode.addItem("📄 Paragraph Layout", "paragraph")
+        self.combo_mode.addItem(get_svg_icon(SVG_TARGET, "#0f766e", 15), "High Accuracy (Ensemble)", "accurate")
+        self.combo_mode.addItem(get_svg_icon(SVG_ZAP, "#0f766e", 15), "Fast Mode (Single-Pass)", "fast")
+        self.combo_mode.addItem(get_svg_icon(SVG_LAYOUT, "#0f766e", 15), "Paragraph Layout", "paragraph")
         self.combo_mode.setToolTip("Select OCR precision and layout pipeline")
+        self.combo_mode.setFixedHeight(32)
+        self.combo_mode.setMinimumWidth(190)
+        self.combo_mode.setStyleSheet(style_combo)
         top_bar1.addWidget(self.combo_mode)
 
         # Language Selector
         lbl_lang = QLabel("Language:")
-        lbl_lang.setStyleSheet("color: #94a3b8;")
+        lbl_lang.setStyleSheet("color: #64748b; font-size: 11.5px; font-weight: 500;")
         top_bar1.addWidget(lbl_lang)
 
         self.combo_lang = QComboBox()
@@ -473,26 +637,31 @@ class OCRInspectorWidget(QWidget):
         self.combo_lang.addItem("French (fr)", ["fr"])
         self.combo_lang.addItem("Spanish (es)", ["es"])
         self.combo_lang.addItem("German (de)", ["de"])
+        self.combo_lang.setFixedHeight(32)
+        self.combo_lang.setMinimumWidth(115)
+        self.combo_lang.setStyleSheet(style_combo)
         self.combo_lang.currentIndexChanged.connect(self._on_language_changed)
         top_bar1.addWidget(self.combo_lang)
 
         top_bar1.addStretch()
 
         # Run OCR on Current Page
-        self.btn_run_ocr = QPushButton("⚡ Run OCR (Page)")
+        self.btn_run_ocr = QPushButton("Run OCR (Page)")
+        self.btn_run_ocr.setIcon(get_svg_icon(SVG_ZAP, "#ffffff", 14))
+        self.btn_run_ocr.setIconSize(QSize(14, 14))
         self.btn_run_ocr.setObjectName("primaryButton")
-        self.btn_run_ocr.setStyleSheet(
-            "background-color: #0f766e; color: white; font-weight: bold; padding: 6px 14px; border-radius: 4px;"
-        )
+        self.btn_run_ocr.setFixedHeight(32)
+        self.btn_run_ocr.setStyleSheet(style_primary_btn)
         self.btn_run_ocr.clicked.connect(self._run_ocr_current)
         top_bar1.addWidget(self.btn_run_ocr)
 
         # Batch OCR All Pages
-        self.btn_batch_ocr = QPushButton("📚 OCR All Pages")
+        self.btn_batch_ocr = QPushButton("OCR All Pages")
+        self.btn_batch_ocr.setIcon(get_svg_icon(SVG_BOOK_OPEN, "#ffffff", 14))
+        self.btn_batch_ocr.setIconSize(QSize(14, 14))
         self.btn_batch_ocr.setToolTip("Run OCR recognition across all pages in the document")
-        self.btn_batch_ocr.setStyleSheet(
-            "background-color: #0f766e; color: white; font-weight: bold; padding: 6px 12px; border-radius: 6px; border: none;"
-        )
+        self.btn_batch_ocr.setFixedHeight(32)
+        self.btn_batch_ocr.setStyleSheet(style_primary_btn)
         self.btn_batch_ocr.clicked.connect(self._run_batch_ocr)
         top_bar1.addWidget(self.btn_batch_ocr)
 
@@ -506,31 +675,44 @@ class OCRInspectorWidget(QWidget):
 
         # Canvas Controls: Zoom & Overlays
         self.btn_zoom_in = QToolButton()
-        self.btn_zoom_in.setText("➕")
+        self.btn_zoom_in.setIcon(get_svg_icon(SVG_PLUS, "#334155", 14))
+        self.btn_zoom_in.setIconSize(QSize(14, 14))
+        self.btn_zoom_in.setFixedSize(32, 32)
+        self.btn_zoom_in.setStyleSheet(style_tool_btn_square)
         self.btn_zoom_in.setToolTip("Zoom In")
         self.btn_zoom_in.clicked.connect(lambda: self.canvas.zoom_in())
         top_bar2.addWidget(self.btn_zoom_in)
 
         self.btn_zoom_out = QToolButton()
-        self.btn_zoom_out.setText("➖")
+        self.btn_zoom_out.setIcon(get_svg_icon(SVG_MINUS, "#334155", 14))
+        self.btn_zoom_out.setIconSize(QSize(14, 14))
+        self.btn_zoom_out.setFixedSize(32, 32)
+        self.btn_zoom_out.setStyleSheet(style_tool_btn_square)
         self.btn_zoom_out.setToolTip("Zoom Out")
         self.btn_zoom_out.clicked.connect(lambda: self.canvas.zoom_out())
         top_bar2.addWidget(self.btn_zoom_out)
 
         self.btn_zoom_fit = QToolButton()
-        self.btn_zoom_fit.setText("⛶ Fit")
+        self.btn_zoom_fit.setIcon(get_svg_icon(SVG_MAXIMIZE, "#334155", 14))
+        self.btn_zoom_fit.setIconSize(QSize(14, 14))
+        self.btn_zoom_fit.setText("Fit")
+        self.btn_zoom_fit.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn_zoom_fit.setFixedHeight(32)
+        self.btn_zoom_fit.setStyleSheet(style_tool_btn_fit)
         self.btn_zoom_fit.setToolTip("Reset Zoom & Fit to Page")
         self.btn_zoom_fit.clicked.connect(lambda: self.canvas.reset_view())
         top_bar2.addWidget(self.btn_zoom_fit)
 
         # Toggle Bounding Boxes
         self.chk_show_boxes = QCheckBox("Show Boxes")
+        self.chk_show_boxes.setStyleSheet("QCheckBox { font-size: 11.5px; color: #334155; }")
         self.chk_show_boxes.setChecked(True)
         self.chk_show_boxes.toggled.connect(lambda val: self.canvas.set_show_boxes(val))
         top_bar2.addWidget(self.chk_show_boxes)
 
         # Toggle Low-Confidence Filter
         self.chk_low_conf = QCheckBox("Low Conf Only (<70%)")
+        self.chk_low_conf.setStyleSheet("QCheckBox { font-size: 11.5px; color: #334155; }")
         self.chk_low_conf.setToolTip("Show only low confidence detections for rapid proofreading")
         self.chk_low_conf.toggled.connect(lambda val: self.canvas.set_low_conf_only(val))
         top_bar2.addWidget(self.chk_low_conf)
@@ -539,39 +721,68 @@ class OCRInspectorWidget(QWidget):
 
         # Live Search Field
         self.search_box = QLineEdit()
-        self.search_box.setPlaceholderText("🔍 Search text & canvas...")
+        self.search_box.setPlaceholderText("Search text & canvas...")
         self.search_box.textChanged.connect(self._on_search_text)
-        self.search_box.setFixedWidth(210)
-        self.search_box.setStyleSheet(
-            "background-color: #ffffff; color: #111827; border: 1px solid #d1d5db; border-radius: 6px; padding: 4px 8px;"
-        )
+        self.search_box.setFixedWidth(220)
+        self.search_box.setFixedHeight(32)
+        self.search_box.setStyleSheet("""
+            QLineEdit {
+                background-color: #ffffff;
+                color: #111827;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 0 10px;
+                font-size: 11.5px;
+            }
+            QLineEdit:hover {
+                border-color: #94a3b8;
+            }
+            QLineEdit:focus {
+                border-color: #0f766e;
+            }
+        """)
         top_bar2.addWidget(self.search_box)
 
         self.lbl_search_count = QLabel("")
-        self.lbl_search_count.setStyleSheet("color: #0f766e; font-size: 11px;")
+        self.lbl_search_count.setStyleSheet("color: #0f766e; font-size: 11px; font-weight: 600;")
         top_bar2.addWidget(self.lbl_search_count)
 
         top_bar2.addStretch()
 
         # Document Exporters
-        self.btn_copy = QPushButton("📋 Copy")
+        self.btn_copy = QPushButton("Copy")
+        self.btn_copy.setIcon(get_svg_icon(SVG_COPY, "#334155", 14))
+        self.btn_copy.setIconSize(QSize(14, 14))
+        self.btn_copy.setFixedHeight(32)
+        self.btn_copy.setStyleSheet(style_outline_btn)
         self.btn_copy.setToolTip("Copy recognized text to clipboard")
         self.btn_copy.clicked.connect(self._copy_to_clipboard)
         top_bar2.addWidget(self.btn_copy)
 
-        self.btn_export_txt = QPushButton("💾 .TXT")
+        self.btn_export_txt = QPushButton(".TXT")
+        self.btn_export_txt.setIcon(get_svg_icon(SVG_SAVE, "#334155", 14))
+        self.btn_export_txt.setIconSize(QSize(14, 14))
+        self.btn_export_txt.setFixedHeight(32)
+        self.btn_export_txt.setStyleSheet(style_outline_btn)
         self.btn_export_txt.setToolTip("Save OCR text as plain text file")
         self.btn_export_txt.clicked.connect(self._export_txt)
         top_bar2.addWidget(self.btn_export_txt)
 
-        self.btn_export_docx = QPushButton("📄 .DOCX")
+        self.btn_export_docx = QPushButton(".DOCX")
+        self.btn_export_docx.setIcon(get_svg_icon(SVG_FILE_TEXT, "#334155", 14))
+        self.btn_export_docx.setIconSize(QSize(14, 14))
+        self.btn_export_docx.setFixedHeight(32)
+        self.btn_export_docx.setStyleSheet(style_outline_btn)
         self.btn_export_docx.setToolTip("Save as Microsoft Word Document")
         self.btn_export_docx.clicked.connect(self._export_docx)
         top_bar2.addWidget(self.btn_export_docx)
 
-        self.btn_export_pdf = QPushButton("📑 Searchable .PDF")
+        self.btn_export_pdf = QPushButton("Searchable .PDF")
+        self.btn_export_pdf.setIcon(get_svg_icon(SVG_AUDIT, "#0f766e", 14))
+        self.btn_export_pdf.setIconSize(QSize(14, 14))
+        self.btn_export_pdf.setFixedHeight(32)
+        self.btn_export_pdf.setStyleSheet(style_pdf_btn)
         self.btn_export_pdf.setToolTip("Export high-quality PDF with embedded invisible searchable text layer")
-        self.btn_export_pdf.setStyleSheet("color: #0f766e; font-weight: bold;")
         self.btn_export_pdf.clicked.connect(self._export_pdf)
         top_bar2.addWidget(self.btn_export_pdf)
 
@@ -632,30 +843,30 @@ class OCRInspectorWidget(QWidget):
         self.footer_bar.setSpacing(12)
 
         # Hardware Engine Pill
-        self.lbl_hw_status = QLabel("● Device: Probing...")
+        self.lbl_hw_status = QLabel("Device: Probing...")
         self.lbl_hw_status.setStyleSheet("color: #10b981; font-weight: bold; font-size: 11px;")
         self.footer_bar.addWidget(self.lbl_hw_status)
 
         self.footer_bar.addSpacing(8)
 
         # Confidence Badge
-        self.lbl_confidence = QLabel("🎯 Confidence: --")
-        self.lbl_confidence.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        self.lbl_confidence = QLabel("Confidence: --")
+        self.lbl_confidence.setStyleSheet("color: #64748b; font-size: 11px;")
         self.footer_bar.addWidget(self.lbl_confidence)
 
         # Word & Char Count
-        self.lbl_counts = QLabel("📝 Words: 0 | Chars: 0")
-        self.lbl_counts.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        self.lbl_counts = QLabel("Words: 0 | Chars: 0")
+        self.lbl_counts.setStyleSheet("color: #64748b; font-size: 11px;")
         self.footer_bar.addWidget(self.lbl_counts)
 
         # Latency / Timing
-        self.lbl_timing = QLabel("⏱️ Time: --")
-        self.lbl_timing.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        self.lbl_timing = QLabel("Time: --")
+        self.lbl_timing.setStyleSheet("color: #64748b; font-size: 11px;")
         self.footer_bar.addWidget(self.lbl_timing)
 
         # Deskew Angle
-        self.lbl_deskew = QLabel("📐 Deskew: 0.0°")
-        self.lbl_deskew.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        self.lbl_deskew = QLabel("Deskew: 0.0°")
+        self.lbl_deskew.setStyleSheet("color: #64748b; font-size: 11px;")
         self.footer_bar.addWidget(self.lbl_deskew)
 
         self.footer_bar.addStretch()
@@ -674,11 +885,11 @@ class OCRInspectorWidget(QWidget):
     def _refresh_hardware_status(self):
         dev_info = self.ocr_engine.device_info
         if dev_info.get("use_gpu") and dev_info.get("cuda_available"):
-            self.lbl_hw_status.setText(f"🟢 GPU Accelerated: {dev_info.get('device_name')}")
+            self.lbl_hw_status.setText(f"GPU Accelerated: {dev_info.get('device_name')}")
             self.lbl_hw_status.setStyleSheet("color: #10b981; font-weight: bold; font-size: 11px;")
         else:
-            self.lbl_hw_status.setText("⚪ CPU Engine (No CUDA)")
-            self.lbl_hw_status.setStyleSheet("color: #94a3b8; font-size: 11px;")
+            self.lbl_hw_status.setText("CPU Engine (No CUDA)")
+            self.lbl_hw_status.setStyleSheet("color: #64748b; font-size: 11px;")
 
     # -------------------------------------------------------------
     # Page Navigation & Loading
@@ -784,7 +995,7 @@ class OCRInspectorWidget(QWidget):
         self.btn_run_ocr.setEnabled(True)
         if page_idx == self.current_page_idx:
             self.text_edit.setPlainText(f"OCR Recognition Error:\n{err_msg}")
-            self.lbl_confidence.setText("🎯 Confidence: Error")
+            self.lbl_confidence.setText("Confidence: Error")
 
     def _display_ocr_results(self, res: dict):
         full_text = res.get("full_text", "")
@@ -807,10 +1018,10 @@ class OCRInspectorWidget(QWidget):
         deskew_angle = stats.get("deskew_angle", 0.0)
 
         conf_color = "#10b981" if avg_conf >= 80 else ("#f59e0b" if avg_conf >= 50 else "#ef4444")
-        self.lbl_confidence.setText(f"<span style='color:{conf_color}; font-weight:bold;'>🎯 Avg Conf: {avg_conf:.1f}%</span>")
-        self.lbl_counts.setText(f"📝 Words: {word_count} | Chars: {char_count}")
-        self.lbl_timing.setText(f"⏱️ Time: {duration_ms} ms")
-        self.lbl_deskew.setText(f"📐 Deskew: {deskew_angle:+.1f}°")
+        self.lbl_confidence.setText(f"<span style='color:{conf_color}; font-weight:bold;'>Avg Conf: {avg_conf:.1f}%</span>")
+        self.lbl_counts.setText(f"Words: {word_count} | Chars: {char_count}")
+        self.lbl_timing.setText(f"Time: {duration_ms} ms")
+        self.lbl_deskew.setText(f"Deskew: {deskew_angle:+.1f}°")
 
     # -------------------------------------------------------------
     # Batch OCR Across All Pages
@@ -867,8 +1078,8 @@ class OCRInspectorWidget(QWidget):
             self,
             "Batch OCR Completed",
             f"Processed {succeeded + failed} page(s) in {total_time:.2f} seconds.\n"
-            f"✓ Succeeded: {succeeded}\n"
-            f"✗ Errors: {failed}"
+            f"Succeeded: {succeeded}\n"
+            f"Errors: {failed}"
         )
 
     # -------------------------------------------------------------
