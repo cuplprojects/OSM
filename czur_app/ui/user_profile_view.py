@@ -22,28 +22,21 @@ from czur_app.ui.icons import (
 )
 
 
-class PasswordFieldWithToggle(QWidget):
+class PasswordFieldWithToggle(QLineEdit):
     """
-    Standard password field with eye toggle to view / hide clear text.
+    Standard password field with seamless embedded eye toggle action (no border, no extra box).
     """
     def __init__(self, placeholder="Enter password...", parent=None):
         super().__init__(parent)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-
-        self.txt = QLineEdit()
-        self.txt.setEchoMode(QLineEdit.EchoMode.Password)
-        self.txt.setPlaceholderText(placeholder)
-        self.txt.setFixedHeight(36)
-        self.txt.setStyleSheet("""
+        self.setEchoMode(QLineEdit.EchoMode.Password)
+        self.setPlaceholderText(placeholder)
+        self.setFixedHeight(36)
+        self.setStyleSheet("""
             QLineEdit {
                 background: #ffffff;
                 border: 1.5px solid #cbd5e1;
-                border-right: none;
-                border-top-left-radius: 6px;
-                border-bottom-left-radius: 6px;
-                padding: 6px 12px;
+                border-radius: 6px;
+                padding: 6px 34px 6px 12px;
                 font-size: 13px;
                 color: #0f172a;
             }
@@ -52,46 +45,30 @@ class PasswordFieldWithToggle(QWidget):
             }
         """)
 
-        self.btn_eye = QPushButton()
-        self.btn_eye.setFixedSize(38, 36)
-        self.btn_eye.setIcon(get_svg_icon(SVG_EYE, "#64748b", 16))
-        self.btn_eye.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_eye.setToolTip("Show / hide password")
-        self.btn_eye.setStyleSheet("""
-            QPushButton {
-                background: #f8fafc;
-                border: 1.5px solid #cbd5e1;
-                border-left: none;
-                border-top-right-radius: 6px;
-                border-bottom-right-radius: 6px;
-            }
-            QPushButton:hover {
-                background: #f1f5f9;
-            }
-        """)
-        self.btn_eye.clicked.connect(self._toggle_echo)
-
-        layout.addWidget(self.txt, 1)
-        layout.addWidget(self.btn_eye)
+        # Embed eye icon action directly inside the input field without any border or extra box
+        self.eye_action = self.addAction(
+            get_svg_icon(SVG_EYE, "#64748b", 16),
+            QLineEdit.ActionPosition.TrailingPosition
+        )
+        self.eye_action.setToolTip("Show / hide password")
+        self.eye_action.triggered.connect(self._toggle_echo)
 
     def _toggle_echo(self):
-        if self.txt.echoMode() == QLineEdit.EchoMode.Password:
-            self.txt.setEchoMode(QLineEdit.EchoMode.Normal)
-            self.btn_eye.setIcon(get_svg_icon(SVG_EYE_OFF, "#0f766e", 16))
+        if self.echoMode() == QLineEdit.EchoMode.Password:
+            self.setEchoMode(QLineEdit.EchoMode.Normal)
+            self.eye_action.setIcon(get_svg_icon(SVG_EYE_OFF, "#0f766e", 16))
         else:
-            self.txt.setEchoMode(QLineEdit.EchoMode.Password)
-            self.btn_eye.setIcon(get_svg_icon(SVG_EYE, "#64748b", 16))
-
-    def text(self) -> str:
-        return self.txt.text()
-
-    def setText(self, text: str):
-        self.txt.setText(text)
+            self.setEchoMode(QLineEdit.EchoMode.Password)
+            self.eye_action.setIcon(get_svg_icon(SVG_EYE, "#64748b", 16))
 
     def clear(self):
-        self.txt.clear()
-        self.txt.setEchoMode(QLineEdit.EchoMode.Password)
-        self.btn_eye.setIcon(get_svg_icon(SVG_EYE, "#64748b", 16))
+        super().clear()
+        self.setEchoMode(QLineEdit.EchoMode.Password)
+        self.eye_action.setIcon(get_svg_icon(SVG_EYE, "#64748b", 16))
+
+    @property
+    def txt(self):
+        return self
 
 
 class ChangePasswordDialog(QDialog):
@@ -320,75 +297,10 @@ class UserProfilePageView(QWidget):
 
     def _setup_ui(self):
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(16, 12, 16, 14)
+        main_layout.setContentsMargins(16, 14, 16, 14)
         main_layout.setSpacing(12)
 
-        # 1. Top Header Bar
-        top_bar = QFrame()
-        top_bar.setStyleSheet("""
-            QFrame {
-                background-color: #ffffff;
-                border: 1px solid #e2e8f0;
-                border-radius: 8px;
-                padding: 4px 10px;
-            }
-        """)
-        tb_layout = QHBoxLayout(top_bar)
-        tb_layout.setContentsMargins(8, 6, 8, 6)
-        tb_layout.setSpacing(10)
-
-        lbl_top = QLabel("User / <b>My Profile Workspace</b>")
-        lbl_top.setStyleSheet("font-size: 13px; color: #475569;")
-        tb_layout.addWidget(lbl_top)
-        tb_layout.addStretch(1)
-
-        self.btn_top_change_pw = QPushButton(" Change Password")
-        self.btn_top_change_pw.setIcon(get_svg_icon(SVG_KEY, "#0f766e", 14))
-        self.btn_top_change_pw.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_top_change_pw.setFixedHeight(30)
-        self.btn_top_change_pw.setStyleSheet("""
-            QPushButton {
-                background-color: #ffffff;
-                color: #0f766e;
-                border: 1px solid #cbd5e1;
-                border-radius: 6px;
-                padding: 4px 12px;
-                font-size: 11.5px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #f0fdfa;
-                border-color: #0f766e;
-            }
-        """)
-        self.btn_top_change_pw.clicked.connect(self._open_change_password_dialog)
-        tb_layout.addWidget(self.btn_top_change_pw)
-
-        self.btn_refresh = QPushButton(" Refresh Profile")
-        self.btn_refresh.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 14))
-        self.btn_refresh.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_refresh.setFixedHeight(30)
-        self.btn_refresh.setStyleSheet("""
-            QPushButton {
-                background-color: #ffffff;
-                color: #0f766e;
-                border: 1px solid #cbd5e1;
-                border-radius: 6px;
-                padding: 4px 12px;
-                font-size: 11.5px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #f0fdf4;
-                border-color: #0f766e;
-            }
-        """)
-        self.btn_refresh.clicked.connect(self.refresh_profile)
-        tb_layout.addWidget(self.btn_refresh)
-
-        main_layout.addWidget(top_bar)
-
-        # 2. Hero Profile Card
+        # 1. Hero Profile Card
         hero_card = QFrame()
         hero_card.setObjectName("heroCard")
         hero_card.setStyleSheet("""
@@ -475,28 +387,31 @@ class UserProfilePageView(QWidget):
         u_info_box.addLayout(detail_row)
         h_layout.addLayout(u_info_box, 1)
 
-        # Action Button on Profile: Change Password
-        self.btn_hero_change_pw = QPushButton(" Change Password")
-        self.btn_hero_change_pw.setIcon(get_svg_icon(SVG_KEY, "#0f766e", 15))
-        self.btn_hero_change_pw.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_hero_change_pw.setFixedHeight(36)
-        self.btn_hero_change_pw.setStyleSheet("""
-            QPushButton {
-                background-color: #f0fdfa;
-                color: #0f766e;
-                border: 1.5px solid #0f766e;
-                border-radius: 6px;
-                padding: 6px 16px;
-                font-size: 12.5px;
-                font-weight: 700;
-            }
-            QPushButton:hover {
-                background-color: #0f766e;
-                color: #ffffff;
-            }
-        """)
-        self.btn_hero_change_pw.clicked.connect(self._open_change_password_dialog)
-        h_layout.addWidget(self.btn_hero_change_pw)
+        # Action Buttons in 2nd block (Change Password & Refresh Profile) - Standard Teal Primary Buttons
+        actions_box = QHBoxLayout()
+        actions_box.setSpacing(10)
+
+        self.btn_change_pw = QPushButton(" Change Password")
+        self.btn_change_pw.setIcon(get_svg_icon(SVG_KEY, "#ffffff", 14))
+        self.btn_change_pw.setObjectName("primaryButton")
+        self.btn_change_pw.setFixedHeight(32)
+        self.btn_change_pw.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_change_pw.clicked.connect(self._open_change_password_dialog)
+        actions_box.addWidget(self.btn_change_pw)
+
+        self.btn_refresh = QPushButton(" Refresh Profile")
+        self.btn_refresh.setIcon(get_svg_icon(SVG_REFRESH, "#ffffff", 14))
+        self.btn_refresh.setObjectName("primaryButton")
+        self.btn_refresh.setFixedHeight(32)
+        self.btn_refresh.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_refresh.clicked.connect(self.refresh_profile)
+        actions_box.addWidget(self.btn_refresh)
+
+        # Backward compatibility aliases
+        self.btn_hero_change_pw = self.btn_change_pw
+        self.btn_top_change_pw = self.btn_change_pw
+
+        h_layout.addLayout(actions_box)
 
         main_layout.addWidget(hero_card)
 
