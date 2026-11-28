@@ -298,10 +298,10 @@ class MainWindow(QMainWindow):
         self.min_brightness_threshold = float(self._settings.value("min_brightness_threshold", 22.0))
         self.block_low_light = bool(int(self._settings.value("block_low_light", 1)))
         self.auto_rotate_template = bool(int(self._settings.value("auto_rotate_template", 0)))
-        saved_orient = str(self._settings.value("scan_orientation", "landscape")).lower()
-        if saved_orient not in ("landscape", "portrait", "auto") or saved_orient == "portrait":
-            saved_orient = "landscape"
-            self._settings.setValue("scan_orientation", "landscape")
+        saved_orient = str(self._settings.value("scan_orientation", "auto")).lower()
+        if saved_orient not in ("auto", "portrait", "landscape") or saved_orient == "landscape":
+            saved_orient = "auto"
+            self._settings.setValue("scan_orientation", "auto")
         self.scan_orientation = saved_orient
         saved_color = ColorMode.COLOR_ENHANCED
         self._settings.setValue("output_color_mode", ColorMode.COLOR_ENHANCED)
@@ -516,12 +516,12 @@ class MainWindow(QMainWindow):
         header_bar.addWidget(self.lbl_orient_hdr)
 
         self.combo_orientation_header = QComboBox()
-        self.combo_orientation_header.addItem("Landscape", "landscape")
+        self.combo_orientation_header.addItem("Auto (As Clicked)", "auto")
         self.combo_orientation_header.addItem("Portrait", "portrait")
-        self.combo_orientation_header.addItem("Auto", "auto")
+        self.combo_orientation_header.addItem("Landscape", "landscape")
         self.combo_orientation_header.setFixedHeight(34)
-        self.combo_orientation_header.setMinimumWidth(95)
-        self.combo_orientation_header.setToolTip("Target document scan orientation: Landscape (Horizontal) or Portrait (Vertical)")
+        self.combo_orientation_header.setMinimumWidth(130)
+        self.combo_orientation_header.setToolTip("Document scan orientation: Auto preserves original orientation as clicked")
         idx_hdr = self.combo_orientation_header.findData(self.scan_orientation)
         if idx_hdr != -1:
             self.combo_orientation_header.setCurrentIndex(idx_hdr)
@@ -923,6 +923,12 @@ class MainWindow(QMainWindow):
                 self.osm_view.combo_paper_code.currentIndexChanged.connect(lambda _idx: self._sync_banner_papers())
             self._sync_banner_projects()
             self._sync_banner_papers()
+
+        # Automatically open sidebar when camera image or gallery page image is clicked
+        if hasattr(self, "camera_view") and hasattr(self.camera_view, "image_clicked"):
+            self.camera_view.image_clicked.connect(self.open_sidebar)
+        if hasattr(self, "gallery_view") and hasattr(self.gallery_view, "image_clicked"):
+            self.gallery_view.image_clicked.connect(self.open_sidebar)
 
         # Synchronize gallery changes to sidebar page list
         if hasattr(self, "gallery_view") and self.gallery_view:
@@ -1861,6 +1867,7 @@ class MainWindow(QMainWindow):
         self.chk_auto_turn.setChecked(is_auto)
 
     def _on_sidebar_page_clicked(self, item: QListWidgetItem):
+        self.open_sidebar()
         idx = item.data(Qt.ItemDataRole.UserRole)
         if idx is not None and hasattr(self, "gallery_view") and hasattr(self, "tabs"):
             self.tabs.setCurrentWidget(self.gallery_view)
@@ -2060,6 +2067,7 @@ class MainWindow(QMainWindow):
             self.gallery_view.refresh_gallery(select_last=True)
             total_pages = len(self.doc_manager.pages)
             if new_pages:
+                self.open_sidebar()
                 self.refresh_sidebar_pages(select_last=True)
                 if hasattr(self, "camera_view"):
                     self.camera_view.trigger_flash()
@@ -2084,6 +2092,7 @@ class MainWindow(QMainWindow):
         if self.last_frame_raw is None:
             return None, None, "No active camera frame received from scanner device."
 
+        self.open_sidebar()
         capture_frame = self.last_frame_raw.copy()
         try:
             active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
@@ -2285,6 +2294,7 @@ class MainWindow(QMainWindow):
             self.gallery_view.refresh_gallery(select_last=True)
             total_pages = len(self.doc_manager.pages)
             if new_sdk_pages:
+                self.open_sidebar()
                 self.refresh_sidebar_pages(select_last=True)
                 if hasattr(self, "camera_view"):
                     self.camera_view.trigger_flash()
@@ -2317,9 +2327,9 @@ class MainWindow(QMainWindow):
         self.block_low_light = bool(int(self._settings.value("block_low_light", 1)))
         self.auto_rotate_template = bool(int(self._settings.value("auto_rotate_template", 0)))
         self.play_beep_enabled = bool(int(self._settings.value("play_scan_beep", 1)))
-        self.scan_orientation = str(self._settings.value("scan_orientation", "landscape")).lower()
+        self.scan_orientation = str(self._settings.value("scan_orientation", "auto")).lower()
         if self.scan_orientation not in ("portrait", "landscape", "auto"):
-            self.scan_orientation = "landscape"
+            self.scan_orientation = "auto"
 
         self.scan_dpi = int(self._settings.value("scan_dpi", 300))
         self.image_quality = int(self._settings.value("image_quality", 90))
@@ -2416,7 +2426,7 @@ class MainWindow(QMainWindow):
     def _on_orientation_changed(self, index: int):
         """Handler when user selects Landscape / Portrait / Auto orientation before scanning."""
         sender = self.sender()
-        new_orient = sender.currentData() if sender else "landscape"
+        new_orient = sender.currentData() if sender else "auto"
         self.scan_orientation = new_orient
         self._settings.setValue("scan_orientation", new_orient)
 

@@ -16,6 +16,8 @@ Provides:
 
 import os
 import re
+import json
+import shutil
 import logging
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -1318,6 +1320,8 @@ class VisualTemplateEditorDialog(QDialog):
             "brightness": 0,
             "brightness_pages": "ALL"
         }
+        self.sample_page_files = []
+        self._init_mock_sample_pages()
         self._is_populating = True
         self.combo_select_template.setCurrentIndex(0)
         self._is_populating = False
@@ -1459,6 +1463,41 @@ class VisualTemplateEditorDialog(QDialog):
             self.canvas.roi_barcode = bc_roi
 
         self.canvas.update()
+
+        # Restore and display loaded sample booklet images if available for this template
+        loaded_sample_files = []
+        raw_samples = self.template_data.get("sample_images")
+        if raw_samples:
+            try:
+                if isinstance(raw_samples, list):
+                    candidates = raw_samples
+                elif str(raw_samples).strip().startswith("["):
+                    candidates = json.loads(str(raw_samples))
+                else:
+                    candidates = [p.strip() for p in str(raw_samples).replace(";", ",").split(",") if p.strip()]
+                for p in candidates:
+                    if p and os.path.exists(p) and p not in loaded_sample_files:
+                        loaded_sample_files.append(p.replace("\\", "/"))
+            except Exception as e:
+                logger.debug(f"Error parsing sample_images: {e}")
+
+        # Check local persistent folder data/template_samples/tpl_{tpl_id}
+        if tpl_id:
+            sample_dir = os.path.join(os.getcwd(), "data", "template_samples", f"tpl_{tpl_id}").replace("\\", "/")
+            if os.path.exists(sample_dir):
+                valid_exts = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
+                for f in sorted(os.listdir(sample_dir)):
+                    if os.path.splitext(f.lower())[1] in valid_exts:
+                        full_p = os.path.join(sample_dir, f).replace("\\", "/")
+                        if full_p not in loaded_sample_files and os.path.exists(full_p):
+                            loaded_sample_files.append(full_p)
+
+        if loaded_sample_files:
+            self.sample_page_files = loaded_sample_files
+            self.current_sample_page_idx = 0
+            self._update_sample_page_display()
+        elif not self.sample_page_files:
+            self._init_mock_sample_pages()
 
         # Update UI state & button captions
         if tpl_id:
@@ -1828,8 +1867,8 @@ class VisualTemplateEditorDialog(QDialog):
             return
 
         try:
-            self.lbl_feedback.setText("Running OCR on selected box...")
-            # Use PageNumberValidator for multi-pass OCR & digit recognition
+            self.lbl_feedback.setText("Running EasyOCR on selected box...")
+            # Use PageNumberValidator for multi-pass EasyOCR & digit recognition
             ocr_res = PageNumberValidator.read_page_number_from_image(crop)
             det_page = ocr_res.get("page_number")
             raw_text = ocr_res.get("raw_text", "").strip()
@@ -1841,22 +1880,22 @@ class VisualTemplateEditorDialog(QDialog):
                 raw_text = full_res.get("full_text", "").strip()
 
             if det_page is not None:
-                msg = f"Page Number Detected: {det_page}\nRaw OCR Text: '{raw_text}'\nConfidence: {conf:.2f}"
-                self.lbl_feedback.setText(f"OCR Detected Page Number: {det_page}")
-                QMessageBox.information(self, "Page Number OCR Test Result", msg)
+                msg = f"Page Number Detected: {det_page}\nRaw OCR Text: '{raw_text}'\nConfidence: {conf:.2f} ({int(conf * 100)}%)\nEngine: EasyOCR"
+                self.lbl_feedback.setText(f"EasyOCR Detected Page: {det_page} (conf: {conf:.2f})")
+                QMessageBox.information(self, "Page Number EasyOCR Test Result", msg)
             elif raw_text:
-                msg = f"OCR Recognized Text: '{raw_text}'\n(No clean page number digit extracted)"
-                self.lbl_feedback.setText(f"OCR Text: {raw_text}")
-                QMessageBox.information(self, "Page Number OCR Test Result", msg)
+                msg = f"EasyOCR Recognized Text: '{raw_text}'\n(No clean page number digit extracted)\nConfidence: {conf:.2f}"
+                self.lbl_feedback.setText(f"EasyOCR Text: {raw_text}")
+                QMessageBox.information(self, "Page Number EasyOCR Test Result", msg)
             else:
                 self.lbl_feedback.setText("No text recognized in selected Page Number Box.")
-                QMessageBox.warning(self, "OCR Test", "No text or digits recognized in the selected Page Number Box.\nTry drawing a slightly larger box around the page number.")
+                QMessageBox.warning(self, "EasyOCR Test", "No text or digits recognized in the selected Page Number Box.\nTry drawing a slightly larger box around the page number.")
         except Exception as e:
-            self.lbl_feedback.setText(f"OCR Error: {e}")
-            QMessageBox.warning(self, "OCR Error", f"Failed to run OCR: {e}")
+            self.lbl_feedback.setText(f"EasyOCR Error: {e}")
+            QMessageBox.warning(self, "EasyOCR Error", f"Failed to run EasyOCR: {e}")
 
     def _test_read_barcode(self):
-        """Runs pyzbar barcode reader on the selected Barcode box."""
+        """Runs multi-engine barcode reader (PyZbar + OpenCV) on the selected Barcode box."""
         if self.canvas.cv_image is None or not self.canvas.roi_barcode:
             QMessageBox.information(self, "Barcode Test", "Please load an image and draw a Barcode Box first.")
             return
@@ -1869,15 +1908,30 @@ class VisualTemplateEditorDialog(QDialog):
             QMessageBox.warning(self, "Barcode Test", "Selected Barcode Box is empty.")
             return
 
+        self.lbl_feedback.setText("Decoding barcode with multi-engine detector...")
         res = BarcodeReader.read_barcode_from_image(crop)
-        if res["success"]:
-            bc_val = res["barcode"]
-            bc_type = res.get("barcode_type", "Unknown")
+        if res.get("success"):
+            bc_val = res.get("barcode")
+            bc_type = res.get("barcode_type") or res.get("type", "Unknown")
+            engine = res.get("engine", "pyzbar")
             self.lbl_feedback.setText(f"Barcode Detected: {bc_val} ({bc_type})")
-            QMessageBox.information(self, "Barcode Read Test", f"Successfully Decoded Barcode:\n\nValue: {bc_val}\nType: {bc_type}")
+            QMessageBox.information(self, "Barcode Read Test", f"Successfully Decoded Barcode:\n\nValue: {bc_val}\nType: {bc_type}\nEngine: {engine}")
         else:
-            self.lbl_feedback.setText("No barcode decoded in selected box.")
-            QMessageBox.warning(self, "Barcode Read Test", "No barcode detected in the selected box. Ensure the box surrounds the full barcode.")
+            # Check full image as helpful fallback
+            full_res = BarcodeReader.read_barcode_from_image(self.canvas.cv_image)
+            if full_res.get("success"):
+                bc_val = full_res.get("barcode")
+                bc_type = full_res.get("barcode_type") or full_res.get("type", "Unknown")
+                engine = full_res.get("engine", "pyzbar")
+                self.lbl_feedback.setText(f"Barcode Found on Page: {bc_val} ({bc_type})")
+                QMessageBox.information(
+                    self,
+                    "Barcode Read Test",
+                    f"Barcode detected elsewhere on the image (outside current box):\n\nValue: {bc_val}\nType: {bc_type}\nEngine: {engine}\n\nPlease resize or move the Barcode Box to snap onto this barcode."
+                )
+            else:
+                self.lbl_feedback.setText("No barcode decoded in selected box.")
+                QMessageBox.warning(self, "Barcode Read Test", "No barcode detected in the selected box.\nEnsure the box surrounds the full barcode bars and margins.")
 
     # -------------------------------------------------------------
     # Save Template to Database
@@ -1934,12 +1988,53 @@ class VisualTemplateEditorDialog(QDialog):
         }
 
         existing_id = self.template_data.get("template_id")
+        target_tpl_id = existing_id if (not as_new and existing_id) else None
+
+        # Persist loaded sample booklet images to permanent storage
+        persisted_sample_files = []
+        if self.sample_page_files:
+            try:
+                base_sample_dir = os.path.join(os.getcwd(), "data", "template_samples")
+                temp_dir = os.path.join(base_sample_dir, f"tpl_{target_tpl_id}" if target_tpl_id else "tpl_draft").replace("\\", "/")
+                os.makedirs(temp_dir, exist_ok=True)
+                for idx, src in enumerate(self.sample_page_files):
+                    if src and os.path.exists(src):
+                        ext = os.path.splitext(src)[1].lower() or ".jpg"
+                        dest = os.path.join(temp_dir, f"sample_p{idx+1}{ext}").replace("\\", "/")
+                        if os.path.abspath(src) != os.path.abspath(dest):
+                            shutil.copy2(src, dest)
+                        persisted_sample_files.append(dest)
+                if persisted_sample_files:
+                    template_payload["sample_images"] = json.dumps(persisted_sample_files)
+            except Exception as e:
+                logger.warning(f"Could not persist sample images: {e}")
+
         if not as_new and existing_id:
             template_payload["template_id"] = existing_id
 
         try:
             saved_id = db.save_template(template_payload)
             self.template_data["template_id"] = saved_id
+
+            # If creating a new template (or as_new), migrate sample files to final tpl_{saved_id}
+            if persisted_sample_files and (as_new or not existing_id or target_tpl_id != saved_id):
+                try:
+                    final_dir = os.path.join(os.getcwd(), "data", "template_samples", f"tpl_{saved_id}").replace("\\", "/")
+                    os.makedirs(final_dir, exist_ok=True)
+                    final_files = []
+                    for idx, src in enumerate(persisted_sample_files):
+                        ext = os.path.splitext(src)[1].lower() or ".jpg"
+                        dest = os.path.join(final_dir, f"sample_p{idx+1}{ext}").replace("\\", "/")
+                        if os.path.abspath(src) != os.path.abspath(dest):
+                            shutil.copy2(src, dest)
+                        final_files.append(dest)
+                    if final_files:
+                        template_payload["sample_images"] = json.dumps(final_files)
+                        self.sample_page_files = final_files
+                        db.update_template(saved_id, {"sample_images": json.dumps(final_files)})
+                except Exception as e:
+                    logger.warning(f"Could not finalize sample images directory: {e}")
+
             self.template_data.update(template_payload)
             action_desc = "updated" if (not as_new and existing_id) else "created"
             QMessageBox.information(self, "Success", f"Template '{name}' {action_desc} successfully (ID: {saved_id})!")

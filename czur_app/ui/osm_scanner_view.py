@@ -1022,6 +1022,7 @@ class OSMScannerView(QWidget):
     def __init__(self, doc_manager=None, parent=None):
         super().__init__(parent)
         self.doc_manager = doc_manager
+        self.main_window = parent
         self.db = get_db_connection()
         self.watcher: Optional[HotFolderWatcher] = None
         self.batch_worker: Optional[BatchWorker] = None
@@ -6588,7 +6589,8 @@ class OSMScannerView(QWidget):
             if not getattr(self, "_suppress_dialogs", False):
                 QTimer.singleShot(600, self._show_booklet_ocr_completion_dialog)
             else:
-                QTimer.singleShot(800, self._auto_finalize_live_pdf)
+                self.lbl_live_status.setText(f"✅ <b>All {total_exp} pages verified OK!</b> Auto-finalizing booklet PDF...")
+                QTimer.singleShot(600, lambda: self._compile_live_booklet(auto_finalize=True))
 
     def verify_completed_booklet_sequence(self, auto_finalize: bool = False):
         """
@@ -7151,7 +7153,7 @@ class OSMScannerView(QWidget):
             cand_bc = getattr(self, "live_candidate_barcode", "") or f"BOOKLET_{scanned}P"
             proj_name = self.combo_project_select.currentText() if hasattr(self, "combo_project_select") else ""
             paper_name = self.combo_paper_code.currentText() if hasattr(self, "combo_paper_code") else ""
-            mw = self.main_window or getattr(self, "parent", lambda: None)() or self.window()
+            mw = getattr(self, "main_window", None) or (self.parent() if callable(getattr(self, "parent", None)) else None) or self.window()
 
             dlg = PostScanningCorrectionDialog(
                 live_booklet_images=self.live_booklet_images,

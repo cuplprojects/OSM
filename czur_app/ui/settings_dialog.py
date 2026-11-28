@@ -505,22 +505,23 @@ class SettingsWidget(QWidget):
         self.chk_auto_rotate_template.setToolTip("Automatically brings scans upright (0°, 90°, 180°, 270°) by matching barcode and page number template positions")
         illum_layout.addWidget(self.chk_auto_rotate_template)
 
-        # 4. Default document scan orientation (Landscape / Portrait)
-        saved_orient = str(self._settings.value("scan_orientation", "landscape")).lower()
-        if saved_orient not in ("landscape", "portrait", "auto"):
-            saved_orient = "landscape"
+        # 4. Default document scan orientation (Auto / Portrait / Landscape)
+        saved_orient = str(self._settings.value("scan_orientation", "auto")).lower()
+        if saved_orient not in ("auto", "portrait", "landscape") or saved_orient == "landscape":
+            saved_orient = "auto"
+            self._settings.setValue("scan_orientation", "auto")
         h_orient = QHBoxLayout()
         h_orient.addWidget(QLabel("Default Document Scan Orientation:"))
         self.combo_orientation = QComboBox()
-        self.combo_orientation.addItem("Landscape (Horizontal)", "landscape")
+        self.combo_orientation.addItem("Auto (As Clicked / Original)", "auto")
         self.combo_orientation.addItem("Portrait (Vertical)", "portrait")
-        self.combo_orientation.addItem("Auto / Sensor Default", "auto")
+        self.combo_orientation.addItem("Landscape (Horizontal)", "landscape")
         idx_or = self.combo_orientation.findData(saved_orient)
         if idx_or != -1:
             self.combo_orientation.setCurrentIndex(idx_or)
         else:
             self.combo_orientation.setCurrentIndex(0)
-        self.combo_orientation.setToolTip("Target document orientation applied before each scan")
+        self.combo_orientation.setToolTip("Target document orientation applied before each scan: Auto preserves original orientation as clicked")
         h_orient.addWidget(self.combo_orientation)
         # 5. Audio Confirmation Beep
         saved_beep = bool(int(self._settings.value("play_scan_beep", 1)))

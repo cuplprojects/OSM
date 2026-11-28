@@ -184,26 +184,28 @@ class PageNumberValidator:
 
         variants = []
 
-        # Target height between 100px and 160px for optimal EasyOCR CRAFT text detection
-        target_h = 130
-        scale = max(1.5, min(3.5, float(target_h) / max(h, 1)))
+        # Target height between 110px and 160px for optimal EasyOCR CRAFT text detection
+        target_h = 135
+        scale = max(1.5, min(3.8, float(target_h) / max(h, 1)))
         new_w = max(60, int(w * scale))
         new_h = max(40, int(h * scale))
 
-        resized = cv2.resize(gray, (new_w, new_h), interpolation=cv2.INTER_LINEAR if scale > 1.0 else cv2.INTER_AREA)
+        interp = cv2.INTER_LANCZOS4 if hasattr(cv2, "INTER_LANCZOS4") else cv2.INTER_CUBIC
+        resized = cv2.resize(gray, (new_w, new_h), interpolation=interp)
 
         # Helper: add clean white padding around variant (EasyOCR CRAFT detector needs margin)
-        def add_white_pad(img, pad=20):
+        def add_white_pad(img, pad=25):
             return cv2.copyMakeBorder(img, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255)
 
-        # 1. CLAHE Contrast Enhanced & Sharpened (Primary: catches normal digits, circled digits)
+        # 1. CLAHE Contrast Enhanced & Bilateral Noise Reduced (eliminates paper grain while preserving sharp digit edges)
         clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(6, 6))
         enhanced = clahe.apply(resized)
-        gaussian = cv2.GaussianBlur(enhanced, (0, 0), 1.8)
-        sharpened = cv2.addWeighted(enhanced, 1.5, gaussian, -0.5, 0)
+        denoised = cv2.bilateralFilter(enhanced, 7, 60, 60)
+        gaussian = cv2.GaussianBlur(denoised, (0, 0), 1.6)
+        sharpened = cv2.addWeighted(denoised, 1.5, gaussian, -0.5, 0)
         variants.append(add_white_pad(sharpened))
 
-        # 2. Morphological Border / Box / Frame Suppression + Otsu Binarization (Catches [ 1 ], [ 14 ], table cells)
+        # 2. Morphological Border / Box / Frame Suppression + Otsu Binarization (Catches [ 4 ], [ 5 ], [ 14 ], table cells)
         try:
             _, thresh_otsu = cv2.threshold(enhanced, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
             white_pixels = cv2.countNonZero(thresh_otsu)
@@ -212,8 +214,8 @@ class PageNumberValidator:
 
             vh, vw = norm_otsu.shape[:2]
             inv_otsu = cv2.bitwise_not(norm_otsu)
-            h_len = max(10, int(vw * 0.20))
-            v_len = max(10, int(vh * 0.20))
+            h_len = max(10, int(vw * 0.18))
+            v_len = max(10, int(vh * 0.18))
             h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (h_len, 1))
             v_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, v_len))
 
@@ -222,6 +224,9 @@ class PageNumberValidator:
             borders = cv2.bitwise_or(h_lines, v_lines)
 
             clean_inv = cv2.bitwise_and(inv_otsu, cv2.bitwise_not(borders))
+            # Morphological close to heal faint/broken matrix digit strokes
+            heal_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
+            clean_inv = cv2.morphologyEx(clean_inv, cv2.MORPH_CLOSE, heal_kernel)
             clean_norm = cv2.bitwise_not(clean_inv)
             variants.append(add_white_pad(clean_norm, pad=25))
 
@@ -244,11 +249,9 @@ class PageNumberValidator:
         except Exception as e:
             logger.debug(f"Border removal variant error: {e}")
 
-        # 4. Adaptive Thresholding fallback (non-uniform shadows)
+        # 4. Adaptive Thresholding fallback (non-uniform shadows from overhead scanner lamps)
         thresh_adapt = cv2.adaptiveThreshold(enhanced, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 21, 8)
         variants.append(add_white_pad(thresh_adapt))
-
-        return variants
 
         return variants
 
@@ -651,8 +654,9 @@ class PageNumberValidator:
                                 low_text=0.10,
                                 link_threshold=0.15,
                                 batch_size=8,
-                                canvas_size=1280,
-                                mag_ratio=1.0,
+                                canvas_size=1600,
+                                mag_ratio=1.5,
+                                paragraph=False,
                                 detail=1
                             )
 

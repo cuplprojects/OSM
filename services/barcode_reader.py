@@ -67,43 +67,181 @@ class BarcodeReader:
                     pass
         return None
 
-    @staticmethod
-    def _decode_frame(img: "np.ndarray") -> List[Dict[str, Any]]:
-        """Decodes barcodes from an OpenCV BGR or Grayscale frame using pyzbar."""
-        if pyzbar is None:
+    @classmethod
+    def _decode_frame(cls, img: "np.ndarray") -> List[Dict[str, Any]]:
+        """
+        Decodes 1D barcodes and 2D QR codes using a multi-engine, multi-pass, multi-orientation pipeline:
+        Engines:
+          1. PyZbar (Code128, Code39, EAN, UPC, QR, DataMatrix, etc.)
+          2. OpenCV BarcodeDetector (cv2.barcode.BarcodeDetector)
+          3. OpenCV QRCodeDetector (cv2.QRCodeDetector)
+        Preprocessing passes:
+          - Raw BGR / Grayscale
+          - Contrast enhancement (CLAHE)
+          - Otsu binarization (normal & inverted)
+          - Morphological blackhat (isolates dark bars on paper)
+          - Unsharp mask sharpening
+        Orientations:
+          - 0° (normal)
+          - 90° clockwise (vertical barcode)
+          - 270° clockwise / 90° CCW (vertical barcode)
+          - 180° (upside down)
+        """
+        if img is None or img.size == 0 or cv2 is None or np is None:
             return []
 
-        results = []
-        # Multi-pass decoding: original, enhanced contrast, Otsu thresholding
-        passes = [img]
-        if len(img.shape) == 3:
-            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        h, w = img.shape[:2]
+        if h < 8 or w < 8:
+            return []
+
+        orientations = [
+            (0, None),
+            (90, cv2.ROTATE_90_CLOCKWISE),
+            (270, cv2.ROTATE_90_COUNTERCLOCKWISE),
+            (180, cv2.ROTATE_180),
+        ]
+
+        def _invert_box(bx: int, by: int, bw: int, bh: int, angle: int, orig_h: int, orig_w: int) -> Tuple[int, int, int, int]:
+            if angle == 0:
+                return (max(0, bx), max(0, by), max(1, bw), max(1, bh))
+            elif angle == 90:
+                inv_x = by
+                inv_y = orig_h - (bx + bw)
+                return (max(0, inv_x), max(0, inv_y), max(1, bh), max(1, bw))
+            elif angle == 180:
+                inv_x = orig_w - (bx + bw)
+                inv_y = orig_h - (by + bh)
+                return (max(0, inv_x), max(0, inv_y), max(1, bw), max(1, bh))
+            elif angle == 270:
+                inv_x = orig_w - (by + bh)
+                inv_y = bx
+                return (max(0, inv_x), max(0, inv_y), max(1, bh), max(1, bw))
+            return (max(0, bx), max(0, by), max(1, bw), max(1, bh))
+
+        for angle, rot_flag in orientations:
+            if rot_flag is not None:
+                cur_img = cv2.rotate(img, rot_flag)
+            else:
+                cur_img = img
+
+            cur_h, cur_w = cur_img.shape[:2]
+
+            # Generate image preprocessing passes
+            passes = [cur_img]
+            if len(cur_img.shape) == 3:
+                gray = cv2.cvtColor(cur_img, cv2.COLOR_BGR2GRAY)
+            else:
+                gray = cur_img.copy()
             passes.append(gray)
+
             # CLAHE contrast enhance
-            clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+            clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
             enhanced = clahe.apply(gray)
             passes.append(enhanced)
-            # Otsu threshold
+
+            # Otsu threshold (normal & inverted)
             _, thresh = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
             passes.append(thresh)
+            passes.append(cv2.bitwise_not(thresh))
 
-        for p_img in passes:
-            decoded = pyzbar.decode(p_img)
-            if decoded:
-                for obj in decoded:
-                    val = obj.data.decode("utf-8", errors="ignore").strip()
-                    if val:
-                        rect = obj.rect
-                        results.append({
-                            "data": val,
-                            "type": obj.type,
-                            "rect": (rect.left, rect.top, rect.width, rect.height),
-                            "polygon": [(pt.x, pt.y) for pt in obj.polygon]
-                        })
-                if results:
-                    break
+            # Morphological blackhat (isolates dark bars on paper texture)
+            k_w = max(5, cur_w // 25)
+            k = cv2.getStructuringElement(cv2.MORPH_RECT, (k_w, 3))
+            blackhat = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, k)
+            passes.append(blackhat)
 
-        return results
+            # Sharpened
+            blur = cv2.GaussianBlur(enhanced, (0, 0), 1.5)
+            sharp = cv2.addWeighted(enhanced, 1.4, blur, -0.4, 0)
+            passes.append(sharp)
+
+            # 1. Try PyZbar
+            if pyzbar is not None:
+                for p_img in passes:
+                    try:
+                        decoded = pyzbar.decode(p_img)
+                        if decoded:
+                            res = []
+                            for obj in decoded:
+                                val = obj.data.decode("utf-8", errors="ignore").strip()
+                                if val:
+                                    r = obj.rect
+                                    orig_box = _invert_box(r.left, r.top, r.width, r.height, angle, h, w)
+                                    b_type = str(obj.type)
+                                    res.append({
+                                        "data": val,
+                                        "type": b_type,
+                                        "barcode_type": b_type,
+                                        "rect": orig_box,
+                                        "engine": "pyzbar",
+                                        "orientation": angle,
+                                        "polygon": [(pt.x, pt.y) for pt in obj.polygon] if hasattr(obj, "polygon") else []
+                                    })
+                            if res:
+                                return res
+                    except Exception as e:
+                        logger.debug(f"pyzbar pass failed: {e}")
+
+            # 2. Try OpenCV BarcodeDetector (for 1D barcodes)
+            if hasattr(cv2, "barcode") and hasattr(cv2.barcode, "BarcodeDetector"):
+                try:
+                    bd = cv2.barcode.BarcodeDetector()
+                    for p_img in (cur_img, gray, enhanced):
+                        ok, infos, types, points = bd.detectAndDecodeWithType(p_img)
+                        if ok and infos:
+                            res = []
+                            for i, val in enumerate(infos):
+                                val_str = str(val).strip()
+                                if val_str:
+                                    b_type = str(types[i]) if (types and i < len(types)) else "BARCODE"
+                                    box = (0, 0, cur_w, cur_h)
+                                    if points is not None and len(points) > i:
+                                        pts = np.array(points[i], dtype=np.int32)
+                                        x_min, y_min = int(pts[:, 0].min()), int(pts[:, 1].min())
+                                        x_max, y_max = int(pts[:, 0].max()), int(pts[:, 1].max())
+                                        box = (x_min, y_min, max(1, x_max - x_min), max(1, y_max - y_min))
+                                    orig_box = _invert_box(box[0], box[1], box[2], box[3], angle, h, w)
+                                    res.append({
+                                        "data": val_str,
+                                        "type": b_type,
+                                        "barcode_type": b_type,
+                                        "rect": orig_box,
+                                        "engine": "opencv_barcode",
+                                        "orientation": angle,
+                                        "polygon": []
+                                    })
+                            if res:
+                                return res
+                except Exception as e:
+                    logger.debug(f"cv2.barcode detector failed: {e}")
+
+            # 3. Try OpenCV QRCodeDetector (for 2D QR codes)
+            try:
+                qd = cv2.QRCodeDetector()
+                for p_img in (cur_img, gray, enhanced):
+                    val, points, _ = qd.detectAndDecode(p_img)
+                    val_str = str(val or "").strip()
+                    if val_str:
+                        box = (0, 0, cur_w, cur_h)
+                        if points is not None and len(points) > 0:
+                            pts = np.array(points[0] if points.ndim == 3 else points, dtype=np.int32)
+                            x_min, y_min = int(pts[:, 0].min()), int(pts[:, 1].min())
+                            x_max, y_max = int(pts[:, 0].max()), int(pts[:, 1].max())
+                            box = (x_min, y_min, max(1, x_max - x_min), max(1, y_max - y_min))
+                        orig_box = _invert_box(box[0], box[1], box[2], box[3], angle, h, w)
+                        return [{
+                            "data": val_str,
+                            "type": "QRCODE",
+                            "barcode_type": "QRCODE",
+                            "rect": orig_box,
+                            "engine": "opencv_qr",
+                            "orientation": angle,
+                            "polygon": []
+                        }]
+            except Exception as e:
+                logger.debug(f"cv2.QRCodeDetector failed: {e}")
+
+        return []
 
     @classmethod
     def read_barcode_from_image(
@@ -119,6 +257,8 @@ class BarcodeReader:
                 "success": bool,
                 "barcode": str,
                 "type": str,
+                "barcode_type": str,
+                "engine": str,
                 "rect": tuple,
                 "all_barcodes": list
             }
@@ -128,13 +268,13 @@ class BarcodeReader:
         if isinstance(image_input, str):
             if os.path.exists(image_input) and cv2 is not None:
                 np_img = cv2.imdecode(np.fromfile(image_input, dtype=np.uint8), cv2.IMREAD_COLOR)
-        elif isinstance(image_input, np.ndarray):
+        elif isinstance(image_input, np.ndarray if np is not None else object):
             np_img = image_input
         elif Image is not None and isinstance(image_input, Image.Image):
             np_img = cv2.cvtColor(np.array(image_input), cv2.COLOR_RGB2BGR)
 
-        if np_img is None:
-            return {"success": False, "barcode": "", "type": "", "rect": None, "all_barcodes": []}
+        if np_img is None or (hasattr(np_img, "size") and np_img.size == 0):
+            return {"success": False, "barcode": "", "type": "", "barcode_type": "", "engine": "", "rect": None, "all_barcodes": []}
 
         h, w = np_img.shape[:2]
         parsed_roi = cls.parse_roi(roi)
@@ -152,10 +292,13 @@ class BarcodeReader:
                 roi_results = cls._decode_frame(roi_crop)
                 if roi_results:
                     main = roi_results[0]
+                    b_type = main.get("barcode_type") or main.get("type", "CODE128")
                     return {
                         "success": True,
                         "barcode": main["data"],
-                        "type": main["type"],
+                        "type": b_type,
+                        "barcode_type": b_type,
+                        "engine": main.get("engine", "pyzbar"),
                         "rect": (rx + main["rect"][0], ry + main["rect"][1], main["rect"][2], main["rect"][3]),
                         "all_barcodes": roi_results
                     }
@@ -164,15 +307,18 @@ class BarcodeReader:
         full_results = cls._decode_frame(np_img)
         if full_results:
             main = full_results[0]
+            b_type = main.get("barcode_type") or main.get("type", "CODE128")
             return {
                 "success": True,
                 "barcode": main["data"],
-                "type": main["type"],
+                "type": b_type,
+                "barcode_type": b_type,
+                "engine": main.get("engine", "pyzbar"),
                 "rect": main["rect"],
                 "all_barcodes": full_results
             }
 
-        return {"success": False, "barcode": "", "type": "", "rect": None, "all_barcodes": []}
+        return {"success": False, "barcode": "", "type": "", "barcode_type": "", "engine": "", "rect": None, "all_barcodes": []}
 
     @classmethod
     def generate_barcode_image(

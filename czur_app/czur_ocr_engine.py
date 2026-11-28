@@ -519,8 +519,8 @@ class CZUROCREngine:
             # 3. Preprocess
             preproc_img = self.preprocess_image(img, enhance=enhance)
 
-            # 4. Multi-pass or Fast execution
-            results_pass1 = self._reader.readtext(preproc_img)
+            # 4. Multi-pass or Fast execution with optimal resolution scaling for EasyOCR
+            results_pass1 = self._reader.readtext(preproc_img, canvas_size=2560, mag_ratio=1.5)
             
             merged_results = list(results_pass1)
 
@@ -528,7 +528,7 @@ class CZUROCREngine:
             # to catch faint or thin character strokes that CLAHE might miss
             if mode == "accurate" and len(results_pass1) < 500:
                 bin_variant = self.binarize_adaptive(img)
-                results_pass2 = self._reader.readtext(bin_variant)
+                results_pass2 = self._reader.readtext(bin_variant, canvas_size=2560, mag_ratio=1.5)
                 
                 # Merge pass2 detections into pass1 with IoU deduplication
                 for item2 in results_pass2:
