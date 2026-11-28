@@ -1422,6 +1422,12 @@ class OSMScannerView(QWidget):
         self._setup_qp_tab()
         self.stack_pages.addWidget(self.tab_qp)
 
+        # Standalone Scanner & Studio Pages (Registered via register_scanner_pages)
+        self.tab_camera = None
+        self.tab_gallery = None
+        self.tab_ocr = None
+        self.tab_rpc = None
+
         # Standalone System & Settings Pages (Initialized / registered via register_system_pages)
         self.tab_roles = None
         self.tab_settings = None
@@ -1543,10 +1549,118 @@ class OSMScannerView(QWidget):
             if sec is not expanded_section and getattr(sec, "is_expanded", False):
                 sec.set_expanded(False)
 
+    def is_page_permitted(self, page_widget: QWidget) -> bool:
+        """Determines if the current authenticated user has permission to access the target page widget."""
+        if not page_widget:
+            return False
+
+        # When not authenticated, only allow safe landing views
+        if not auth_manager.is_authenticated:
+            return page_widget in (getattr(self, "tab_config", None), getattr(self, "tab_camera", None))
+
+        # System Administrator has unrestricted access
+        if auth_manager.is_admin():
+            return True
+
+        # Roles & Permissions View
+        if page_widget == getattr(self, "tab_roles", None) or page_widget == "tab_roles":
+            return auth_manager.has_any_permission("READ_ROLE", "READ_USER", "CREATE_USER")
+
+        # System Settings View
+        if page_widget == getattr(self, "tab_settings", None) or page_widget == "tab_settings":
+            return auth_manager.has_permission("MANAGE_SETTINGS")
+
+        # Database Synchronization View
+        if page_widget == getattr(self, "tab_db_sync", None) or page_widget == "tab_db_sync":
+            return False
+
+        # Operations Hub / Project Dashboard
+        if page_widget == getattr(self, "tab_config", None):
+            return auth_manager.has_any_permission("READ_PROJECT", "CREATE_PROJECT", "UPDATE_PROJECT")
+
+        # Batch Scanning & Hotfolder Daemon
+        if page_widget == getattr(self, "tab_batch", None):
+            return auth_manager.has_any_permission("HOTFOLDER_AUTOMATION", "CREATE_SCRIPT")
+
+        # Live Scanning Assistant
+        if page_widget == getattr(self, "tab_live", None):
+            return auth_manager.has_any_permission("LIVE_ASSISTANT", "CREATE_SCRIPT", "SCANNER_CONTROL")
+
+        # Records & Reports
+        if page_widget == getattr(self, "tab_records", None):
+            return auth_manager.has_any_permission("VIEW_REPORTS", "EXPORT_REPORTS", "READ_SCRIPT")
+
+        # Triangulation Audit
+        if page_widget == getattr(self, "tab_triangulation", None):
+            return auth_manager.has_any_permission("VIEW_REPORTS", "EXPORT_REPORTS", "READ_SCRIPT", "READ_PROJECT", "CREATE_PROJECT", "UPDATE_PROJECT")
+
+        # Live Camera Preview
+        if page_widget == getattr(self, "tab_camera", None):
+            return auth_manager.has_any_permission("SCAN_PREVIEW", "SCANNER_CONTROL")
+
+        # Scanned Pages Gallery
+        if page_widget == getattr(self, "tab_gallery", None):
+            return auth_manager.has_any_permission("READ_SCRIPT", "UPDATE_SCRIPT", "EXPORT_PDF")
+
+        # OCR Inspection
+        if page_widget == getattr(self, "tab_ocr", None):
+            return auth_manager.has_any_permission("OCR_INSPECTION", "MANAGE_SECTIONS")
+
+        # SDK Console
+        if page_widget == getattr(self, "tab_rpc", None):
+            return auth_manager.has_any_permission("MANAGE_SETTINGS", "VIEW_LOGS")
+
+        # Masters & Templates
+        can_masters = auth_manager.has_any_permission("MANAGE_TEMPLATES", "MANAGE_BARCODES", "CREATE_PAPER", "CREATE_SUBJECT")
+        if page_widget == getattr(self, "tab_masters", None):
+            return can_masters
+        if page_widget == getattr(self, "tab_papers", None) or page_widget == getattr(self, "tab_qp", None):
+            return can_masters and auth_manager.has_permission("CREATE_PAPER")
+        if page_widget == getattr(self, "tab_bc", None):
+            return can_masters and auth_manager.has_permission("MANAGE_BARCODES")
+        if page_widget == getattr(self, "tab_tpl", None):
+            return can_masters and auth_manager.has_permission("MANAGE_TEMPLATES")
+
+        # User Profile View
+        if page_widget == getattr(self, "tab_profile", None):
+            return True
+
+        # Fallback check against navigation button visibility in _nav_btn_map
+        btn = next((b for b, p in getattr(self, "_nav_btn_map", {}).items() if p == page_widget), None)
+        if btn is not None:
+            return not btn.isHidden()
+
+        return True
+
+    def get_default_permitted_page(self) -> Optional[QWidget]:
+        """Finds the first permitted landing page according to priority."""
+        candidates = [
+            getattr(self, "tab_config", None),
+            getattr(self, "tab_camera", None),
+            getattr(self, "tab_live", None),
+            getattr(self, "tab_gallery", None),
+            getattr(self, "tab_records", None),
+        ]
+        for page in candidates:
+            if page is not None and self.is_page_permitted(page):
+                return page
+
+        for btn, page in getattr(self, "_nav_btn_map", {}).items():
+            if page and self.is_page_permitted(page):
+                return page
+
+        return getattr(self, "tab_camera", None) or getattr(self, "tab_config", None)
+
     def switch_to_page(self, widget: QWidget):
         """Switches the right content area to the target page and highlights the sidebar button."""
         if not widget:
             return
+        if not self.is_page_permitted(widget):
+            logger.warning(f"OSMScannerView: Access denied to page {widget}. Redirecting to permitted default page.")
+            widget = self.get_default_permitted_page()
+            if not widget:
+                return
+
         if hasattr(self, "stack_pages"):
             current = self.stack_pages.currentWidget()
             if current and current != widget:
@@ -1645,6 +1759,10 @@ class OSMScannerView(QWidget):
 
     def _open_roles_dialog(self):
         """Switches to Roles & Permissions standalone page."""
+        can_roles = auth_manager.is_admin() or auth_manager.has_any_permission("READ_ROLE", "READ_USER", "CREATE_USER")
+        if not can_roles:
+            QMessageBox.warning(self, "Access Denied", "You do not have permission to view or manage Roles & Permissions.")
+            return
         if not getattr(self, "tab_roles", None):
             try:
                 from .roles_permissions_dialog import RolesPermissionsWidget
@@ -1657,6 +1775,10 @@ class OSMScannerView(QWidget):
 
     def _open_settings_dialog(self):
         """Switches to Scanner & System Settings standalone page."""
+        can_settings = auth_manager.is_admin() or auth_manager.has_permission("MANAGE_SETTINGS")
+        if not can_settings:
+            QMessageBox.warning(self, "Access Denied", "You do not have permission to access System Settings.")
+            return
         if not getattr(self, "tab_settings", None):
             try:
                 from .settings_dialog import SettingsWidget
@@ -1674,6 +1796,9 @@ class OSMScannerView(QWidget):
 
     def _open_db_sync_dialog(self):
         """Switches to Database Synchronization standalone page."""
+        if not auth_manager.is_admin():
+            QMessageBox.warning(self, "Access Denied", "You do not have administrator permissions to access Database Synchronization.")
+            return
         if not getattr(self, "tab_db_sync", None):
             try:
                 from .database_sync_dialog import DatabaseSyncWidget
@@ -7813,14 +7938,12 @@ class OSMScannerView(QWidget):
             if hasattr(self, "btn_nav_qp"):
                 self.btn_nav_qp.setVisible(can_masters and auth_manager.has_permission("CREATE_PAPER"))
 
-            # If current active page is hidden, switch to first visible
+            # If current active page is not permitted, safely redirect to permitted default
             cur = self.stack_pages.currentWidget()
-            cur_btn = next((b for b, p in getattr(self, "_nav_btn_map", {}).items() if p == cur), None)
-            if cur_btn is None or not cur_btn.isVisible():
-                for btn, p in getattr(self, "_nav_btn_map", {}).items():
-                    if btn.isVisible():
-                        self.switch_to_page(p)
-                        break
+            if cur is None or not self.is_page_permitted(cur):
+                fallback = self.get_default_permitted_page()
+                if fallback:
+                    self.switch_to_page(fallback)
 
 
         # Configuration Card
@@ -7842,5 +7965,13 @@ class OSMScannerView(QWidget):
             self.btn_start_batch.setEnabled(can_auto)
         if hasattr(self, "btn_toggle_watcher"):
             self.btn_toggle_watcher.setEnabled(can_auto)
+
+        # Safeguard: ensure active page in stacked pages is permitted for the active session
+        if hasattr(self, "stack_pages"):
+            cur = self.stack_pages.currentWidget()
+            if cur is None or not self.is_page_permitted(cur):
+                fallback = self.get_default_permitted_page()
+                if fallback:
+                    self.switch_to_page(fallback)
 
 

@@ -2445,6 +2445,10 @@ class MainWindow(QMainWindow):
         self.ocr_view.load_page(page_index)
 
     def _open_settings(self):
+        can_settings = auth_manager.is_admin() or auth_manager.has_permission("MANAGE_SETTINGS")
+        if not can_settings:
+            QMessageBox.warning(self, "Access Denied", "You do not have permission to access System Settings.")
+            return
         if hasattr(self, "osm_view") and getattr(self, "settings_view", None):
             self.osm_view.switch_to_page(self.settings_view)
         else:
@@ -2956,6 +2960,10 @@ class MainWindow(QMainWindow):
 
     def _open_roles_permissions(self):
         """Navigates to the Roles & Permissions standalone page."""
+        can_roles = auth_manager.is_admin() or auth_manager.has_any_permission("READ_ROLE", "READ_USER", "CREATE_USER")
+        if not can_roles:
+            QMessageBox.warning(self, "Access Denied", "You do not have permission to view or manage Roles & Permissions.")
+            return
         if hasattr(self, "roles_view") and hasattr(self, "osm_view"):
             self.osm_view.switch_to_page(self.roles_view)
         else:
@@ -2965,6 +2973,9 @@ class MainWindow(QMainWindow):
             self._apply_permissions()
 
     def _open_database_sync(self):
+        if not auth_manager.is_admin():
+            QMessageBox.warning(self, "Access Denied", "You do not have administrator permissions to access Database Synchronization.")
+            return
         if hasattr(self, "osm_view") and getattr(self, "db_sync_view", None):
             self.osm_view.switch_to_page(self.db_sync_view)
         else:
@@ -3024,13 +3035,17 @@ class MainWindow(QMainWindow):
             self.btn_toggle_device.setText("Open Camera")
             self.status_bar.showMessage("Signed out. Session closed.")
             
+            # Reset active view before logout so user never remains on a sensitive/restricted screen
+            if hasattr(self, "osm_view") and hasattr(self.osm_view, "tab_config"):
+                self.osm_view.switch_to_page(self.osm_view.tab_config)
+
             auth_manager.logout()
             self.hide()
             from .login_dialog import LoginDialog
             login_dlg = LoginDialog(self)
             if login_dlg.exec():
-                self._apply_permissions()
                 self.show()
+                self._apply_permissions()
                 # Re-probe and auto start stream cleanly
                 self._probe_devices()
             else:

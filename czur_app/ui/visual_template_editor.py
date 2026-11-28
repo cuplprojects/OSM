@@ -19,18 +19,22 @@ import re
 import json
 import shutil
 import logging
+import datetime
+import threading
+import time
 from typing import Dict, Any, List, Optional, Tuple
 
 from PyQt6.QtCore import Qt, QRect, QPoint, QSize, pyqtSignal
 from PyQt6.QtGui import (
     QPainter, QPen, QBrush, QColor, QFont, QPixmap, QImage,
-    QCursor, QMouseEvent, QPaintEvent, QIcon
+    QCursor, QMouseEvent, QPaintEvent, QIcon, QKeySequence, QShortcut
 )
 from PyQt6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QLineEdit, QSpinBox, QCheckBox, QComboBox, QGroupBox, QFormLayout,
     QFileDialog, QMessageBox, QSplitter, QRadioButton, QButtonGroup,
-    QFrame, QScrollArea, QToolTip, QTabWidget, QStyle, QApplication
+    QFrame, QScrollArea, QToolTip, QTabWidget, QStyle, QApplication,
+    QSizePolicy
 )
 
 try:
@@ -44,6 +48,8 @@ from database.connection import get_db_connection
 from services.barcode_reader import BarcodeReader
 from services.page_number_validator import PageNumberValidator
 from czur_app.czur_ocr_engine import CZUROCREngine
+from czur_app.czur_image_processor import CZURImageProcessor, ColorMode
+from czur_app.ui.camera_view import CameraPreviewWidget
 from ..theme import (
     CHEVRON_DOWN_DARK, CHEVRON_DOWN_DARK_HOVER,
     CHEVRON_DOWN_LIGHT, CHEVRON_DOWN_LIGHT_HOVER
@@ -573,6 +579,350 @@ def _create_color_icon(color_hex: str, size: int = 14) -> QIcon:
 
 
 # =============================================================================
+# Live Scanner Capture Dialog for Visual Template Editor
+# =============================================================================
+class TemplateLiveScanDialog(QDialog):
+    """
+    Live Camera / Scanner Capture Dialog for Visual Template Editor.
+    Enables placing the physical booklet under the scanner lens, viewing the real-time feed,
+    and capturing sample pages (Cover, Content, or Facing Spreads) to design templates.
+    """
+    def __init__(self, main_window=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Live Scanner Capture — Design Template")
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMaximizeButtonHint | Qt.WindowType.WindowMinimizeButtonHint)
+        self.resize(1020, 740)
+        self.setMinimumSize(860, 620)
+        self.main_window = main_window
+        self.captured_file_paths: List[str] = []
+        self._last_raw_frame = None
+        self._owns_camera_stream = False
+        self._fallback_running = False
+        self._fallback_thread = None
+
+        self._setup_ui()
+        self._start_camera_feed()
+
+    def _setup_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        # Header Banner
+        header = QWidget()
+        h_layout = QHBoxLayout(header)
+        h_layout.setContentsMargins(0, 0, 0, 0)
+        h_layout.setSpacing(10)
+
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
+        lbl_title = QLabel("Live Booklet Sample Capture")
+        lbl_title.setStyleSheet("font-size: 16px; font-weight: bold; color: #0f172a;")
+        lbl_sub = QLabel("Place the booklet under the scanner. Verify alignment on the live feed, then click 'Capture Sample Page' or press Space.")
+        lbl_sub.setStyleSheet("font-size: 12px; color: #64748b;")
+        title_col.addWidget(lbl_title)
+        title_col.addWidget(lbl_sub)
+        h_layout.addLayout(title_col)
+
+        h_layout.addStretch()
+
+        self.lbl_status_badge = QLabel("● Scanner Stream Active")
+        self.lbl_status_badge.setStyleSheet("color: #059669; font-weight: bold; font-size: 12px; background-color: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 12px; padding: 4px 12px;")
+        h_layout.addWidget(self.lbl_status_badge)
+        layout.addWidget(header)
+
+        # Live Camera Preview in Center
+        self.preview = CameraPreviewWidget(self)
+        self.preview.setMinimumSize(640, 420)
+        self.preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        layout.addWidget(self.preview, 1)
+
+        # Notification & Feedback Strip
+        self.lbl_notify = QLabel("Align the booklet with center laser / guidelines. Press Spacebar to capture.")
+        self.lbl_notify.setStyleSheet("color: #0f766e; font-weight: 600; font-size: 12px; padding: 4px 8px; background-color: #f0fdfa; border-radius: 4px;")
+        layout.addWidget(self.lbl_notify)
+
+        # Options Toolbar
+        opts_frame = QFrame()
+        opts_frame.setStyleSheet("QFrame { background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 4px; }")
+        opts_layout = QHBoxLayout(opts_frame)
+        opts_layout.setContentsMargins(10, 8, 10, 8)
+        opts_layout.setSpacing(14)
+
+        # 1. Scan Mode: Single Page vs Facing Spread (Book)
+        lbl_mode = QLabel("Scan Mode:")
+        lbl_mode.setStyleSheet("font-weight: 600; color: #334155; font-size: 12px;")
+        self.combo_scan_mode = QComboBox()
+        self.combo_scan_mode.addItem("Single Page (Flat / Cover)", "flat")
+        self.combo_scan_mode.addItem("Facing Spread (Book / 2-Page)", "book")
+        self.combo_scan_mode.setStyleSheet("padding: 4px 8px; font-size: 12px; border-radius: 4px; border: 1px solid #cbd5e1; background-color: #ffffff;")
+        opts_layout.addWidget(lbl_mode)
+        opts_layout.addWidget(self.combo_scan_mode)
+
+        # 2. Color Enhancement Mode
+        lbl_color = QLabel("Color Mode:")
+        lbl_color.setStyleSheet("font-weight: 600; color: #334155; font-size: 12px;")
+        self.combo_color_mode = QComboBox()
+        self.combo_color_mode.addItem("Color Enhanced (Clear White)", ColorMode.COLOR_ENHANCED)
+        self.combo_color_mode.addItem("Original (Natural Colors)", ColorMode.ORIGINAL)
+        self.combo_color_mode.addItem("Grayscale", ColorMode.GRAYSCALE)
+        self.combo_color_mode.setStyleSheet("padding: 4px 8px; font-size: 12px; border-radius: 4px; border: 1px solid #cbd5e1; background-color: #ffffff;")
+        opts_layout.addWidget(lbl_color)
+        opts_layout.addWidget(self.combo_color_mode)
+
+        # 3. Processing Options
+        self.chk_deskew = QCheckBox("Auto Deskew")
+        self.chk_deskew.setChecked(True)
+        self.chk_deskew.setStyleSheet("font-weight: 600; color: #334155; font-size: 12px;")
+        opts_layout.addWidget(self.chk_deskew)
+
+        self.chk_crop = QCheckBox("Auto Crop")
+        self.chk_crop.setChecked(True)
+        self.chk_crop.setStyleSheet("font-weight: 600; color: #334155; font-size: 12px;")
+        opts_layout.addWidget(self.chk_crop)
+
+        self.chk_fingers = QCheckBox("Finger Removal")
+        self.chk_fingers.setChecked(True)
+        self.chk_fingers.setStyleSheet("font-weight: 600; color: #334155; font-size: 12px;")
+        opts_layout.addWidget(self.chk_fingers)
+
+        opts_layout.addStretch()
+
+        # Multi-page checkbox
+        self.chk_multi_scan = QCheckBox("Scan multiple pages sequentially")
+        self.chk_multi_scan.setChecked(False)
+        self.chk_multi_scan.setToolTip("Keep camera open after capture to scan Cover, Page 2, Page 3 etc.")
+        self.chk_multi_scan.setStyleSheet("font-weight: 600; color: #0f766e; font-size: 12px;")
+        opts_layout.addWidget(self.chk_multi_scan)
+
+        layout.addWidget(opts_frame)
+
+        # Bottom Actions Bar
+        actions_bar = QHBoxLayout()
+        actions_bar.setContentsMargins(0, 4, 0, 0)
+        actions_bar.setSpacing(10)
+
+        self.lbl_captured_count = QLabel("Captured: 0 pages")
+        self.lbl_captured_count.setStyleSheet("font-size: 12px; color: #64748b; font-weight: 600;")
+        actions_bar.addWidget(self.lbl_captured_count)
+
+        actions_bar.addStretch()
+
+        self.btn_cancel = QPushButton("Close")
+        self.btn_cancel.setStyleSheet("""
+            QPushButton {
+                background-color: #f1f5f9;
+                color: #475569;
+                border: 1px solid #cbd5e1;
+                font-weight: 600;
+                font-size: 12px;
+                padding: 8px 18px;
+                border-radius: 6px;
+            }
+            QPushButton:hover {
+                background-color: #e2e8f0;
+                color: #1e293b;
+            }
+        """)
+        self.btn_cancel.clicked.connect(self.reject)
+        actions_bar.addWidget(self.btn_cancel)
+
+        self.btn_capture = QPushButton("  Capture Sample Page (Space)")
+        self.btn_capture.setIcon(get_svg_icon(SVG_CAMERA, "#ffffff", 18))
+        self.btn_capture.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_capture.setStyleSheet("""
+            QPushButton {
+                background-color: #0f766e;
+                color: #ffffff;
+                border: 1px solid #0f766e;
+                font-weight: bold;
+                font-size: 13px;
+                padding: 8px 24px;
+                border-radius: 6px;
+            }
+            QPushButton:hover {
+                background-color: #115e59;
+                border-color: #115e59;
+            }
+            QPushButton:pressed {
+                background-color: #134e4a;
+            }
+        """)
+        self.btn_capture.clicked.connect(self._on_capture_clicked)
+        actions_bar.addWidget(self.btn_capture)
+
+        layout.addLayout(actions_bar)
+
+        # Keyboard Shortcut: Spacebar triggers capture
+        self.shortcut_space = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
+        self.shortcut_space.activated.connect(self._on_capture_clicked)
+
+    def _start_camera_feed(self):
+        mw = self.main_window
+        if mw and hasattr(mw, "sdk_client") and mw.sdk_client:
+            if getattr(mw.sdk_client, "_cv_running", False):
+                mw.sdk_client.frame_received.connect(self._on_frame_received)
+                return
+            else:
+                cam_idx = getattr(mw, "camera_index", 0)
+                try:
+                    mw.sdk_client.start_cv_camera(cam_idx, width=1920, height=1080)
+                    self._owns_camera_stream = True
+                    mw.sdk_client.frame_received.connect(self._on_frame_received)
+                    return
+                except Exception as e:
+                    logger.warning(f"Could not start camera via main_window sdk_client: {e}")
+
+        # Fallback OpenCV worker
+        self._start_fallback_cv_worker()
+
+    def _start_fallback_cv_worker(self):
+        if cv2 is None:
+            self.lbl_status_badge.setText("● OpenCV Unavailable")
+            self.lbl_status_badge.setStyleSheet("color: #ef4444; background-color: #fef2f2; border: 1px solid #fecaca; border-radius: 12px; padding: 4px 12px; font-weight: bold;")
+            return
+
+        self._fallback_running = True
+        self._fallback_thread = threading.Thread(target=self._fallback_camera_loop, daemon=True, name="TemplateLiveScan_FallbackWorker")
+        self._fallback_thread.start()
+
+    def _fallback_camera_loop(self):
+        cam_idx = 0
+        if self.main_window and hasattr(self.main_window, "camera_index"):
+            cam_idx = getattr(self.main_window, "camera_index", 0)
+
+        cap = cv2.VideoCapture(cam_idx, cv2.CAP_DSHOW)
+        if not cap.isOpened():
+            cap = cv2.VideoCapture(cam_idx)
+        if not cap.isOpened():
+            return
+
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
+
+        while self._fallback_running:
+            ret, frame = cap.read()
+            if ret and frame is not None:
+                self._last_raw_frame = frame
+                _, buf = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                meta = {"raw_frame": frame}
+                try:
+                    self.preview.update_frame(buf.tobytes(), meta)
+                except Exception:
+                    pass
+            time.sleep(0.03)
+
+        cap.release()
+
+    def _on_frame_received(self, frame_bytes: bytes, meta: Dict[str, Any]):
+        if meta and meta.get("raw_frame") is not None:
+            self._last_raw_frame = meta["raw_frame"]
+        elif cv2 is not None and frame_bytes:
+            arr = np.frombuffer(frame_bytes, dtype=np.uint8)
+            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if img is not None:
+                self._last_raw_frame = img
+
+        if hasattr(self, "preview") and self.preview:
+            self.preview.update_frame(frame_bytes, meta)
+
+    def _on_capture_clicked(self):
+        raw_frame = self._last_raw_frame
+        if raw_frame is None and self.main_window:
+            raw_frame = getattr(self.main_window, "last_frame_raw", None) or getattr(self.main_window, "last_valid_frame_raw", None)
+
+        if raw_frame is None or (hasattr(raw_frame, "size") and raw_frame.size == 0):
+            QMessageBox.warning(self, "No Camera Frame", "No active camera frame received from scanner.\nPlease ensure the camera is connected and illuminated.")
+            return
+
+        # Visual flash & audio confirmation
+        if hasattr(self, "preview") and self.preview:
+            self.preview.trigger_flash()
+        if self.main_window and hasattr(self.main_window, "play_scan_beep"):
+            self.main_window.play_scan_beep()
+
+        is_book_mode = self.combo_scan_mode.currentData() == "book"
+        color_mode = self.combo_color_mode.currentData() or ColorMode.COLOR_ENHANCED
+        auto_deskew = self.chk_deskew.isChecked()
+        auto_crop = self.chk_crop.isChecked()
+        remove_fingers = self.chk_fingers.isChecked()
+
+        save_dir = os.path.join(os.getcwd(), "data", "template_samples", "live_scans").replace("\\", "/")
+        os.makedirs(save_dir, exist_ok=True)
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
+
+        try:
+            if is_book_mode:
+                left_raw, right_raw = CZURImageProcessor.split_facing_pages(raw_frame)
+                left_proc = CZURImageProcessor.process_scanned_image(
+                    left_raw, color_mode=color_mode, remove_fingers=remove_fingers,
+                    auto_deskew=auto_deskew, auto_crop=auto_crop
+                )
+                right_proc = CZURImageProcessor.process_scanned_image(
+                    right_raw, color_mode=color_mode, remove_fingers=remove_fingers,
+                    auto_deskew=auto_deskew, auto_crop=auto_crop
+                )
+                p_left = os.path.join(save_dir, f"sample_live_{ts}_left.jpg").replace("\\", "/")
+                p_right = os.path.join(save_dir, f"sample_live_{ts}_right.jpg").replace("\\", "/")
+
+                cv2.imwrite(p_left, left_proc if left_proc is not None else left_raw, [cv2.IMWRITE_JPEG_QUALITY, 95])
+                cv2.imwrite(p_right, right_proc if right_proc is not None else right_raw, [cv2.IMWRITE_JPEG_QUALITY, 95])
+
+                self.captured_file_paths.extend([p_left, p_right])
+            else:
+                proc = CZURImageProcessor.process_scanned_image(
+                    raw_frame, color_mode=color_mode, remove_fingers=remove_fingers,
+                    auto_deskew=auto_deskew, auto_crop=auto_crop
+                )
+                p_out = os.path.join(save_dir, f"sample_live_{ts}.jpg").replace("\\", "/")
+                cv2.imwrite(p_out, proc if proc is not None else raw_frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
+                self.captured_file_paths.append(p_out)
+
+            total_c = len(self.captured_file_paths)
+            self.lbl_captured_count.setText(f"Captured: {total_c} page{'s' if total_c > 1 else ''}")
+            self.lbl_notify.setText(f"✔ Page {total_c} captured successfully! ({os.path.basename(self.captured_file_paths[-1])})")
+
+            if not self.chk_multi_scan.isChecked():
+                self.accept()
+            else:
+                self.btn_cancel.setText("Finish & Edit Template")
+                self.btn_cancel.setStyleSheet("""
+                    QPushButton {
+                        background-color: #0f766e;
+                        color: #ffffff;
+                        font-weight: bold;
+                        font-size: 12px;
+                        padding: 8px 18px;
+                        border-radius: 6px;
+                    }
+                """)
+                try:
+                    self.btn_cancel.clicked.disconnect()
+                except Exception:
+                    pass
+                self.btn_cancel.clicked.connect(self.accept)
+
+        except Exception as e:
+            logger.error(f"Error processing live scan for template: {e}")
+            QMessageBox.critical(self, "Scan Error", f"Failed to process scanned image:\n\n{e}")
+
+    def closeEvent(self, event):
+        self._fallback_running = False
+        mw = self.main_window
+        if mw and hasattr(mw, "sdk_client") and mw.sdk_client:
+            try:
+                mw.sdk_client.frame_received.disconnect(self._on_frame_received)
+            except Exception:
+                pass
+            if self._owns_camera_stream:
+                try:
+                    mw.sdk_client.stop_cv_camera()
+                except Exception:
+                    pass
+        super().closeEvent(event)
+
+
+# =============================================================================
 # Full Visual Template Editor Dialog
 # =============================================================================
 class VisualTemplateEditorDialog(QDialog):
@@ -621,6 +971,29 @@ class VisualTemplateEditorDialog(QDialog):
         self.btn_load_img.setStyleSheet("background-color: #ffffff; color: #0f766e; border: 1px solid #a7f3d0; font-weight: bold; padding: 6px 12px; border-radius: 6px;")
         self.btn_load_img.clicked.connect(self._browse_sample_image)
         top_bar.addWidget(self.btn_load_img)
+
+        self.btn_live_scan = QPushButton("Live Scan")
+        self.btn_live_scan.setIcon(get_svg_icon(SVG_CAMERA, "#ffffff", 16))
+        self.btn_live_scan.setToolTip("Capture live scan from connected CZUR scanner or webcam to design template")
+        self.btn_live_scan.setStyleSheet("""
+            QPushButton {
+                background-color: #0f766e;
+                color: #ffffff;
+                border: 1px solid #0f766e;
+                font-weight: bold;
+                padding: 6px 12px;
+                border-radius: 6px;
+            }
+            QPushButton:hover {
+                background-color: #115e59;
+                border-color: #115e59;
+            }
+            QPushButton:pressed {
+                background-color: #134e4a;
+            }
+        """)
+        self.btn_live_scan.clicked.connect(self._on_live_scan_clicked)
+        top_bar.addWidget(self.btn_live_scan)
 
         # Clear, intuitive Page Switcher: [ Prev ]  Page 1 of 4  [ Next ]
         self.page_nav_widget = QWidget()
@@ -1801,6 +2174,43 @@ class VisualTemplateEditorDialog(QDialog):
             self.current_sample_page_idx = curr_idx
 
         self._update_sample_page_display()
+
+    def _get_main_window(self):
+        """Locates the MainWindow instance to access camera stream and scanner hardware."""
+        curr = self.parent()
+        while curr:
+            if hasattr(curr, "last_frame_raw") or hasattr(curr, "sdk_client") or hasattr(curr, "capture_frame_for_correction"):
+                return curr
+            if hasattr(curr, "main_window") and curr.main_window:
+                return curr.main_window
+            curr = curr.parent() if callable(getattr(curr, "parent", None)) else None
+
+        for w in QApplication.topLevelWidgets():
+            if hasattr(w, "last_frame_raw") or hasattr(w, "sdk_client"):
+                return w
+        return None
+
+    def _on_live_scan_clicked(self):
+        """Opens the live scanner capture dialog to scan a sample page directly into the template editor."""
+        mw = self._get_main_window()
+        dlg = TemplateLiveScanDialog(main_window=mw, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            new_paths = dlg.captured_file_paths
+            if new_paths:
+                # If previously only mock pages existed, replace with real scans
+                if not self.sample_page_files:
+                    self.sample_page_files = [p.replace("\\", "/") for p in new_paths]
+                    self.current_sample_page_idx = 0
+                else:
+                    for p in new_paths:
+                        norm_p = p.replace("\\", "/")
+                        if norm_p not in self.sample_page_files:
+                            self.sample_page_files.append(norm_p)
+                    self.current_sample_page_idx = len(self.sample_page_files) - 1
+
+                self._update_sample_page_display()
+                last_fname = os.path.basename(self.sample_page_files[self.current_sample_page_idx])
+                self.lbl_feedback.setText(f"✔ Live scan captured & loaded: {last_fname}! You can now draw detection boxes.")
 
     def _on_canvas_roi_changed(self, mode: str, roi: tuple):
         roi_str = f"{roi[0]},{roi[1]},{roi[2]},{roi[3]}"
