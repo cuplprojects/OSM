@@ -445,11 +445,9 @@ class SettingsWidget(QWidget):
 
         h_usb_opts.addWidget(QLabel("Debounce (ms):"))
         self.spin_usb_btn_cooldown = QSpinBox()
-        self.spin_usb_btn_cooldown.setRange(150, 3000)
+        self.spin_usb_btn_cooldown.setRange(100, 3000)
         self.spin_usb_btn_cooldown.setSingleStep(50)
-        self.spin_usb_btn_cooldown.setValue(int(self._settings.value("usb_button_cooldown_ms", 800)))
-        self.spin_usb_btn_cooldown.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.spin_usb_btn_cooldown.setFixedSize(84, 32)
+        self.spin_usb_btn_cooldown.setValue(int(self._settings.value("usb_button_cooldown_ms", 350)))
         h_usb_opts.addWidget(self.spin_usb_btn_cooldown)
         usb_btn_layout.addLayout(h_usb_opts)
 

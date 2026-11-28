@@ -57,7 +57,7 @@ from .icons import (
     SVG_BOOKLET, SVG_CAMERA, SVG_GALLERY, SVG_OCR, SVG_CONSOLE,
     SVG_USER_SHIELD, SVG_REFRESH, SVG_SETTINGS, SVG_DATABASE, SVG_SEARCH,
     SVG_PLUS, SVG_SAVE, SVG_CHEVRON_DOWN, SVG_CHEVRON_RIGHT, SVG_CHEVRON_LEFT,
-    SVG_HAMBURGER_MENU, SVG_USER, SVG_LOGOUT
+    SVG_HAMBURGER_MENU, SVG_TRASH
 )
 
 SVG_DB_SYNC_ICON = """<svg viewBox="0 0 24 24" fill="none" stroke="#0f766e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -378,6 +378,13 @@ class MainWindow(QMainWindow):
 
         # Also probe native DLL devices
         QTimer.singleShot(1000, self._probe_devices)
+
+        # Prewarm EasyOCR in low-priority background thread so scanning is instant
+        try:
+            from services.page_number_validator import PageNumberValidator
+            PageNumberValidator.prewarm_in_background()
+        except Exception as e:
+            logger.debug(f"OCR background prewarm trigger: {e}")
 
         # Scanning Machine Auto-Registration & Heartbeat
         self.machine_info = machine_service.register_on_startup()
@@ -737,7 +744,7 @@ class MainWindow(QMainWindow):
             }
             QPushButton:hover { color: #065f46; text-decoration: underline; }
         """)
-        self.btn_sidebar_view_all.clicked.connect(lambda: self.tabs.setCurrentWidget(self.gallery_view) if hasattr(self, "gallery_view") else None)
+        self.btn_sidebar_view_all.clicked.connect(lambda: self.switch_main_tab_widget(self.gallery_view) if hasattr(self, "gallery_view") else None)
         header_row.addWidget(self.btn_sidebar_view_all)
         pages_card_layout.addLayout(header_row)
 
@@ -782,6 +789,8 @@ class MainWindow(QMainWindow):
             }
         """)
         self.sidebar_page_list.itemClicked.connect(self._on_sidebar_page_clicked)
+        self.sidebar_page_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.sidebar_page_list.customContextMenuRequested.connect(self._on_sidebar_context_menu)
         pages_card_layout.addWidget(self.sidebar_page_list, 1)
 
         # Compatibility attributes
@@ -1869,37 +1878,162 @@ class MainWindow(QMainWindow):
     def _on_sidebar_page_clicked(self, item: QListWidgetItem):
         self.open_sidebar()
         idx = item.data(Qt.ItemDataRole.UserRole)
-        if idx is not None and hasattr(self, "gallery_view") and hasattr(self, "tabs"):
-            self.tabs.setCurrentWidget(self.gallery_view)
-            if hasattr(self.gallery_view, "thumb_list"):
-                self.gallery_view.thumb_list.setCurrentRow(idx)
+        if idx is not None:
+            self._view_sidebar_page_in_gallery(idx)
 
-    def refresh_sidebar_pages(self, select_last: bool = True):
-        """Refreshes the sidebar page list to display every scanned page."""
+    def _on_sidebar_context_menu(self, pos: QPoint):
+        """Displays right-click context menu on sidebar page thumbnail to delete or view."""
+        item = self.sidebar_page_list.itemAt(pos)
+        if not item:
+            return
+
+        idx = item.data(Qt.ItemDataRole.UserRole)
+        if idx is None or not (0 <= idx < len(self.doc_manager.pages)):
+            return
+
+        page_num = self.doc_manager.pages[idx].page_num if idx < len(self.doc_manager.pages) else (idx + 1)
+
+        menu = QMenu(self)
+        menu.setStyleSheet("""
+            QMenu {
+                background-color: #ffffff;
+                color: #111827;
+                border: 1px solid #d1d5db;
+                border-radius: 6px;
+                padding: 4px;
+                font-size: 12px;
+            }
+            QMenu::item {
+                padding: 6px 20px 6px 10px;
+                border-radius: 4px;
+            }
+            QMenu::item:selected {
+                background-color: #f0fdf4;
+                color: #0f766e;
+                font-weight: 600;
+            }
+            QMenu::separator {
+                height: 1px;
+                background-color: #e5e7eb;
+                margin: 4px 6px;
+            }
+        """)
+
+        act_view = menu.addAction(f"View Page {page_num} in Gallery")
+        act_view.setIcon(get_svg_icon(SVG_GALLERY, "#0f766e", 14))
+        act_view.triggered.connect(lambda: self._view_sidebar_page_in_gallery(idx))
+
+        menu.addSeparator()
+
+        act_rot_l = menu.addAction("Rotate Left 90°")
+        act_rot_l.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 14))
+        act_rot_l.triggered.connect(lambda: self._rotate_sidebar_page(idx, -90))
+
+        act_rot_r = menu.addAction("Rotate Right 90°")
+        act_rot_r.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 14))
+        act_rot_r.triggered.connect(lambda: self._rotate_sidebar_page(idx, 90))
+
+        menu.addSeparator()
+
+        act_del = menu.addAction(f"Delete Page {page_num}")
+        act_del.setIcon(get_svg_icon(SVG_TRASH, "#dc2626", 14))
+        act_del.triggered.connect(lambda: self.delete_sidebar_page(idx))
+
+        menu.exec(self.sidebar_page_list.mapToGlobal(pos))
+
+    def _view_sidebar_page_in_gallery(self, idx: int):
+        if hasattr(self, "gallery_view") and self.gallery_view:
+            self.switch_main_tab_widget(self.gallery_view)
+            if hasattr(self.gallery_view, "thumb_list"):
+                if 0 <= idx < self.gallery_view.thumb_list.count():
+                    self.gallery_view.thumb_list.setCurrentRow(idx)
+                    if hasattr(self.gallery_view, "_on_thumb_selected"):
+                        self.gallery_view._on_thumb_selected(idx)
+
+    def _rotate_sidebar_page(self, idx: int, delta: int):
+        if 0 <= idx < len(self.doc_manager.pages):
+            self.doc_manager.rotate_page(idx, delta)
+            self.refresh_sidebar_pages(select_last=False)
+            if hasattr(self, "gallery_view") and self.gallery_view:
+                self.gallery_view.refresh_gallery(select_last=False)
+
+    def delete_sidebar_page(self, page_idx: int):
+        """Deletes a page selected from the sidebar with confirmation."""
+        if not (0 <= page_idx < len(self.doc_manager.pages)):
+            return
+
+        page_num = self.doc_manager.pages[page_idx].page_num
+
+        from .osm_scanner_view import StyledConfirmDialog
+        dlg = StyledConfirmDialog(
+            title="Confirm Delete",
+            headline=f"Delete Page {page_num}?",
+            description=f"This will permanently delete page #{page_num} from the current project session.",
+            confirm_text="Delete Page",
+            cancel_text="Cancel",
+            is_danger=True,
+            parent=self.window() or self
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            # If OSM Scanner live session is active with booklet pages, synchronize deletion
+            if hasattr(self, "osm_view") and getattr(self.osm_view, "_live_session_active", False):
+                if hasattr(self.osm_view, "discard_and_rescan_page") and 0 <= page_idx < len(self.osm_view.live_booklet_images):
+                    self.osm_view.discard_and_rescan_page(page_idx + 1)
+                else:
+                    self.doc_manager.delete_page(page_idx)
+            else:
+                self.doc_manager.delete_page(page_idx)
+
+            # Refresh both sidebar and gallery views
+            self.refresh_sidebar_pages(select_last=False)
+            if hasattr(self, "gallery_view") and self.gallery_view:
+                self.gallery_view.refresh_gallery(select_last=False)
+            self.status_bar.showMessage(f"Page {page_num} deleted.", 4000)
+
+    def _create_sidebar_page_item(self, idx: int, page) -> QListWidgetItem:
+        """Helper to create a configured thumbnail list widget item for a scanned page."""
+        item = QListWidgetItem()
+        item.setText(f"Page {page.page_num}")
+        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        item.setData(Qt.ItemDataRole.UserRole, idx)
+
+        thumb_p = page.thumbnail_path or page.processed_path or page.raw_path
+        if thumb_p and os.path.exists(thumb_p):
+            pix = QPixmap(thumb_p)
+            if not pix.isNull():
+                scaled_pix = pix.scaled(
+                    130, 160,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation
+                )
+                item.setIcon(QIcon(scaled_pix))
+        return item
+
+    def refresh_sidebar_pages(self, select_last: bool = True, incremental: bool = True):
+        """Refreshes the sidebar page list to display every scanned page with fast incremental append."""
         if not hasattr(self, "sidebar_page_list"):
             return
-        self.sidebar_page_list.clear()
         pages = self.doc_manager.pages
         total = len(pages)
         if hasattr(self, "lbl_sidebar_pages_title"):
             self.lbl_sidebar_pages_title.setText(f"Pages ({total})")
 
-        for idx, page in enumerate(pages):
-            item = QListWidgetItem()
-            item.setText(f"Page {page.page_num}")
-            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            item.setData(Qt.ItemDataRole.UserRole, idx)
+        curr_count = self.sidebar_page_list.count()
+        if incremental and 0 < curr_count <= total:
+            for idx in range(curr_count, total):
+                item = self._create_sidebar_page_item(idx, pages[idx])
+                self.sidebar_page_list.addItem(item)
+            if total > 0 and select_last:
+                target_idx = total - 1
+                self.sidebar_page_list.setCurrentRow(target_idx)
+                it = self.sidebar_page_list.item(target_idx)
+                if it:
+                    self.sidebar_page_list.scrollToItem(it)
+            return
 
-            thumb_p = page.thumbnail_path or page.processed_path or page.raw_path
-            if thumb_p and os.path.exists(thumb_p):
-                pix = QPixmap(thumb_p)
-                if not pix.isNull():
-                    scaled_pix = pix.scaled(
-                        130, 160,
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation
-                    )
-                    item.setIcon(QIcon(scaled_pix))
+        self.sidebar_page_list.clear()
+        for idx, page in enumerate(pages):
+            item = self._create_sidebar_page_item(idx, page)
             self.sidebar_page_list.addItem(item)
 
         if total > 0:
@@ -2005,17 +2139,20 @@ class MainWindow(QMainWindow):
 
         self.is_capturing = True
         try:
-            # Flash animation
+            # Camera shutter flash animation
             self.camera_view.trigger_flash()
 
+            # Active Template Configuration
+            active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
+
             # Capture Options (Professional Scan Pages Quality)
-            color_mode = ColorMode.COLOR_ENHANCED
+            color_mode = getattr(self, "default_color_mode", ColorMode.COLOR_ENHANCED)
+            if active_tpl and active_tpl.get("color_mode"):
+                color_mode = active_tpl.get("color_mode")
             remove_fingers = self.chk_finger_removal.isChecked()
             auto_deskew = self.chk_auto_deskew.isChecked()
             auto_crop = self.chk_auto_crop.isChecked()
             flatten_curve = self.chk_flatten.isChecked()
-            # Active Template Configuration
-            active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
             is_book_mode = (self.combo_scan_mode.currentData() == "book") if hasattr(self, "combo_scan_mode") else False
             if active_tpl and (active_tpl.get("pages_per_image") == 2 or active_tpl.get("page_layout") == "facing_spread" or active_tpl.get("auto_split_facing")):
                 is_book_mode = True
@@ -2047,6 +2184,9 @@ class MainWindow(QMainWindow):
                 target_page_num=target_pg
             )
 
+            # Audio confirmation beep AFTER photo is clicked & saved
+            self.play_scan_beep()
+
             # Update detector with last captured frame
             if hasattr(self, "page_turn_detector") and self.last_frame_raw is not None:
                 self.page_turn_detector.set_last_captured_frame(self.last_frame_raw)
@@ -2064,20 +2204,16 @@ class MainWindow(QMainWindow):
                     for p in new_pages:
                         self.osm_view.on_live_scan_page_added(p.processed_path or p.raw_path)
 
-            self.gallery_view.refresh_gallery(select_last=True)
+            if hasattr(self, "gallery_view") and self.gallery_view:
+                self.gallery_view.refresh_gallery(select_last=True, incremental=True)
             total_pages = len(self.doc_manager.pages)
             if new_pages:
                 self.open_sidebar()
-                self.refresh_sidebar_pages(select_last=True)
-                if hasattr(self, "camera_view"):
-                    self.camera_view.trigger_flash()
+                self.refresh_sidebar_pages(select_last=True, incremental=True)
             if not getattr(self.osm_view, "_live_session_active", False):
                 self.status_bar.showMessage(
                     f"✓ Page {total_pages} scanned! Ready for Page {total_pages + 1} (Turn page / Space / Pedal)"
                 )
-
-            # Audio confirmation beep AFTER scan processing & saving is complete
-            self.play_scan_beep()
         except Exception as e:
             self.status_bar.showMessage(f"Capture error: {e}")
         finally:
@@ -2305,7 +2441,7 @@ class MainWindow(QMainWindow):
             self.trigger_capture()
 
     def _open_ocr_for_page(self, page_index: int):
-        self.tabs.setCurrentWidget(self.ocr_view)
+        self.switch_main_tab_widget(self.ocr_view)
         self.ocr_view.load_page(page_index)
 
     def _open_settings(self):
@@ -2673,6 +2809,35 @@ class MainWindow(QMainWindow):
             self.osm_view.toggle_navigation_drawer()
         else:
             self._toggle_sidebar()
+
+    def open_sidebar(self):
+        """Expands and displays the left control sidebar or navigation drawer."""
+        self._sidebar_user_expanded = True
+        self._update_sidebar_visibility()
+        if hasattr(self, "sidebar_scroll"):
+            self.sidebar_scroll.setVisible(True)
+            if hasattr(self, "body_splitter"):
+                self.body_splitter.setSizes([200, max(800, self.width() - 200)])
+        if hasattr(self, "btn_sidebar_toggle"):
+            self.btn_sidebar_toggle.setVisible(True)
+            self.btn_sidebar_toggle.setIcon(_make_svg_icon(SVG_SIDEBAR_TOGGLE_LEFT, size=20))
+            self.btn_sidebar_toggle.setToolTip("Collapse Left Sidebar (Ctrl+B)")
+        if hasattr(self, "osm_view") and hasattr(self.osm_view, "nav_sidebar"):
+            self.osm_view.nav_sidebar.setVisible(True)
+
+    def close_sidebar(self):
+        """Collapses the left control sidebar or navigation drawer."""
+        self._sidebar_user_expanded = False
+        self._update_sidebar_visibility()
+        if hasattr(self, "sidebar_scroll"):
+            self.sidebar_scroll.setVisible(False)
+            if hasattr(self, "body_splitter"):
+                self.body_splitter.setSizes([0, 1200])
+        if hasattr(self, "btn_sidebar_toggle"):
+            self.btn_sidebar_toggle.setIcon(_make_svg_icon(SVG_SIDEBAR_TOGGLE_RIGHT, size=20))
+            self.btn_sidebar_toggle.setToolTip("Expand Left Sidebar (Ctrl+B)")
+        if hasattr(self, "osm_view") and hasattr(self.osm_view, "nav_sidebar"):
+            self.osm_view.nav_sidebar.setVisible(False)
 
     def _toggle_sidebar(self):
         """Toggle left hardware control sidebar between expanded and collapsed state."""

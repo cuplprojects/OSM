@@ -315,7 +315,7 @@ class USBButtonManager(QObject):
         self.global_capture: bool = False
         self.bound_device_id: str = ""
         self.bound_hid_hex: str = ""
-        self.cooldown_ms: int = 800
+        self.cooldown_ms: int = 350
 
         self.reload_settings()
 
@@ -329,7 +329,7 @@ class USBButtonManager(QObject):
         self.global_capture = bool(int(self._settings.value("usb_button_global", 0)))
         self.bound_device_id = str(self._settings.value("usb_button_device_id", "") or "").strip()
         self.bound_hid_hex = str(self._settings.value("usb_button_hid_hex", "") or "").strip().lower()
-        self.cooldown_ms = max(150, int(self._settings.value("usb_button_cooldown_ms", 800)))
+        self.cooldown_ms = max(100, int(self._settings.value("usb_button_cooldown_ms", 350)))
 
         if self._started and self._raw_receiver is not None:
             self._raw_receiver.unregister_devices()
