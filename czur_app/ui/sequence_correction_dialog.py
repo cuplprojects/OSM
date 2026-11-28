@@ -7,7 +7,10 @@ or accept warnings on the go.
 
 import os
 import re
+import pathlib
 from typing import Optional, Tuple, Dict, Any
+
+_ASSETS_DIR = (pathlib.Path(__file__).parent.parent / "assets").resolve().as_posix()
 
 try:
     import cv2
@@ -588,17 +591,49 @@ class SequenceCorrectionDialog(QDialog):
         self.spin_page_number.setRange(1, 500)
         default_val = self.expected_page if self.expected_page is not None else (self.detected_page or 1)
         self.spin_page_number.setValue(default_val)
+        self.spin_page_number.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.spin_page_number.setMinimumHeight(38)
-        self.spin_page_number.setStyleSheet("""
-            QSpinBox {
+        self.spin_page_number.setStyleSheet(f"""
+            QSpinBox {{
                 background-color: #1e293b;
                 color: #f8fafc;
                 font-size: 16px;
                 font-weight: bold;
                 border: 2px solid #10b981;
                 border-radius: 6px;
-                padding: 4px 8px;
-            }
+                padding-left: 6px;
+                padding-right: 22px;
+            }}
+            QSpinBox::up-button {{
+                subcontrol-origin: border;
+                subcontrol-position: top right;
+                width: 16px;
+                height: 14px;
+                border: none;
+                background: transparent;
+                margin-right: 4px;
+                margin-top: 3px;
+            }}
+            QSpinBox::up-arrow {{
+                image: url({_ASSETS_DIR}/spin_arrow_up.svg);
+                width: 7px;
+                height: 5px;
+            }}
+            QSpinBox::down-button {{
+                subcontrol-origin: border;
+                subcontrol-position: bottom right;
+                width: 16px;
+                height: 14px;
+                border: none;
+                background: transparent;
+                margin-right: 4px;
+                margin-bottom: 3px;
+            }}
+            QSpinBox::down-arrow {{
+                image: url({_ASSETS_DIR}/spin_arrow_down.svg);
+                width: 7px;
+                height: 5px;
+            }}
         """)
         spin_row.addWidget(lbl_page_prefix)
         spin_row.addWidget(self.spin_page_number, 1)
@@ -647,17 +682,49 @@ class SequenceCorrectionDialog(QDialog):
         self.spin_left_page = QSpinBox()
         self.spin_left_page.setRange(0, 500)
         self.spin_left_page.setValue(self.default_left_page)
+        self.spin_left_page.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.spin_left_page.setMinimumHeight(38)
-        self.spin_left_page.setStyleSheet("""
-            QSpinBox {
+        self.spin_left_page.setStyleSheet(f"""
+            QSpinBox {{
                 background-color: #1e293b;
                 color: #0f766e;
                 font-size: 15px;
                 font-weight: bold;
                 border: 2px solid #0f766e;
                 border-radius: 6px;
-                padding: 4px;
-            }
+                padding-left: 6px;
+                padding-right: 22px;
+            }}
+            QSpinBox::up-button {{
+                subcontrol-origin: border;
+                subcontrol-position: top right;
+                width: 16px;
+                height: 14px;
+                border: none;
+                background: transparent;
+                margin-right: 4px;
+                margin-top: 3px;
+            }}
+            QSpinBox::up-arrow {{
+                image: url({_ASSETS_DIR}/spin_arrow_up.svg);
+                width: 7px;
+                height: 5px;
+            }}
+            QSpinBox::down-button {{
+                subcontrol-origin: border;
+                subcontrol-position: bottom right;
+                width: 16px;
+                height: 14px;
+                border: none;
+                background: transparent;
+                margin-right: 4px;
+                margin-bottom: 3px;
+            }}
+            QSpinBox::down-arrow {{
+                image: url({_ASSETS_DIR}/spin_arrow_down.svg);
+                width: 7px;
+                height: 5px;
+            }}
         """)
         self.spin_left_page.valueChanged.connect(self._on_left_page_changed)
         l_spin_box.addWidget(lbl_l_spin)
@@ -672,17 +739,49 @@ class SequenceCorrectionDialog(QDialog):
         self.spin_right_page = QSpinBox()
         self.spin_right_page.setRange(1, 500)
         self.spin_right_page.setValue(self.default_right_page)
+        self.spin_right_page.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.spin_right_page.setMinimumHeight(38)
-        self.spin_right_page.setStyleSheet("""
-            QSpinBox {
+        self.spin_right_page.setStyleSheet(f"""
+            QSpinBox {{
                 background-color: #1e293b;
                 color: #34d399;
                 font-size: 15px;
                 font-weight: bold;
                 border: 2px solid #059669;
                 border-radius: 6px;
-                padding: 4px;
-            }
+                padding-left: 6px;
+                padding-right: 22px;
+            }}
+            QSpinBox::up-button {{
+                subcontrol-origin: border;
+                subcontrol-position: top right;
+                width: 16px;
+                height: 14px;
+                border: none;
+                background: transparent;
+                margin-right: 4px;
+                margin-top: 3px;
+            }}
+            QSpinBox::up-arrow {{
+                image: url({_ASSETS_DIR}/spin_arrow_up.svg);
+                width: 7px;
+                height: 5px;
+            }}
+            QSpinBox::down-button {{
+                subcontrol-origin: border;
+                subcontrol-position: bottom right;
+                width: 16px;
+                height: 14px;
+                border: none;
+                background: transparent;
+                margin-right: 4px;
+                margin-bottom: 3px;
+            }}
+            QSpinBox::down-arrow {{
+                image: url({_ASSETS_DIR}/spin_arrow_down.svg);
+                width: 7px;
+                height: 5px;
+            }}
         """)
         self.spin_right_page.valueChanged.connect(self._update_split_button_labels)
         r_spin_box.addWidget(lbl_r_spin)
@@ -729,7 +828,7 @@ class SequenceCorrectionDialog(QDialog):
         self.btn_spread_apply.setToolTip("Keeps this image as a single 2-page spread and advances booklet sequence by 2")
         self.btn_spread_apply.setStyleSheet("""
             QPushButton {
-                background-color: #0d9488;
+                background-color: #0f766e;
                 color: white;
                 font-size: 11px;
                 font-weight: 600;
@@ -737,7 +836,10 @@ class SequenceCorrectionDialog(QDialog):
                 border: none;
             }
             QPushButton:hover {
-                background-color: #14b8a6;
+                background-color: #0d655e;
+            }
+            QPushButton:pressed {
+                background-color: #065f46;
             }
         """)
         self.btn_spread_apply.clicked.connect(self._on_apply_spread)

@@ -44,10 +44,11 @@ from .camera_view import CameraPreviewWidget
 from .gallery_view import GalleryReviewWidget
 from .ocr_view import OCRInspectorWidget
 from .rpc_console import RPCConsoleWidget
-from .settings_dialog import SettingsDialog
+from .settings_dialog import SettingsDialog, SettingsWidget
 from .osm_scanner_view import OSMScannerView
-from .roles_permissions_dialog import RolesPermissionsDialog
-from .database_sync_dialog import DatabaseSyncDialog
+from .roles_permissions_dialog import RolesPermissionsDialog, RolesPermissionsWidget
+from .database_sync_dialog import DatabaseSyncDialog, DatabaseSyncWidget
+from .user_profile_view import UserProfilePageView
 from services.auth_manager import auth_manager
 from services.machine_service import machine_service
 from .icons import (
@@ -56,7 +57,7 @@ from .icons import (
     SVG_BOOKLET, SVG_CAMERA, SVG_GALLERY, SVG_OCR, SVG_CONSOLE,
     SVG_USER_SHIELD, SVG_REFRESH, SVG_SETTINGS, SVG_DATABASE, SVG_SEARCH,
     SVG_PLUS, SVG_SAVE, SVG_CHEVRON_DOWN, SVG_CHEVRON_RIGHT, SVG_CHEVRON_LEFT,
-    SVG_HAMBURGER_MENU
+    SVG_HAMBURGER_MENU, SVG_USER, SVG_LOGOUT
 )
 
 SVG_DB_SYNC_ICON = """<svg viewBox="0 0 24 24" fill="none" stroke="#0f766e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -845,6 +846,25 @@ class MainWindow(QMainWindow):
         cam_widget = getattr(self, "camera_tab_wrapper", None) or self.camera_view
         self.osm_view.register_studio_pages(cam_widget, self.gallery_view, self.ocr_view, self.rpc_view)
 
+        # Register system views (Roles, Settings, DB Sync, User Profile) as dedicated standalone pages
+        self.roles_view = RolesPermissionsWidget(parent=self)
+
+        self.settings_view = SettingsWidget(self.sdk_client, self.doc_manager, parent=self)
+        self.settings_view.settings_saved.connect(self._sync_settings_from_dialog)
+
+        self.db_sync_view = DatabaseSyncWidget(parent=self)
+        self.db_sync_view.sync_completed.connect(self._on_database_synced)
+        self.db_sync_view.connection_changed.connect(self._on_database_synced)
+
+        self.profile_view = UserProfilePageView(parent=self)
+
+        self.osm_view.register_system_pages(
+            settings_widget=self.settings_view,
+            db_sync_widget=self.db_sync_view,
+            roles_widget=self.roles_view,
+            profile_widget=self.profile_view
+        )
+
         # Hide horizontal tab bar — navigation is handled exclusively via the left sidebar
         self.tabs.tabBar().setVisible(False)
         self.tabs.addTab(self.osm_view, "OSM Portal")
@@ -946,7 +966,8 @@ class MainWindow(QMainWindow):
                 padding: 4px 28px 4px 10px;
                 font-size: 12px;
                 font-weight: 500;
-                min-height: 28px;
+                min-height: 32px;
+                max-height: 32px;
             }}
             QComboBox#comboBannerProject:hover, QComboBox#comboBannerPaper:hover {{
                 border-color: #0f766e;
@@ -1034,21 +1055,21 @@ class MainWindow(QMainWindow):
         self.btn_banner_config_project.setToolTip("Configure template & start continuous PDF on-the-go scanning")
         self.btn_banner_config_project.setStyleSheet("""
             QPushButton#btnBannerConfigProject {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0f766e, stop:1 #065f46);
+                background-color: #0f766e;
                 color: #ffffff;
                 font-weight: 600;
                 font-size: 12px;
-                padding: 5px 14px;
-                border: 1px solid #0d9488;
+                padding: 0 14px;
+                border: none;
                 border-radius: 6px;
-                min-height: 28px;
+                min-height: 32px;
+                max-height: 32px;
             }
             QPushButton#btnBannerConfigProject:hover {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #065f46, stop:1 #075985);
-                border-color: #99f6e4;
+                background-color: #0d655e;
             }
             QPushButton#btnBannerConfigProject:pressed {
-                background-color: #0c4a6e;
+                background-color: #065f46;
             }
         """)
         self.btn_banner_config_project.clicked.connect(self._on_banner_configure_or_start_project)
@@ -1056,7 +1077,7 @@ class MainWindow(QMainWindow):
 
         # Sequence OCR ON / OFF Toggle Button (always visible for instant 1-click toggle)
         self.btn_banner_toggle_ocr = QPushButton("OCR: On Every Scan")
-        self.btn_banner_toggle_ocr.setIcon(get_svg_icon(SVG_OCR, "#ecfdf5", 14))
+        self.btn_banner_toggle_ocr.setIcon(get_svg_icon(SVG_OCR, "#ffffff", 14))
         self.btn_banner_toggle_ocr.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_banner_toggle_ocr.setToolTip("Click to toggle Page Number Sequence OCR validation ON or OFF anytime")
         self.btn_banner_toggle_ocr.clicked.connect(self._on_banner_toggle_ocr_clicked)
@@ -1069,18 +1090,18 @@ class MainWindow(QMainWindow):
         self.btn_banner_correct.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_banner_correct.setStyleSheet("""
             QPushButton#btnBannerCorrect {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #b91c1c, stop:1 #991b1b);
-                color: #fecaca;
+                background-color: #b91c1c;
+                color: #ffffff;
                 font-weight: 600;
                 font-size: 12px;
-                padding: 5px 12px;
-                border: 1px solid #ef4444;
+                padding: 0 12px;
+                border: none;
                 border-radius: 6px;
-                min-height: 28px;
+                min-height: 32px;
+                max-height: 32px;
             }
             QPushButton#btnBannerCorrect:hover {
-                background-color: #dc2626;
-                color: #ffffff;
+                background-color: #991b1b;
             }
         """)
         self.btn_banner_correct.setVisible(False)
@@ -1093,18 +1114,21 @@ class MainWindow(QMainWindow):
         self.btn_banner_finalize.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_banner_finalize.setStyleSheet("""
             QPushButton#btnBannerFinalize {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #16a34a, stop:1 #15803d);
+                background-color: #0f766e;
                 color: #ffffff;
                 font-weight: 600;
                 font-size: 12px;
-                padding: 5px 14px;
-                border: 1px solid #4ade80;
+                padding: 0 14px;
+                border: none;
                 border-radius: 6px;
-                min-height: 28px;
+                min-height: 32px;
+                max-height: 32px;
             }
             QPushButton#btnBannerFinalize:hover {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #15803d, stop:1 #166534);
-                border-color: #86efac;
+                background-color: #0d655e;
+            }
+            QPushButton#btnBannerFinalize:pressed {
+                background-color: #065f46;
             }
         """)
         self.btn_banner_finalize.clicked.connect(lambda: self.osm_view._compile_live_booklet())
@@ -1112,24 +1136,28 @@ class MainWindow(QMainWindow):
         banner_layout.addWidget(self.btn_banner_finalize)
 
         self.btn_banner_view_table = QPushButton("Live Table")
-        self.btn_banner_view_table.setIcon(get_svg_icon(SVG_AUDIT, "#0d9488", 16))
+        self.btn_banner_view_table.setIcon(get_svg_icon(SVG_AUDIT, "#0f766e", 15))
         self.btn_banner_view_table.setObjectName("btnBannerViewTable")
         self.btn_banner_view_table.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_banner_view_table.setStyleSheet("""
             QPushButton#btnBannerViewTable {
                 background-color: #ffffff;
-                color: #0f766e;
+                color: #334155;
                 font-weight: 600;
                 font-size: 12px;
-                padding: 5px 12px;
-                border: 1px solid #a7f3d0;
+                padding: 0 12px;
+                border: 1px solid #cbd5e1;
                 border-radius: 6px;
-                min-height: 28px;
+                min-height: 32px;
+                max-height: 32px;
             }
             QPushButton#btnBannerViewTable:hover {
-                background-color: #f0fdf4;
+                background-color: #f8fafc;
                 border-color: #0f766e;
-                color: #065f46;
+                color: #0f766e;
+            }
+            QPushButton#btnBannerViewTable:pressed {
+                background-color: #f1f5f9;
             }
         """)
         self.btn_banner_view_table.clicked.connect(self._on_banner_view_table)
@@ -1141,18 +1169,21 @@ class MainWindow(QMainWindow):
         self.btn_banner_stop_session.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_banner_stop_session.setStyleSheet("""
             QPushButton#btnBannerStopSession {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #dc2626, stop:1 #b91c1c);
+                background-color: #dc2626;
                 color: #ffffff;
                 font-weight: 600;
                 font-size: 12px;
-                padding: 5px 14px;
-                border: 1px solid #f87171;
+                padding: 0 14px;
+                border: none;
                 border-radius: 6px;
-                min-height: 28px;
+                min-height: 32px;
+                max-height: 32px;
             }
             QPushButton#btnBannerStopSession:hover {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #b91c1c, stop:1 #991b1b);
-                border-color: #fca5a5;
+                background-color: #b91c1c;
+            }
+            QPushButton#btnBannerStopSession:pressed {
+                background-color: #991b1b;
             }
         """)
         self.btn_banner_stop_session.clicked.connect(lambda: self.osm_view._stop_live_scan_session())
@@ -1244,43 +1275,46 @@ class MainWindow(QMainWindow):
         base_style = """
             font-weight: 600;
             font-size: 12px;
-            padding: 5px 12px;
+            padding: 0 14px;
             border-radius: 6px;
-            min-height: 28px;
+            min-height: 32px;
+            max-height: 32px;
         """
 
         if mode == "on_scan":
             self.btn_banner_toggle_ocr.setText("OCR: On Every Scan")
-            self.btn_banner_toggle_ocr.setIcon(get_svg_icon(SVG_OCR, "#ecfdf5", 14))
+            self.btn_banner_toggle_ocr.setIcon(get_svg_icon(SVG_OCR, "#ffffff", 14))
             self.btn_banner_toggle_ocr.setToolTip("Mode: On Sequence (Real-time page check after every scan). Click to switch to 'On Booklet Complete'.")
             self.btn_banner_toggle_ocr.setStyleSheet(f"""
                 QPushButton {{
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #065f46, stop:1 #047857);
-                    color: #ecfdf5;
-                    border: 1px solid #10b981;
+                    background-color: #0f766e;
+                    color: #ffffff;
+                    border: none;
                     {base_style}
                 }}
                 QPushButton:hover {{
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #047857, stop:1 #0f766e);
-                    border-color: #34d399;
-                    color: #ffffff;
+                    background-color: #0d655e;
+                }}
+                QPushButton:pressed {{
+                    background-color: #065f46;
                 }}
             """)
         elif mode == "after_booklet":
             self.btn_banner_toggle_ocr.setText("OCR: On Booklet Complete")
-            self.btn_banner_toggle_ocr.setIcon(get_svg_icon(SVG_AUDIT, "#eff6ff", 14))
+            self.btn_banner_toggle_ocr.setIcon(get_svg_icon(SVG_AUDIT, "#ffffff", 14))
             self.btn_banner_toggle_ocr.setToolTip("Mode: Batch Verification (Fast continuous scanning; sequence verified on completion). Click to turn OFF.")
             self.btn_banner_toggle_ocr.setStyleSheet(f"""
                 QPushButton {{
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1e40af, stop:1 #1d4ed8);
-                    color: #eff6ff;
-                    border: 1px solid #3b82f6;
+                    background-color: #2563eb;
+                    color: #ffffff;
+                    border: none;
                     {base_style}
                 }}
                 QPushButton:hover {{
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1d4ed8, stop:1 #2563eb);
-                    border-color: #60a5fa;
-                    color: #ffffff;
+                    background-color: #1d4ed8;
+                }}
+                QPushButton:pressed {{
+                    background-color: #1e40af;
                 }}
             """)
         else:
@@ -1290,14 +1324,17 @@ class MainWindow(QMainWindow):
             self.btn_banner_toggle_ocr.setStyleSheet(f"""
                 QPushButton {{
                     background-color: #ffffff;
-                    color: #4b5563;
-                    border: 1px solid #d1d5db;
+                    color: #475569;
+                    border: 1px solid #cbd5e1;
                     {base_style}
                 }}
                 QPushButton:hover {{
-                    background-color: #f0fdf4;
+                    background-color: #f8fafc;
+                    border-color: #0f766e;
                     color: #0f766e;
-                    border-color: #0d9488;
+                }}
+                QPushButton:pressed {{
+                    background-color: #f1f5f9;
                 }}
             """)
 
@@ -2262,9 +2299,12 @@ class MainWindow(QMainWindow):
         self.ocr_view.load_page(page_index)
 
     def _open_settings(self):
-        dlg = SettingsDialog(self.sdk_client, self.doc_manager, self)
-        dlg.settings_saved.connect(self._sync_settings_from_dialog)
-        dlg.exec()
+        if hasattr(self, "osm_view") and getattr(self, "settings_view", None):
+            self.osm_view.switch_to_page(self.settings_view)
+        else:
+            dlg = SettingsDialog(self.sdk_client, self.doc_manager, self)
+            dlg.settings_saved.connect(self._sync_settings_from_dialog)
+            dlg.exec()
 
     def play_scan_beep(self):
         """Plays scanner audio confirmation beep if enabled in settings."""
@@ -2576,12 +2616,15 @@ class MainWindow(QMainWindow):
                     self.osm_view.btn_nav_ocr.setVisible(can_ocr)
                 if hasattr(self.osm_view, "btn_nav_console"):
                     self.osm_view.btn_nav_console.setVisible(can_console)
+                can_manage_roles = auth_manager.has_any_permission("READ_ROLE", "READ_USER", "CREATE_USER") or is_admin_user
+                if hasattr(self.osm_view, "btn_nav_roles"):
+                    self.osm_view.btn_nav_roles.setVisible(can_manage_roles)
                 if hasattr(self.osm_view, "btn_nav_settings"):
                     self.osm_view.btn_nav_settings.setVisible(can_settings)
                 if hasattr(self.osm_view, "btn_nav_db_sync"):
                     self.osm_view.btn_nav_db_sync.setVisible(is_admin_user)
                 if hasattr(self.osm_view, "sec_system"):
-                    self.osm_view.sec_system.setVisible(can_settings or is_admin_user)
+                    self.osm_view.sec_system.setVisible(can_settings or is_admin_user or can_manage_roles)
 
         # Sidebar Controls Permission Enforcement
         can_export = auth_manager.has_permission("EXPORT_PDF") or can_gallery
@@ -2682,7 +2725,7 @@ class MainWindow(QMainWindow):
 
 
     def _open_user_menu(self):
-        """Displays user profile & role management dropdown menu (Strict Permission Filtering)."""
+        """Displays user profile & sign out dropdown menu (Strict 2 Options)."""
         menu = QMenu(self)
         menu.setStyleSheet("""
             QMenu {
@@ -2690,65 +2733,36 @@ class MainWindow(QMainWindow):
                 border: 1px solid #e2e8f0;
                 border-radius: 8px;
                 padding: 6px 0px;
-                font-size: 12px;
+                font-size: 13px;
                 color: #1e293b;
             }
             QMenu::item {
-                padding: 7px 20px 7px 12px;
-                border-radius: 4px;
+                padding: 8px 24px 8px 14px;
+                border-radius: 6px;
                 margin: 2px 6px;
             }
             QMenu::item:selected {
-                background-color: #f1f5f9;
+                background-color: #f0fdfa;
                 color: #0f766e;
-                font-weight: 500;
+                font-weight: 600;
             }
             QMenu::separator {
                 height: 1px;
                 background-color: #f1f5f9;
-                margin: 4px 0px;
+                margin: 4px 6px;
             }
         """)
 
-        # User Info Header Action
-        u = auth_manager.current_user or {}
-        u_name = u.get("Name", "User")
-        u_email = u.get("Email", "")
-        u_role = u.get("RoleName", "Operator")
-
-        action_info = menu.addAction(f"{u_name} ({u_role})")
-        action_info.setIcon(get_svg_icon(SVG_USER_SHIELD, "#0f766e", 14))
-        action_info.setEnabled(False)
-        if u_email:
-            action_email = menu.addAction(f"{u_email}")
-            action_email.setEnabled(False)
-        menu.addSeparator()
-
-        # Roles & Permissions Control Panel - ONLY show if permitted in DB
-        can_manage_roles = auth_manager.has_any_permission("READ_ROLE", "READ_USER", "CREATE_USER")
-        if can_manage_roles:
-            action_roles = menu.addAction("Roles & Permissions Manager...")
-            action_roles.setIcon(get_svg_icon(SVG_SHIELD_CHECK, "#0f766e", 14))
-            action_roles.triggered.connect(self._open_roles_permissions)
-
-        # Settings - ONLY show if permitted in DB
-        can_settings = auth_manager.has_permission("MANAGE_SETTINGS")
-        if can_settings:
-            action_settings = menu.addAction("Scanner & Storage Settings...")
-            action_settings.setIcon(get_svg_icon(SVG_SETTINGS, "#64748b", 14))
-            action_settings.triggered.connect(self._open_settings)
-
-        # Database Sync & Connection - ONLY show if Admin / Permitted
-        is_admin_user = auth_manager.is_admin() or auth_manager.has_permission("MANAGE_SETTINGS")
-        if is_admin_user:
-            action_db = menu.addAction("Database Sync & Connection...")
-            action_db.setIcon(get_svg_icon(SVG_DATABASE, "#0f766e", 14))
-            action_db.triggered.connect(self._open_database_sync)
+        # Option 1: User Profile
+        action_profile = menu.addAction("User Profile")
+        action_profile.setIcon(get_svg_icon(SVG_USER, "#0f766e", 15))
+        action_profile.triggered.connect(self._open_user_profile)
 
         menu.addSeparator()
 
-        # Logout Action
+        # Option 2: Sign Out / Switch User...
         action_logout = menu.addAction("Sign Out / Switch User...")
+        action_logout.setIcon(get_svg_icon(SVG_LOGOUT, "#dc2626", 15))
         action_logout.triggered.connect(self._logout)
 
         profile_w = getattr(self, "user_profile_widget", getattr(self, "btn_user_profile", self))
@@ -2758,18 +2772,31 @@ class MainWindow(QMainWindow):
         menu_pos.setX(right_x - menu_width)
         menu.exec(menu_pos)
 
+    def _open_user_profile(self):
+        """Navigates to the User Profile standalone page."""
+        if hasattr(self, "profile_view") and hasattr(self, "osm_view"):
+            if hasattr(self.profile_view, "refresh_profile"):
+                self.profile_view.refresh_profile()
+            self.osm_view.switch_to_page(self.profile_view)
 
     def _open_roles_permissions(self):
-        dlg = RolesPermissionsDialog(parent=self)
-        dlg.exec()
-        auth_manager.refresh_session()
-        self._apply_permissions()
+        """Navigates to the Roles & Permissions standalone page."""
+        if hasattr(self, "roles_view") and hasattr(self, "osm_view"):
+            self.osm_view.switch_to_page(self.roles_view)
+        else:
+            dlg = RolesPermissionsDialog(parent=self)
+            dlg.exec()
+            auth_manager.refresh_session()
+            self._apply_permissions()
 
     def _open_database_sync(self):
-        dlg = DatabaseSyncDialog(parent=self)
-        dlg.sync_completed.connect(self._on_database_synced)
-        dlg.connection_changed.connect(self._on_database_synced)
-        dlg.exec()
+        if hasattr(self, "osm_view") and getattr(self, "db_sync_view", None):
+            self.osm_view.switch_to_page(self.db_sync_view)
+        else:
+            dlg = DatabaseSyncDialog(parent=self)
+            dlg.sync_completed.connect(self._on_database_synced)
+            dlg.connection_changed.connect(self._on_database_synced)
+            dlg.exec()
 
     def _on_auto_sync_completed(self, result):
         """Invoked asynchronously by background auto-sync daemon when sync completes."""

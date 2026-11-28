@@ -27,6 +27,36 @@ def get_svg_icon(svg_str: str, color: str = "#0f766e", size: int = 20) -> QIcon:
     return icon
 
 
+def enable_adaptive_tab_icons(tab_widget, tab_svg_map: dict):
+    """
+    Dynamically swaps tab icons when active tab changes so that the active tab's icon
+    is rendered in pure white (#ffffff) for high contrast against the active dark teal
+    background (#0f766e), while unselected tabs use their default color (#0f766e).
+    
+    tab_svg_map: dict mapping tab_index (int) -> svg_str OR (svg_str, size) OR (svg_str, size, inactive_color, active_color)
+    """
+    def _update_icons(active_idx: int):
+        for idx, item in tab_svg_map.items():
+            if idx < 0 or idx >= tab_widget.count():
+                continue
+            if isinstance(item, tuple):
+                svg_str = item[0]
+                size = item[1] if len(item) > 1 else 16
+                inactive_color = item[2] if len(item) > 2 else "#0f766e"
+                active_color = item[3] if len(item) > 3 else "#ffffff"
+            else:
+                svg_str = item
+                size = 16
+                inactive_color = "#0f766e"
+                active_color = "#ffffff"
+
+            color = active_color if idx == active_idx else inactive_color
+            tab_widget.setTabIcon(idx, get_svg_icon(svg_str, color, size))
+
+    tab_widget.currentChanged.connect(_update_icons)
+    _update_icons(tab_widget.currentIndex())
+
+
 # =============================================================================
 # SVG Icon Definitions (24x24 viewBox, stroke-based, currentColor)
 # =============================================================================
@@ -222,6 +252,18 @@ SVG_EYE = """<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-w
   <circle cx="12" cy="12" r="3"></circle>
 </svg>"""
 
+# Eye Off / Hide
+SVG_EYE_OFF = """<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
+  <line x1="1" y1="23" x2="23" y2="1"></line>
+</svg>"""
+
+# Lock
+SVG_LOCK = """<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+  <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+</svg>"""
+
 # User / Avatar
 SVG_USER = """<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
   <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
@@ -307,4 +349,65 @@ SVG_INFO = """<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
   <circle cx="12" cy="12" r="10"></circle>
   <line x1="12" y1="16" x2="12" y2="12"></line>
   <line x1="12" y1="8" x2="12.01" y2="8"></line>
+</svg>"""
+
+# Zap / Lightning Bolt (Run OCR)
+SVG_ZAP = """<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+</svg>"""
+
+# Copy / Clipboard
+SVG_COPY = """<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+</svg>"""
+
+# Minus (Zoom Out)
+SVG_MINUS = """<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+  <line x1="5" y1="12" x2="19" y2="12"></line>
+</svg>"""
+
+# Maximize / Fit to View
+SVG_MAXIMIZE = """<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path>
+</svg>"""
+
+# Target / Accuracy
+SVG_TARGET = """<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="12" cy="12" r="10"></circle>
+  <circle cx="12" cy="12" r="6"></circle>
+  <circle cx="12" cy="12" r="2"></circle>
+</svg>"""
+
+# Clock / Timing
+SVG_CLOCK = """<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="12" cy="12" r="10"></circle>
+  <polyline points="12 6 12 12 16 14"></polyline>
+</svg>"""
+
+# CPU / Processor / Hardware
+SVG_CPU = """<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="4" y="4" width="16" height="16" rx="2" ry="2"></rect>
+  <rect x="9" y="9" width="6" height="6"></rect>
+  <line x1="9" y1="1" x2="9" y2="4"></line>
+  <line x1="15" y1="1" x2="15" y2="4"></line>
+  <line x1="9" y1="20" x2="9" y2="23"></line>
+  <line x1="15" y1="20" x2="15" y2="23"></line>
+  <line x1="20" y1="9" x2="23" y2="9"></line>
+  <line x1="20" y1="14" x2="23" y2="14"></line>
+  <line x1="1" y1="9" x2="4" y2="9"></line>
+  <line x1="1" y1="14" x2="4" y2="14"></line>
+</svg>"""
+
+# Compass / Deskew
+SVG_COMPASS = """<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="12" cy="12" r="10"></circle>
+  <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon>
+</svg>"""
+
+# Log out / Sign out
+SVG_LOGOUT = """<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+  <polyline points="16 17 21 12 16 7"></polyline>
+  <line x1="21" y1="12" x2="9" y2="12"></line>
 </svg>"""

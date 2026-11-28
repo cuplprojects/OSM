@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QGroupBox, QSpinBox, QCheckBox, QComboBox,
     QFileDialog, QMessageBox, QTabWidget, QWidget, QApplication,
-    QSlider
+    QSlider, QScrollArea, QFrame, QSizePolicy
 )
 
 from ..theme import theme_manager
@@ -17,31 +17,108 @@ from ..document_manager import DocumentManager
 from ..usb_button_service import USBButtonManager
 from services.machine_service import machine_service
 from czur_app.ui.icons import (
-    get_svg_icon, SVG_FOLDER, SVG_SETTINGS, SVG_LAYOUT, SVG_CONSOLE,
+    get_svg_icon, enable_adaptive_tab_icons, SVG_FOLDER, SVG_SETTINGS, SVG_LAYOUT, SVG_CONSOLE,
     SVG_CAMERA, SVG_DATABASE, SVG_CHECK, SVG_SAVE
 )
 
 
-class SettingsDialog(QDialog):
-    """Settings and preferences configuration modal."""
-    settings_saved = pyqtSignal()
+def _make_scrollable_tab(content_widget: QWidget) -> QScrollArea:
+    """Wraps tab content inside a transparent, resizable scroll area for responsive viewing."""
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+    if scroll.viewport():
+        scroll.viewport().setStyleSheet("background: transparent;")
+    scroll.setWidget(content_widget)
+    return scroll
 
-    def __init__(self, sdk_client: CZURSDKClient, doc_manager: DocumentManager = None, parent=None):
+
+class SettingsWidget(QWidget):
+    """
+    Settings and preferences configuration view.
+    Usable as a dedicated standalone page in OSM Scanner Studio or embedded in a modal dialog.
+    """
+    settings_saved = pyqtSignal()
+    cancelled = pyqtSignal()
+
+    def __init__(self, sdk_client: CZURSDKClient = None, doc_manager: DocumentManager = None, parent=None):
         super().__init__(parent)
-        self.sdk_client = sdk_client
-        self.doc_manager = doc_manager
+        self.sdk_client = sdk_client or CZURSDKClient()
+        self.doc_manager = doc_manager or DocumentManager()
         self._settings = QSettings("OSM", "CZUR_Scanner")
-        self.setWindowTitle("CZUR Scanner & Storage Settings")
-        self.setMinimumSize(580, 560)
+
+        self._learn_usb_mgr = None
+        self._is_learning_usb_btn = False
+        self._pending_usb_device_id = ""
+        self._pending_usb_hid_hex = ""
 
         self._setup_ui()
+        self._apply_theme_styles()
+        theme_manager.theme_changed.connect(lambda _: self._apply_theme_styles())
+
+    def _apply_theme_styles(self):
+        is_dark = theme_manager.is_dark
+        bg_card = "#1e293b" if is_dark else "#ffffff"
+        border_color = "#334155" if is_dark else "#e2e8f0"
+        text_primary = "#f8fafc" if is_dark else "#0f172a"
+        text_secondary = "#94a3b8" if is_dark else "#64748b"
+
+        self.setStyleSheet(f"""
+            #settingsHeaderCard {{
+                background-color: {bg_card};
+                border: 1px solid {border_color};
+                border-radius: 10px;
+            }}
+            #settingsHeaderCard QLabel {{
+                background-color: transparent;
+                border: none;
+            }}
+            #settingsHeaderTitle {{
+                font-size: 17px;
+                font-weight: 800;
+                color: {text_primary};
+            }}
+            #settingsHeaderSubtitle {{
+                font-size: 12px;
+                font-weight: 500;
+                color: {text_secondary};
+            }}
+        """)
 
     def _setup_ui(self):
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(16, 16, 16, 16)
         main_layout.setSpacing(14)
 
+        # Header Status Bar Card (matching Database Synchronization style)
+        self.hdr_card = QFrame()
+        self.hdr_card.setObjectName("settingsHeaderCard")
+        h_card_layout = QHBoxLayout(self.hdr_card)
+        h_card_layout.setContentsMargins(18, 14, 18, 14)
+        h_card_layout.setSpacing(14)
+
+        icon_lbl = QLabel()
+        icon_lbl.setObjectName("transparentLabel")
+        icon_lbl.setPixmap(get_svg_icon(SVG_SETTINGS, "#0f766e", 32).pixmap(32, 32))
+        h_card_layout.addWidget(icon_lbl)
+
+        title_box = QVBoxLayout()
+        title_box.setSpacing(2)
+        lbl_title = QLabel("CZUR Scanner & Storage Settings")
+        lbl_title.setObjectName("settingsHeaderTitle")
+        lbl_subtitle = QLabel("Configure SDK daemon connection, optical resolution (DPI), hardware triggers, illumination, and storage paths")
+        lbl_subtitle.setObjectName("settingsHeaderSubtitle")
+        title_box.addWidget(lbl_title)
+        title_box.addWidget(lbl_subtitle)
+        h_card_layout.addLayout(title_box)
+        h_card_layout.addStretch()
+
+        main_layout.addWidget(self.hdr_card)
+
         tabs = QTabWidget()
+        tabs.setObjectName("settingsTabs")
+        self.tabs = tabs
 
         # Tab 1: Storage & Save Locations
         tab_storage = QWidget()
@@ -76,7 +153,7 @@ class SettingsDialog(QDialog):
 
         storage_layout.addWidget(grp_save)
         storage_layout.addStretch()
-        tabs.addTab(tab_storage, get_svg_icon(SVG_FOLDER, "#0f766e", 16), "Storage & Paths")
+        tabs.addTab(_make_scrollable_tab(tab_storage), get_svg_icon(SVG_FOLDER, "#0f766e", 16), "Storage & Paths")
 
         # Tab: Appearance & Theme
         tab_appearance = QWidget()
@@ -111,7 +188,7 @@ class SettingsDialog(QDialog):
 
         app_layout.addWidget(grp_theme)
         app_layout.addStretch()
-        tabs.addTab(tab_appearance, get_svg_icon(SVG_LAYOUT, "#0f766e", 16), "Appearance")
+        tabs.addTab(_make_scrollable_tab(tab_appearance), get_svg_icon(SVG_LAYOUT, "#0f766e", 16), "Appearance")
 
         # Tab: DPI, Quality & Brightness Settings
         tab_quality = QWidget()
@@ -171,6 +248,8 @@ class SettingsDialog(QDialog):
         self.spin_quality.setRange(50, 100)
         self.spin_quality.setValue(saved_qual)
         self.spin_quality.setSuffix(" %")
+        self.spin_quality.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_quality.setFixedSize(76, 32)
 
         self.slider_quality.valueChanged.connect(self.spin_quality.setValue)
         self.spin_quality.valueChanged.connect(self.slider_quality.setValue)
@@ -208,6 +287,8 @@ class SettingsDialog(QDialog):
         self.spin_brightness = QSpinBox()
         self.spin_brightness.setRange(-100, 100)
         self.spin_brightness.setValue(saved_bright)
+        self.spin_brightness.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_brightness.setFixedSize(76, 32)
 
         self.slider_brightness.valueChanged.connect(self.spin_brightness.setValue)
         self.spin_brightness.valueChanged.connect(self.slider_brightness.setValue)
@@ -223,7 +304,7 @@ class SettingsDialog(QDialog):
         quality_layout.addWidget(grp_bright)
         quality_layout.addStretch()
 
-        tabs.addTab(tab_quality, get_svg_icon(SVG_SETTINGS, "#0f766e", 16), "Quality & Brightness")
+        tabs.addTab(_make_scrollable_tab(tab_quality), get_svg_icon(SVG_SETTINGS, "#0f766e", 16), "Quality & Brightness")
 
         # Tab 2: SDK Daemon & Connection
         tab_sdk = QWidget()
@@ -239,17 +320,24 @@ class SettingsDialog(QDialog):
         conn_layout.addLayout(h1)
 
         h2 = QHBoxLayout()
+        h2.setSpacing(10)
         h2.addWidget(QLabel("Command WS Port:"))
         self.cmd_port_input = QSpinBox()
         self.cmd_port_input.setRange(1000, 65535)
         self.cmd_port_input.setValue(self.sdk_client.cmd_port)
+        self.cmd_port_input.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.cmd_port_input.setFixedSize(96, 32)
         h2.addWidget(self.cmd_port_input)
 
+        h2.addSpacing(20)
         h2.addWidget(QLabel("Video WS Port:"))
         self.video_port_input = QSpinBox()
         self.video_port_input.setRange(1000, 65535)
         self.video_port_input.setValue(self.sdk_client.video_port)
+        self.video_port_input.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.video_port_input.setFixedSize(96, 32)
         h2.addWidget(self.video_port_input)
+        h2.addStretch()
         conn_layout.addLayout(h2)
 
         sdk_layout.addWidget(grp_conn)
@@ -267,7 +355,7 @@ class SettingsDialog(QDialog):
 
         sdk_layout.addWidget(grp_auth)
         sdk_layout.addStretch()
-        tabs.addTab(tab_sdk, get_svg_icon(SVG_CONSOLE, "#0f766e", 16), "SDK & Connection")
+        tabs.addTab(_make_scrollable_tab(tab_sdk), get_svg_icon(SVG_CONSOLE, "#0f766e", 16), "SDK & Connection")
 
         # Tab 3: Scanning & Hardware Controls
         tab_scan = QWidget()
@@ -285,8 +373,11 @@ class SettingsDialog(QDialog):
         self.spin_interval = QSpinBox()
         self.spin_interval.setRange(2, 30)
         self.spin_interval.setValue(4)
+        self.spin_interval.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_interval.setFixedSize(76, 32)
         h_timer.addWidget(self.chk_timer_scan)
         h_timer.addWidget(self.spin_interval)
+        h_timer.addStretch()
         trig_layout.addLayout(h_timer)
 
         scan_layout.addWidget(grp_trigger)
@@ -357,6 +448,8 @@ class SettingsDialog(QDialog):
         self.spin_usb_btn_cooldown.setRange(150, 3000)
         self.spin_usb_btn_cooldown.setSingleStep(50)
         self.spin_usb_btn_cooldown.setValue(int(self._settings.value("usb_button_cooldown_ms", 800)))
+        self.spin_usb_btn_cooldown.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_usb_btn_cooldown.setFixedSize(84, 32)
         h_usb_opts.addWidget(self.spin_usb_btn_cooldown)
         usb_btn_layout.addLayout(h_usb_opts)
 
@@ -372,7 +465,10 @@ class SettingsDialog(QDialog):
         self.spin_cam_idx = QSpinBox()
         self.spin_cam_idx.setRange(0, 10)
         self.spin_cam_idx.setValue(0)
+        self.spin_cam_idx.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_cam_idx.setFixedSize(76, 32)
         h_cam.addWidget(self.spin_cam_idx)
+        h_cam.addStretch()
         cam_layout.addLayout(h_cam)
 
         scan_layout.addWidget(grp_camera)
@@ -396,7 +492,10 @@ class SettingsDialog(QDialog):
         self.spin_min_brightness.setRange(5, 75)
         self.spin_min_brightness.setValue(int(saved_thresh))
         self.spin_min_brightness.setSuffix(" %")
+        self.spin_min_brightness.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_min_brightness.setFixedSize(76, 32)
         h_bright.addWidget(self.spin_min_brightness)
+        h_bright.addStretch()
         illum_layout.addLayout(h_bright)
 
         # 3. Auto-rotation based on template positions
@@ -432,7 +531,7 @@ class SettingsDialog(QDialog):
 
         scan_layout.addWidget(grp_illum)
         scan_layout.addStretch()
-        tabs.addTab(tab_scan, get_svg_icon(SVG_CAMERA, "#0f766e", 16), "Scanning & Camera")
+        tabs.addTab(_make_scrollable_tab(tab_scan), get_svg_icon(SVG_CAMERA, "#0f766e", 16), "Scanning & Camera")
 
         # Tab 4: Machine Identity & Registration
         tab_machine = QWidget()
@@ -486,22 +585,36 @@ class SettingsDialog(QDialog):
 
         mach_layout.addWidget(grp_mach)
         mach_layout.addStretch()
-        tabs.addTab(tab_machine, get_svg_icon(SVG_DATABASE, "#0f766e", 16), "Machine Identity")
+        tabs.addTab(_make_scrollable_tab(tab_machine), get_svg_icon(SVG_DATABASE, "#0f766e", 16), "Machine Identity")
 
-        main_layout.addWidget(tabs)
+        main_layout.addWidget(tabs, 1)
 
-        # Dialog Buttons
+        enable_adaptive_tab_icons(self.tabs, {
+            0: (SVG_FOLDER, 16),
+            1: (SVG_LAYOUT, 16),
+            2: (SVG_SETTINGS, 16),
+            3: (SVG_CONSOLE, 16),
+            4: (SVG_CAMERA, 16),
+            5: (SVG_DATABASE, 16)
+        })
+
+        # Dialog / Page Buttons
         btn_box = QHBoxLayout()
+        btn_box.setSpacing(10)
         btn_box.addStretch()
 
-        btn_cancel = QPushButton("Cancel")
-        btn_cancel.clicked.connect(self.reject)
-        btn_box.addWidget(btn_cancel)
+        self.btn_cancel = QPushButton("Cancel")
+        self.btn_cancel.setFixedSize(110, 36)
+        self.btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_cancel.clicked.connect(self._cancel_settings)
+        btn_box.addWidget(self.btn_cancel)
 
-        btn_save = QPushButton("Save & Apply")
-        btn_save.setObjectName("primaryButton")
-        btn_save.clicked.connect(self._save_settings)
-        btn_box.addWidget(btn_save)
+        self.btn_save = QPushButton("Save & Apply")
+        self.btn_save.setObjectName("primaryButton")
+        self.btn_save.setFixedSize(130, 36)
+        self.btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_save.clicked.connect(self._save_settings)
+        btn_box.addWidget(self.btn_save)
 
         main_layout.addLayout(btn_box)
 
@@ -574,9 +687,79 @@ class SettingsDialog(QDialog):
         self.combo_usb_btn_key.setCurrentText("F12")
         self.lbl_usb_btn_status.setText("Bound USB Device: Any matching USB button / CZUR hardware button")
 
-    def reject(self):
+    def _cancel_settings(self):
         self._stop_usb_button_learn()
-        super().reject()
+        self._reload_settings()
+        self.cancelled.emit()
+
+    def hideEvent(self, event):
+        self._stop_usb_button_learn()
+        super().hideEvent(event)
+
+    def closeEvent(self, event):
+        self._stop_usb_button_learn()
+        super().closeEvent(event)
+
+    def _reload_settings(self):
+        """Reloads form controls from current QSettings and runtime state."""
+        current_dir = self.doc_manager.workspace_dir if self.doc_manager else ""
+        self.txt_storage_path.setText(current_dir)
+
+        curr_idx = 0 if theme_manager.is_dark else 1
+        self.combo_theme.setCurrentIndex(curr_idx)
+
+        saved_dpi = int(self._settings.value("scan_dpi", 300))
+        idx_dpi = self.combo_dpi.findData(saved_dpi)
+        self.combo_dpi.setCurrentIndex(idx_dpi if idx_dpi != -1 else 2)
+
+        saved_qual = int(self._settings.value("image_quality", 90))
+        self.slider_quality.setValue(saved_qual)
+        self.spin_quality.setValue(saved_qual)
+
+        saved_bright = int(self._settings.value("image_brightness", 0))
+        self.slider_brightness.setValue(saved_bright)
+        self.spin_brightness.setValue(saved_bright)
+
+        if self.sdk_client:
+            self.host_input.setText(self.sdk_client.host)
+            self.cmd_port_input.setValue(self.sdk_client.cmd_port)
+            self.video_port_input.setValue(self.sdk_client.video_port)
+            self.token_input.setText(self.sdk_client.api_token or "")
+
+        saved_usb_enabled = bool(int(self._settings.value("usb_button_enabled", 1)))
+        self.chk_usb_btn_enabled.setChecked(saved_usb_enabled)
+
+        saved_key = str(self._settings.value("usb_button_key", "F12") or "F12")
+        if self.combo_usb_btn_key.findText(saved_key) == -1:
+            self.combo_usb_btn_key.addItem(saved_key)
+        self.combo_usb_btn_key.setCurrentText(saved_key)
+
+        saved_dev_id = str(self._settings.value("usb_button_device_id", "") or "")
+        saved_hid_hex = str(self._settings.value("usb_button_hid_hex", "") or "")
+        self._pending_usb_device_id = saved_dev_id
+        self._pending_usb_hid_hex = saved_hid_hex
+        self.lbl_usb_btn_status.setText(
+            f"Bound USB Device: {saved_dev_id[:55]}..." if len(saved_dev_id) > 55
+            else (f"Bound USB Device: {saved_dev_id}" if saved_dev_id else "Bound USB Device: Any matching USB button / CZUR hardware button")
+        )
+
+        saved_def_keys = bool(int(self._settings.value("usb_button_default_keys", 1)))
+        self.chk_usb_btn_default_keys.setChecked(saved_def_keys)
+
+        saved_global = bool(int(self._settings.value("usb_button_global", 0)))
+        self.chk_usb_btn_global.setChecked(saved_global)
+
+        self.spin_usb_btn_cooldown.setValue(int(self._settings.value("usb_button_cooldown_ms", 800)))
+
+        self.chk_block_low_light.setChecked(bool(int(self._settings.value("block_low_light", 1))))
+        self.spin_min_brightness.setValue(int(float(self._settings.value("min_brightness_threshold", 22.0))))
+        self.chk_auto_rotate_template.setChecked(bool(int(self._settings.value("auto_rotate_template", 0))))
+
+        saved_orient = str(self._settings.value("scan_orientation", "landscape")).lower()
+        idx_or = self.combo_orientation.findData(saved_orient)
+        self.combo_orientation.setCurrentIndex(idx_or if idx_or != -1 else 0)
+
+        self.chk_play_beep.setChecked(bool(int(self._settings.value("play_scan_beep", 1))))
 
     def _on_theme_selection_changed(self, index: int):
         theme_val = self.combo_theme.itemData(index)
@@ -634,5 +817,41 @@ class SettingsDialog(QDialog):
             self.doc_manager.brightness = brightness_val
 
         self.settings_saved.emit()
+        QMessageBox.information(self, "Settings Saved", "Scanner and system settings have been successfully saved and applied.")
+
+
+class SettingsDialog(QDialog):
+    """Settings and preferences configuration modal (wrapper for backward compatibility)."""
+    settings_saved = pyqtSignal()
+
+    def __init__(self, sdk_client: CZURSDKClient = None, doc_manager: DocumentManager = None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("CZUR Scanner & Storage Settings")
+        self.setMinimumSize(700, 650)
+        self.resize(780, 700)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(0)
+
+        self.settings_widget = SettingsWidget(sdk_client, doc_manager, parent=self)
+        self.settings_widget.settings_saved.connect(self._on_saved)
+        self.settings_widget.cancelled.connect(self.reject)
+        layout.addWidget(self.settings_widget, 1)
+
+    def _on_saved(self):
+        self.settings_saved.emit()
         self.accept()
+
+    @property
+    def sdk_client(self):
+        return self.settings_widget.sdk_client
+
+    @property
+    def doc_manager(self):
+        return self.settings_widget.doc_manager
+
+    def reject(self):
+        self.settings_widget._stop_usb_button_learn()
+        super().reject()
 

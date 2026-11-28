@@ -86,11 +86,18 @@ class TablePaginationWidget(QFrame):
             }}
             QLineEdit {{
                 background-color: #ffffff;
-                border: 1px solid #e5e7eb;
+                border: 1px solid #cbd5e1;
                 border-radius: 6px;
+                padding: 0px 2px;
+                margin: 0px;
+                min-height: 24px;
+                max-height: 25px;
                 font-size: 11px;
                 font-weight: 700;
                 color: #111827;
+            }}
+            QLineEdit:hover {{
+                border-color: #94a3b8;
             }}
             QLineEdit:focus {{
                 border: 1.5px solid #0f766e;
@@ -146,7 +153,28 @@ class TablePaginationWidget(QFrame):
         layout.addWidget(self.lbl_goto)
 
         self.txt_goto = QLineEdit()
-        self.txt_goto.setFixedSize(36, 26)
+        self.txt_goto.setObjectName("txtGotoPage")
+        self.txt_goto.setFixedSize(36, 25)
+        self.txt_goto.setStyleSheet("""
+            QLineEdit#txtGotoPage {
+                background-color: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 0px 2px;
+                margin: 0px;
+                min-height: 24px;
+                max-height: 25px;
+                font-size: 11px;
+                font-weight: 700;
+                color: #111827;
+            }
+            QLineEdit#txtGotoPage:hover {
+                border-color: #94a3b8;
+            }
+            QLineEdit#txtGotoPage:focus {
+                border: 1.5px solid #0f766e;
+            }
+        """)
         self.txt_goto.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.txt_goto.setValidator(QIntValidator(1, 99999, self))
         self.txt_goto.returnPressed.connect(self._on_goto_submitted)

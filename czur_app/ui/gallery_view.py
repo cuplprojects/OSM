@@ -11,7 +11,7 @@ from PyQt6.QtGui import QPixmap, QIcon, QImage, QPainter, QColor, QFont
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QListWidget, QListWidgetItem, QComboBox, QSplitter, QScrollArea,
-    QMessageBox, QButtonGroup, QRadioButton, QFrame
+    QMessageBox, QButtonGroup, QRadioButton, QFrame, QDialog
 )
 
 from ..theme import theme_manager
@@ -135,33 +135,111 @@ class GalleryReviewWidget(QWidget):
         top_bar = QHBoxLayout()
         top_bar.setSpacing(8)
 
+        # Standard button styles matching application design system
+        style_outline_btn = """
+            QPushButton {
+                background-color: #ffffff;
+                color: #334155;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                font-size: 11.5px;
+                font-weight: 600;
+                padding: 0 12px;
+                min-height: 32px;
+                max-height: 32px;
+            }
+            QPushButton:hover {
+                background-color: #f8fafc;
+                border-color: #94a3b8;
+            }
+            QPushButton:pressed {
+                background-color: #f1f5f9;
+            }
+            QPushButton:disabled {
+                color: #94a3b8;
+                border-color: #e2e8f0;
+                background-color: #f8fafc;
+            }
+        """
+
+        style_danger_btn = """
+            QPushButton {
+                background-color: #ef4444;
+                color: #ffffff;
+                border: none;
+                border-radius: 6px;
+                font-size: 11.5px;
+                font-weight: 600;
+                padding: 0 14px;
+                min-height: 32px;
+                max-height: 32px;
+            }
+            QPushButton:hover {
+                background-color: #dc2626;
+            }
+            QPushButton:pressed {
+                background-color: #b91c1c;
+            }
+        """
+
+        style_primary_btn = """
+            QPushButton {
+                background-color: #0f766e;
+                color: #ffffff;
+                border: none;
+                border-radius: 6px;
+                font-size: 11.5px;
+                font-weight: 600;
+                padding: 0 14px;
+                min-height: 32px;
+                max-height: 32px;
+            }
+            QPushButton:hover {
+                background-color: #0d655e;
+            }
+            QPushButton:pressed {
+                background-color: #0b534d;
+            }
+        """
+
         self.page_info_lbl = QLabel("Page: -- / --")
         self.page_info_lbl.setObjectName("brandTitle")
+        self.page_info_lbl.setStyleSheet("font-size: 13px; color: #0f766e; font-weight: bold;")
         top_bar.addWidget(self.page_info_lbl)
 
-        top_bar.addSpacing(20)
+        top_bar.addSpacing(16)
 
         # Rotate Buttons
         self.btn_rot_left = QPushButton("Rotate Left")
+        self.btn_rot_left.setFixedHeight(32)
+        self.btn_rot_left.setStyleSheet(style_outline_btn)
+        self.btn_rot_left.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_rot_left.clicked.connect(lambda: self._rotate_current(270))
         top_bar.addWidget(self.btn_rot_left)
 
         self.btn_rot_right = QPushButton("Rotate Right")
+        self.btn_rot_right.setFixedHeight(32)
+        self.btn_rot_right.setStyleSheet(style_outline_btn)
+        self.btn_rot_right.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_rot_right.clicked.connect(lambda: self._rotate_current(90))
         top_bar.addWidget(self.btn_rot_right)
 
         # Delete Page
         self.btn_delete = QPushButton("Delete")
-        self.btn_delete.setObjectName("dangerButton")
+        self.btn_delete.setFixedHeight(32)
+        self.btn_delete.setStyleSheet(style_danger_btn)
+        self.btn_delete.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_delete.clicked.connect(self._delete_current)
         top_bar.addWidget(self.btn_delete)
 
         top_bar.addSpacing(14)
 
-        # Zoom Controls
+        # Zoom Controls (with ample width and padding so text never clips)
         self.btn_zoom_out = QPushButton("Zoom -")
         self.btn_zoom_out.setToolTip("Zoom Out (or scroll wheel down)")
-        self.btn_zoom_out.setFixedSize(60, 32)
+        self.btn_zoom_out.setFixedHeight(32)
+        self.btn_zoom_out.setMinimumWidth(75)
+        self.btn_zoom_out.setStyleSheet(style_outline_btn)
         self.btn_zoom_out.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_zoom_out.clicked.connect(lambda: self.viewer.zoom_out())
         top_bar.addWidget(self.btn_zoom_out)
@@ -169,12 +247,15 @@ class GalleryReviewWidget(QWidget):
         self.lbl_zoom = QLabel("100%")
         self.lbl_zoom.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_zoom.setFixedWidth(50)
-        self.lbl_zoom.setStyleSheet("font-weight: 600; font-size: 11px; color: #0f766e;")
+        self.lbl_zoom.setFixedHeight(32)
+        self.lbl_zoom.setStyleSheet("font-weight: 600; font-size: 11.5px; color: #0f766e;")
         top_bar.addWidget(self.lbl_zoom)
 
         self.btn_zoom_in = QPushButton("Zoom +")
         self.btn_zoom_in.setToolTip("Zoom In (or scroll wheel up)")
-        self.btn_zoom_in.setFixedSize(60, 32)
+        self.btn_zoom_in.setFixedHeight(32)
+        self.btn_zoom_in.setMinimumWidth(75)
+        self.btn_zoom_in.setStyleSheet(style_outline_btn)
         self.btn_zoom_in.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_zoom_in.clicked.connect(lambda: self.viewer.zoom_in())
         top_bar.addWidget(self.btn_zoom_in)
@@ -182,6 +263,8 @@ class GalleryReviewWidget(QWidget):
         self.btn_zoom_fit = QPushButton("Fit")
         self.btn_zoom_fit.setToolTip("Reset Zoom to 100% Fit (or double click)")
         self.btn_zoom_fit.setFixedHeight(32)
+        self.btn_zoom_fit.setMinimumWidth(50)
+        self.btn_zoom_fit.setStyleSheet(style_outline_btn)
         self.btn_zoom_fit.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_zoom_fit.clicked.connect(lambda: self.viewer.reset_zoom())
         top_bar.addWidget(self.btn_zoom_fit)
@@ -190,20 +273,27 @@ class GalleryReviewWidget(QWidget):
 
         # OCR & Export Shortcuts
         self.btn_open_folder = QPushButton("Open Scan Folder")
-        self.btn_open_folder.setIcon(get_svg_icon(SVG_FOLDER, "#0f766e", 16))
+        self.btn_open_folder.setIcon(get_svg_icon(SVG_FOLDER, "#0f766e", 15))
+        self.btn_open_folder.setIconSize(QSize(15, 15))
+        self.btn_open_folder.setFixedHeight(32)
+        self.btn_open_folder.setStyleSheet(style_outline_btn)
         self.btn_open_folder.setToolTip("Open the scanned images directory in File Explorer")
         self.btn_open_folder.clicked.connect(self._open_scan_folder)
         top_bar.addWidget(self.btn_open_folder)
 
         self.btn_ocr = QPushButton("Extract OCR Text")
-        self.btn_ocr.setIcon(get_svg_icon(SVG_OCR, "#ffffff", 16))
-        self.btn_ocr.setObjectName("infoButton")
+        self.btn_ocr.setIcon(get_svg_icon(SVG_OCR, "#ffffff", 15))
+        self.btn_ocr.setIconSize(QSize(15, 15))
+        self.btn_ocr.setFixedHeight(32)
+        self.btn_ocr.setStyleSheet(style_primary_btn)
         self.btn_ocr.clicked.connect(self._on_ocr_clicked)
         top_bar.addWidget(self.btn_ocr)
 
         self.btn_export = QPushButton("Export Document")
-        self.btn_export.setIcon(get_svg_icon(SVG_AUDIT, "#ffffff", 16))
-        self.btn_export.setObjectName("primaryButton")
+        self.btn_export.setIcon(get_svg_icon(SVG_AUDIT, "#ffffff", 15))
+        self.btn_export.setIconSize(QSize(15, 15))
+        self.btn_export.setFixedHeight(32)
+        self.btn_export.setStyleSheet(style_primary_btn)
         self.btn_export.clicked.connect(lambda: self.export_requested.emit())
         top_bar.addWidget(self.btn_export)
 

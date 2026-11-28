@@ -62,6 +62,7 @@ class WebPageHeaderWidget(QFrame):
         subtitle: str = "Structure and manage examination sections, question breakdown, and allocations",
         title_icon: str = SVG_FILE_TEXT,
         active_tab_id: str = "papers",
+        show_nav_tabs: bool = False,
         parent: Optional[QWidget] = None
     ):
         super().__init__(parent)
@@ -69,6 +70,7 @@ class WebPageHeaderWidget(QFrame):
         self.subtitle_text = subtitle
         self.title_icon = title_icon
         self.active_tab_id = active_tab_id
+        self.show_nav_tabs = show_nav_tabs
         self._project_list: List[Dict[str, Any]] = []
         self._current_project_id: Optional[int] = None
         self._current_project_name: str = "End Semester Examination Nov 2026"
@@ -217,67 +219,71 @@ class WebPageHeaderWidget(QFrame):
         layout.addStretch()
 
         # -------------------------------------------------------------
-        # Right: Modern Tab Switcher Pill Group (Matching Web)
+        # Right: Modern Tab Switcher Pill Group (or Read-Only Pill if show_nav_tabs is False)
         # -------------------------------------------------------------
-        tab_group_frame = QFrame()
-        tab_group_frame.setStyleSheet("""
-            background-color: #ffffff;
-            border: 1px solid #e2e8e6;
-            border-radius: 10px;
-            padding: 2px;
-        """)
-        tab_group_layout = QHBoxLayout(tab_group_frame)
-        tab_group_layout.setContentsMargins(4, 3, 4, 3)
-        tab_group_layout.setSpacing(4)
+        if self.show_nav_tabs:
+            tab_group_frame = QFrame()
+            tab_group_frame.setStyleSheet("""
+                background-color: #ffffff;
+                border: 1px solid #e2e8e6;
+                border-radius: 10px;
+                padding: 2px;
+            """)
+            tab_group_layout = QHBoxLayout(tab_group_frame)
+            tab_group_layout.setContentsMargins(4, 3, 4, 3)
+            tab_group_layout.setSpacing(4)
 
-        tabs_spec = [
-            ("dashboard", "DASHBOARD", SVG_DASHBOARD),
-            ("papers", "PAPERS && SECTIONS", SVG_FILE_TEXT),
-            ("allocations", "SCRIPT ALLOCATIONS", SVG_FOLDER)
-        ]
+            tabs_spec = [
+                ("dashboard", "DASHBOARD", SVG_DASHBOARD),
+                ("papers", "PAPERS && SECTIONS", SVG_FILE_TEXT),
+                ("allocations", "SCRIPT ALLOCATIONS", SVG_FOLDER)
+            ]
 
-        self.tab_buttons: Dict[str, QPushButton] = {}
-        for tab_id, tab_label, tab_svg in tabs_spec:
-            btn = QPushButton(f"  {tab_label}")
-            btn.setIcon(get_svg_icon(tab_svg, "#0f766e" if tab_id == self.active_tab_id else "#64748b", 13))
-            btn.setFixedHeight(28)
-            btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-            is_active = (tab_id == self.active_tab_id)
-            if is_active:
-                btn.setStyleSheet("""
-                    QPushButton {
-                        background-color: #0f766e;
-                        color: #ffffff;
-                        font-weight: 900;
-                        font-size: 10px;
-                        padding: 4px 12px;
-                        border: none;
-                        border-radius: 6px;
-                        letter-spacing: 0.5px;
-                    }
-                """)
-            else:
-                btn.setStyleSheet("""
-                    QPushButton {
-                        background-color: transparent;
-                        color: #64748b;
-                        font-weight: 800;
-                        font-size: 10px;
-                        padding: 4px 12px;
-                        border: none;
-                        border-radius: 6px;
-                        letter-spacing: 0.5px;
-                    }
-                    QPushButton:hover {
-                        background-color: #e2e8f0;
-                        color: #0f172a;
-                    }
-                """)
-            btn.clicked.connect(lambda _, tid=tab_id: self.tab_clicked.emit(tid))
-            self.tab_buttons[tab_id] = btn
-            tab_group_layout.addWidget(btn)
+            self.tab_buttons: Dict[str, QPushButton] = {}
+            for tab_id, tab_label, tab_svg in tabs_spec:
+                btn = QPushButton(f"  {tab_label}")
+                btn.setIcon(get_svg_icon(tab_svg, "#0f766e" if tab_id == self.active_tab_id else "#64748b", 13))
+                btn.setFixedHeight(28)
+                btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+                is_active = (tab_id == self.active_tab_id)
+                if is_active:
+                    btn.setStyleSheet("""
+                        QPushButton {
+                            background-color: #0f766e;
+                            color: #ffffff;
+                            font-weight: 900;
+                            font-size: 10px;
+                            padding: 4px 12px;
+                            border: none;
+                            border-radius: 6px;
+                            letter-spacing: 0.5px;
+                        }
+                    """)
+                else:
+                    btn.setStyleSheet("""
+                        QPushButton {
+                            background-color: transparent;
+                            color: #64748b;
+                            font-weight: 800;
+                            font-size: 10px;
+                            padding: 4px 12px;
+                            border: none;
+                            border-radius: 6px;
+                            letter-spacing: 0.5px;
+                        }
+                        QPushButton:hover {
+                            background-color: #e2e8f0;
+                            color: #0f172a;
+                        }
+                    """)
+                btn.clicked.connect(lambda _, tid=tab_id: self.tab_clicked.emit(tid))
+                self.tab_buttons[tab_id] = btn
+                tab_group_layout.addWidget(btn)
 
-        layout.addWidget(tab_group_frame)
+            layout.addWidget(tab_group_frame)
+        else:
+            # Clean header with no badges or read-only text
+            pass
 
     def set_projects(self, projects: List[Dict[str, Any]], active_id: Optional[int] = None):
         """Populates the project dropdown selector."""
@@ -314,21 +320,24 @@ class WebPageHeaderWidget(QFrame):
 class WebSubTabToolbar(QWidget):
     """
     Sub-Tabs and Action Toolbar matching the web version:
-    - Left: Sub-tabs with teal active indicator (Papers & Sections, Import, Bulk QP, Examiner)
-    - Right: Search input, Column Selector dropdown, and Action button (+ ADD PAPER)
+    - Left: Sub-tabs with teal active indicator or Read-Only specification label
+    - Right: Search input, Column Selector dropdown, and Action button or Refresh button
     """
     sub_tab_changed = pyqtSignal(str)
     search_changed = pyqtSignal(str)
     action_clicked = pyqtSignal()
+    refresh_clicked = pyqtSignal()
 
     def __init__(
         self,
         sub_tabs: Optional[List[tuple]] = None,
         search_placeholder: str = "Search papers...",
         action_button_text: str = "+ ADD PAPER",
+        read_only: bool = True,
         parent: Optional[QWidget] = None
     ):
         super().__init__(parent)
+        self.read_only = read_only
         self.sub_tabs = sub_tabs or [
             ("papers_sections", "Papers && Sections", SVG_FILE_TEXT),
             ("import_project", "Import from Project", SVG_IMPORT),
@@ -346,6 +355,77 @@ class WebSubTabToolbar(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(12)
+
+        if self.read_only:
+            # ---------------------------------------------------------
+            # Left: Clean Section Title
+            # ---------------------------------------------------------
+            left_layout = QHBoxLayout()
+            left_layout.setSpacing(10)
+
+            lbl_title = QLabel("Examination Papers & Section Details")
+            lbl_title.setStyleSheet("font-size: 14px; font-weight: 800; color: #0f172a;")
+            left_layout.addWidget(lbl_title)
+
+            layout.addLayout(left_layout)
+            layout.addStretch()
+
+            # ---------------------------------------------------------
+            # Right: Search Box + Refresh Button
+            # ---------------------------------------------------------
+            tools_layout = QHBoxLayout()
+            tools_layout.setSpacing(8)
+
+            # Search Input
+            self.txt_search = QLineEdit()
+            self.txt_search.setPlaceholderText("Search papers by code, subject, name...")
+            self.txt_search.setFixedWidth(280)
+            self.txt_search.setFixedHeight(34)
+            self.txt_search.setStyleSheet("""
+                QLineEdit {
+                    background-color: #ffffff;
+                    border: 1px solid #e2e8f0;
+                    border-radius: 8px;
+                    padding: 4px 10px 4px 28px;
+                    font-size: 12px;
+                    color: #0f172a;
+                }
+                QLineEdit:focus {
+                    background-color: #ffffff;
+                    border-color: #0f766e;
+                }
+            """)
+            self.lbl_search_icon = QLabel(self.txt_search)
+            self.lbl_search_icon.setPixmap(get_svg_icon(SVG_SEARCH, "#94a3b8", 14).pixmap(14, 14))
+            self.lbl_search_icon.move(8, 9)
+            self.txt_search.textChanged.connect(self.search_changed.emit)
+            tools_layout.addWidget(self.txt_search)
+
+            # Refresh Button
+            self.btn_refresh = QPushButton(" Refresh")
+            self.btn_refresh.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 13))
+            self.btn_refresh.setFixedHeight(34)
+            self.btn_refresh.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            self.btn_refresh.setStyleSheet("""
+                QPushButton {
+                    background-color: #ffffff;
+                    border: 1px solid #e2e8f0;
+                    border-radius: 8px;
+                    padding: 4px 14px;
+                    font-weight: 700;
+                    font-size: 11.5px;
+                    color: #0f766e;
+                }
+                QPushButton:hover {
+                    background-color: #f0fdf4;
+                    border-color: #0f766e;
+                }
+            """)
+            self.btn_refresh.clicked.connect(self.refresh_clicked.emit)
+            tools_layout.addWidget(self.btn_refresh)
+
+            layout.addLayout(tools_layout)
+            return
 
         # -------------------------------------------------------------
         # Left: Horizontal Sub-Tabs
@@ -438,7 +518,7 @@ class WebSubTabToolbar(QWidget):
                 letter-spacing: 0.5px;
             }
             QPushButton:hover {
-                background-color: #0d9488;
+                background-color: #0d655e;
             }
         """)
         self.btn_action.clicked.connect(self.action_clicked.emit)
