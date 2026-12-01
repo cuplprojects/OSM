@@ -44,6 +44,14 @@ except ImportError:
     cv2 = None
     np = None
 
+try:
+    from ..device_utils import is_dummy_or_standby_frame
+except ImportError:
+    try:
+        from device_utils import is_dummy_or_standby_frame
+    except ImportError:
+        def is_dummy_or_standby_frame(f): return False
+
 from database.connection import get_db_connection
 from services.barcode_reader import BarcodeReader
 from services.page_number_validator import PageNumberValidator
@@ -831,8 +839,13 @@ class TemplateLiveScanDialog(QDialog):
         if raw_frame is None and self.main_window:
             raw_frame = getattr(self.main_window, "last_frame_raw", None) or getattr(self.main_window, "last_valid_frame_raw", None)
 
-        if raw_frame is None or (hasattr(raw_frame, "size") and raw_frame.size == 0):
-            QMessageBox.warning(self, "No Camera Frame", "No active camera frame received from scanner.\nPlease ensure the camera is connected and illuminated.")
+        if (
+            raw_frame is None
+            or (hasattr(raw_frame, "size") and raw_frame.size == 0)
+            or is_dummy_or_standby_frame(raw_frame)
+            or (self.main_window and hasattr(self.main_window, "has_active_camera") and not self.main_window.has_active_camera())
+        ):
+            QMessageBox.warning(self, "No Camera Frame", "No active camera connected to scanner.\nPlease ensure a CZUR scanner or webcam is connected and illuminated.")
             return
 
         # Visual flash & audio confirmation

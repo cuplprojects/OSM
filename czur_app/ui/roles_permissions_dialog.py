@@ -275,12 +275,12 @@ class ModulePermissionWidget(QWidget):
 
     def _apply_expansion_state(self):
         self.children_container.setVisible(self.is_expanded)
-        self.btn_expand.setIcon(get_svg_icon(SVG_CHEVRON_DOWN if self.is_expanded else SVG_CHEVRON_RIGHT, size=14))
+        self.btn_expand.setIcon(get_svg_icon(SVG_CHEVRON_DOWN if self.is_expanded else SVG_CHEVRON_RIGHT, "#0f766e", 14))
         if self.is_expanded:
             self.header_card.setStyleSheet("""
                 #moduleHeaderCard {
                     background-color: #f0fdfa;
-                    border: 1.5px solid #0f766e;
+                    border: 1px solid #ccfbf1;
                     border-radius: 6px;
                     padding: 2px 6px;
                 }
@@ -289,13 +289,13 @@ class ModulePermissionWidget(QWidget):
             self.header_card.setStyleSheet("""
                 #moduleHeaderCard {
                     background-color: #f8fafc;
-                    border: 1.2px solid #e2e8f0;
+                    border: 1px solid #e2e8f0;
                     border-radius: 6px;
                     padding: 2px 6px;
                 }
                 #moduleHeaderCard:hover {
                     background-color: #f1f5f9;
-                    border-color: #0f766e;
+                    border-color: #cbd5e1;
                 }
             """)
 
@@ -323,7 +323,7 @@ class ModulePermissionWidget(QWidget):
         if checked_count == total and total > 0:
             self.lbl_count.setText(f"{checked_count}/{total}")
             self.lbl_count.setStyleSheet("""
-                QPushButton {
+                QLabel {
                     background-color: #dcfce7;
                     color: #15803d;
                     font-size: 11px;
@@ -333,27 +333,25 @@ class ModulePermissionWidget(QWidget):
                     border-radius: 8px;
                     min-width: 24px;
                 }
-                QPushButton:hover { background-color: #bbf7d0; }
             """)
         elif checked_count > 0:
             self.lbl_count.setText(f"{checked_count}/{total}")
             self.lbl_count.setStyleSheet("""
-                QPushButton {
+                QLabel {
                     background-color: #f0fdf4;
-                    color: #065f46;
+                    color: #0f766e;
                     font-size: 11px;
                     font-weight: 700;
                     padding: 2px 8px;
-                    border: none;
+                    border: 1px solid #bbf7d0;
                     border-radius: 8px;
                     min-width: 24px;
                 }
-                QPushButton:hover { background-color: #a7f3d0; }
             """)
         else:
             self.lbl_count.setText(f"{total}")
             self.lbl_count.setStyleSheet("""
-                QPushButton {
+                QLabel {
                     background-color: #e2e8f0;
                     color: #475569;
                     font-size: 11px;
@@ -363,7 +361,6 @@ class ModulePermissionWidget(QWidget):
                     border-radius: 8px;
                     min-width: 24px;
                 }
-                QPushButton:hover { background-color: #cbd5e1; }
             """)
 
     def set_permissions_state(self, active_perms: Set[str], locked_all: bool = False):
@@ -1353,7 +1350,7 @@ class RolesPermissionsWidget(QWidget):
         # Roles Table (Image 2) with fixed column widths for Status and Actions
         self.table_roles = QTableWidget()
         self.table_roles.setColumnCount(4)
-        self.table_roles.setHorizontalHeaderLabels(["ID", "NAME", "STATUS", "ACTIONS"])
+        self.table_roles.setHorizontalHeaderLabels(["S.No.", "NAME", "STATUS", "ACTIONS"])
         self.table_roles.verticalHeader().setVisible(False)
         
         self.table_roles.setColumnWidth(0, 80)
@@ -1519,7 +1516,7 @@ class RolesPermissionsWidget(QWidget):
 
         self.table_users = QTableWidget()
         self.table_users.setColumnCount(6)
-        self.table_users.setHorizontalHeaderLabels(["ID", "NAME", "EMAIL", "ASSIGNED ROLE", "STATUS", "ACTIONS"])
+        self.table_users.setHorizontalHeaderLabels(["S.No.", "NAME", "EMAIL", "ASSIGNED ROLE", "STATUS", "ACTIONS"])
         self.table_users.verticalHeader().setVisible(False)
         self.table_users.setColumnWidth(0, 70)
         self.table_users.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
@@ -1611,13 +1608,16 @@ class RolesPermissionsWidget(QWidget):
         roles = self.service_roles.items
         self.table_roles.setRowCount(0)
 
-        for r in roles:
+        start_idx = (self.service_roles.page - 1) * self.service_roles.page_size + 1
+        for i, r in enumerate(roles):
             row = self.table_roles.rowCount()
             self.table_roles.insertRow(row)
 
-            # 1. ID Column (#1)
+            # 1. S.No. Column
             r_id = r.get("RoleId")
-            id_item = QTableWidgetItem(f"#{r_id}")
+            s_no = start_idx + i
+            id_item = QTableWidgetItem(str(s_no))
+            id_item.setData(Qt.ItemDataRole.UserRole, r_id)
             id_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             id_item.setForeground(QColor("#64748b"))
             self.table_roles.setItem(row, 0, id_item)
@@ -1774,13 +1774,18 @@ class RolesPermissionsWidget(QWidget):
     def _render_users_table(self):
         self.table_users.setRowCount(0)
         users = self.service_users.items
-        for u in users:
+        start_idx = (self.service_users.page - 1) * self.service_users.page_size + 1
+        for i, u in enumerate(users):
             row = self.table_users.rowCount()
             self.table_users.insertRow(row)
 
             u_id = u.get("Id", "")
             u_name = str(u.get("Name", ""))
-            self.table_users.setItem(row, 0, QTableWidgetItem(str(u_id)))
+            s_no = start_idx + i
+            item_sno = QTableWidgetItem(str(s_no))
+            item_sno.setData(Qt.ItemDataRole.UserRole, u_id)
+            item_sno.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.table_users.setItem(row, 0, item_sno)
             self.table_users.setItem(row, 1, QTableWidgetItem(u_name))
             self.table_users.setItem(row, 2, QTableWidgetItem(str(u.get("Email", ""))))
             self.table_users.setItem(row, 3, QTableWidgetItem(str(u.get("RoleName", u.get("UserType", "Operator")))))

@@ -1090,6 +1090,13 @@ class OSMScannerView(QWidget):
         })
         self.service_barcodes.data_changed.connect(self._render_barcodes_table)
 
+        # 2b. Subjects Master
+        self.service_subjects = TableService(parent=self)
+        self.service_subjects.set_column_mappings({
+            0: "SubjectId", 1: "SubName", 2: "SubCode", 3: "Status"
+        })
+        self.service_subjects.data_changed.connect(self._render_subjects_table)
+
         # 3. Paper Codes Master / Papers & Sections (Backend Paginated matching Web)
         self.service_papers = TableService(
             fetch_fn=lambda p: self.db.get_paginated_papers(
@@ -1698,6 +1705,8 @@ class OSMScannerView(QWidget):
         # Refresh live config banner whenever user navigates to Live Scan tab
         if hasattr(self, "tab_live") and widget == self.tab_live:
             self._update_live_config_banner()
+        elif hasattr(self, "tab_config") and widget == self.tab_config:
+            self._load_projects_table()
         elif hasattr(self, "tab_triangulation") and widget == self.tab_triangulation:
             self._refresh_triangulation_data()
         elif hasattr(self, "tab_qp") and widget == self.tab_qp:
@@ -1952,45 +1961,23 @@ class OSMScannerView(QWidget):
         toolbar.addWidget(self.txt_search_projects)
 
         toolbar.addStretch(1)
-
-        btn_refresh_proj = QPushButton("Refresh")
-        btn_refresh_proj.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 14))
-        btn_refresh_proj.setFixedHeight(34)
-        btn_refresh_proj.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_refresh_proj.setStyleSheet("""
-            QPushButton {
-                background-color: #ffffff;
-                border: 1px solid #cbd5e1;
-                border-radius: 6px;
-                padding: 4px 14px;
-                font-size: 11px;
-                font-weight: 600;
-                color: #0f766e;
-            }
-            QPushButton:hover {
-                background-color: #f0fdfa;
-                border-color: #0f766e;
-            }
-        """)
-        btn_refresh_proj.clicked.connect(self._load_projects_table)
-        toolbar.addWidget(btn_refresh_proj)
-
         layout.addLayout(toolbar)
 
         # Projects Overview Table with Web-style Pagination & Sorting
         self.table_projects = QTableWidget()
         self.table_projects.setColumnCount(8)
         self.table_projects.setHorizontalHeaderLabels([
-            "ID", "Project Name", "Paper Code", "Template", "Barcode Stamp Rule", "Output Directory", "Status", "Actions"
+            "S.No.", "Project Name", "Paper Code", "Template", "Barcode Stamp Rule", "Output Directory", "Status", "Actions"
         ])
         self.table_projects.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.table_projects.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_projects.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.table_projects.setColumnWidth(0, 65)
         self.table_projects.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.table_projects.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.table_projects.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.Fixed)
-        self.table_projects.setColumnWidth(6, 72)
+        self.table_projects.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.Interactive)
+        self.table_projects.setColumnWidth(6, 110)
         self.table_projects.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.Fixed)
-        self.table_projects.setColumnWidth(7, 90)
+        self.table_projects.setColumnWidth(7, 95)
         self.table_projects.verticalHeader().setVisible(False)
         self.table_projects.setAlternatingRowColors(True)
         self.table_projects.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -2849,7 +2836,7 @@ class OSMScannerView(QWidget):
         btn_open.setObjectName("primaryButton")
         btn_open.setFixedHeight(34)
         btn_open.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_open.clicked.connect(self._open_selected_pdf)
+        btn_open.clicked.connect(lambda: self._open_selected_pdf(from_double_click=False))
         search_row.addWidget(btn_open)
 
         layout.addWidget(search_widget)
@@ -2859,18 +2846,22 @@ class OSMScannerView(QWidget):
         self.table_records = QTableWidget()
         self.table_records.setColumnCount(8)
         self.table_records.setHorizontalHeaderLabels([
-            "ID", "PDF Name", "Generated Barcode", "Inbuilt Barcode", "Pages", "Status", "Timestamp", "Server Sync"
+            "S.No.", "PDF Name", "Generated Barcode", "Inbuilt Barcode", "Pages", "Status", "Timestamp", "Server Sync"
         ])
         self.table_records.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.table_records.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_records.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.table_records.setColumnWidth(0, 65)
         self.table_records.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        self.table_records.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
-        self.table_records.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_records.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Interactive)
+        self.table_records.setColumnWidth(5, 110)
+        self.table_records.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.Interactive)
+        self.table_records.setColumnWidth(7, 110)
         self.table_records.verticalHeader().setVisible(False)
         self.table_records.setAlternatingRowColors(True)
         self.table_records.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table_records.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table_records.verticalHeader().setDefaultSectionSize(40)
-        self.table_records.doubleClicked.connect(self._open_selected_pdf)
+        self.table_records.doubleClicked.connect(lambda _index: self._open_selected_pdf(from_double_click=True))
         self.container_records = PaginatedTableContainer(self.table_records, self.service_records)
         layout.addWidget(self.container_records)
         layout.addStretch(1)
@@ -2911,7 +2902,7 @@ class OSMScannerView(QWidget):
                 border-color: #0f766e;
             }
         """)
-        self.txt_search_subjects.textChanged.connect(lambda txt: self._filter_table(self.table_subjects, txt))
+        self.txt_search_subjects.textChanged.connect(self.service_subjects.set_search)
         sub_toolbar.addWidget(self.txt_search_subjects)
 
         sub_toolbar.addStretch(1)
@@ -2951,14 +2942,19 @@ class OSMScannerView(QWidget):
 
         self.table_subjects = QTableWidget()
         self.table_subjects.setColumnCount(4)
-        self.table_subjects.setHorizontalHeaderLabels(["ID", "Subject Name", "Subject Code", "Status"])
+        self.table_subjects.setHorizontalHeaderLabels(["S.No.", "Subject Name", "Subject Code", "Status"])
         self.table_subjects.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.table_subjects.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_subjects.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.table_subjects.setColumnWidth(0, 65)
+        self.table_subjects.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        self.table_subjects.setColumnWidth(3, 110)
         self.table_subjects.verticalHeader().setVisible(False)
         self.table_subjects.setAlternatingRowColors(True)
         self.table_subjects.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table_subjects.verticalHeader().setDefaultSectionSize(40)
-        sub_layout.addWidget(self.table_subjects)
+        self.container_subjects = PaginatedTableContainer(self.table_subjects, self.service_subjects)
+        sub_layout.addWidget(self.container_subjects)
+        sub_layout.addStretch(1)
 
         # 2. Paper Codes Page / Papers & Sections Management (Matching Web OSM Portal)
         self.tab_papers = QWidget()
@@ -3114,10 +3110,13 @@ class OSMScannerView(QWidget):
         self.table_barcodes = QTableWidget()
         self.table_barcodes.setColumnCount(6)
         self.table_barcodes.setHorizontalHeaderLabels([
-            "ID", "Barcode Identifier", "Symbology", "Prefix", "Stamp Position", "Status"
+            "S.No.", "Barcode Identifier", "Symbology", "Prefix", "Stamp Position", "Status"
         ])
         self.table_barcodes.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.table_barcodes.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_barcodes.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.table_barcodes.setColumnWidth(0, 65)
+        self.table_barcodes.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Interactive)
+        self.table_barcodes.setColumnWidth(5, 110)
         self.table_barcodes.verticalHeader().setVisible(False)
         self.table_barcodes.setAlternatingRowColors(True)
         self.table_barcodes.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -3517,12 +3516,14 @@ class OSMScannerView(QWidget):
         self.table_candidate_roster = QTableWidget()
         self.table_candidate_roster.setColumnCount(10)
         self.table_candidate_roster.setHorizontalHeaderLabels([
-            "ID", "Roll Number", "Candidate Name", "Center Code", "Subject Code", "Category", "Attendance", "Scanned?", "Scanned Barcode", "Actions"
+            "S.No.", "Roll Number", "Candidate Name", "Center Code", "Subject Code", "Category", "Attendance", "Scanned?", "Scanned Barcode", "Actions"
         ])
         self.table_candidate_roster.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.table_candidate_roster.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_candidate_roster.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.table_candidate_roster.setColumnWidth(0, 65)
         self.table_candidate_roster.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self.table_candidate_roster.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_candidate_roster.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.Interactive)
+        self.table_candidate_roster.setColumnWidth(6, 110)
         self.table_candidate_roster.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
         self.table_candidate_roster.horizontalHeader().setSectionResizeMode(9, QHeaderView.ResizeMode.ResizeToContents)
         self.table_candidate_roster.verticalHeader().setVisible(False)
@@ -3918,10 +3919,11 @@ class OSMScannerView(QWidget):
         self.table_master_qp = QTableWidget()
         self.table_master_qp.setColumnCount(8)
         self.table_master_qp.setHorizontalHeaderLabels([
-            "ID", "Paper Code", "Max Marks", "Questions", "Question Paper", "Marking Scheme", "Notes", "Actions"
+            "S.No.", "Paper Code", "Max Marks", "Questions", "Question Paper", "Marking Scheme", "Notes", "Actions"
         ])
         self.table_master_qp.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.table_master_qp.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_master_qp.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.table_master_qp.setColumnWidth(0, 65)
         self.table_master_qp.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.table_master_qp.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self.table_master_qp.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
@@ -4022,7 +4024,7 @@ class OSMScannerView(QWidget):
 
     def _load_master_qps(self):
         # Update combo_qp_paper_code from papers list if available
-        if hasattr(self, "combo_paper_code"):
+        if hasattr(self, "combo_qp_paper_code") and hasattr(self, "combo_paper_code"):
             self.combo_qp_paper_code.blockSignals(True)
             self.combo_qp_paper_code.clear()
             for idx in range(self.combo_paper_code.count()):
@@ -4045,12 +4047,17 @@ class OSMScannerView(QWidget):
             return
         papers = self.service_master_qp.items
         self.table_master_qp.setRowCount(0)
-        for p in papers:
+        start_idx = (self.service_master_qp.page - 1) * self.service_master_qp.page_size + 1
+        for i, p in enumerate(papers):
             row = self.table_master_qp.rowCount()
             self.table_master_qp.insertRow(row)
 
             rec_id = p.get("id") or p.get("Id", "")
-            self.table_master_qp.setItem(row, 0, QTableWidgetItem(str(rec_id)))
+            s_no = start_idx + i
+            item_sno = QTableWidgetItem(str(s_no))
+            item_sno.setData(Qt.ItemDataRole.UserRole, rec_id)
+            item_sno.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.table_master_qp.setItem(row, 0, item_sno)
             self.table_master_qp.setItem(row, 1, QTableWidgetItem(str(p.get("paper_code") or "")))
             self.table_master_qp.setItem(row, 2, QTableWidgetItem(str(p.get("max_marks") or "")))
             self.table_master_qp.setItem(row, 3, QTableWidgetItem(str(p.get("total_questions") or "")))
@@ -4269,12 +4276,17 @@ class OSMScannerView(QWidget):
             return
         items = self.service_roster.items
         self.table_candidate_roster.setRowCount(0)
-        for r in items:
+        start_idx = (self.service_roster.page - 1) * self.service_roster.page_size + 1
+        for i, r in enumerate(items):
             row = self.table_candidate_roster.rowCount()
             self.table_candidate_roster.insertRow(row)
 
             roster_id = r.get("roster_id") or r.get("id")
-            self.table_candidate_roster.setItem(row, 0, QTableWidgetItem(str(roster_id)))
+            s_no = start_idx + i
+            item_sno = QTableWidgetItem(str(s_no))
+            item_sno.setData(Qt.ItemDataRole.UserRole, roster_id)
+            item_sno.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.table_candidate_roster.setItem(row, 0, item_sno)
             self.table_candidate_roster.setItem(row, 1, QTableWidgetItem(str(r.get("roll_number") or "")))
             self.table_candidate_roster.setItem(row, 2, QTableWidgetItem(str(r.get("candidate_name") or "")))
             self.table_candidate_roster.setItem(row, 3, QTableWidgetItem(str(r.get("exam_center_code") or "")))
@@ -4457,19 +4469,22 @@ class OSMScannerView(QWidget):
         """Reloads projects, paper codes, and master tables from database."""
         self._load_masters_data()
 
-    def _load_masters_data(self):
-        # 1. Projects
-        projects = self.db.get_projects(active_only=False)
+    def _load_masters_data(self, highlight_project_id: Optional[int] = None):
+        # 1. Projects (Active projects only for all dropdowns & selectors)
+        projects = self.db.get_projects(active_only=True)
+        prev_pid = highlight_project_id or (self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else None)
         self.combo_project_select.blockSignals(True)
         self.combo_project_select.clear()
         for p in projects:
-            status_suffix = "" if bool(p.get("IsActive", p.get("Status", 1))) else " (Inactive)"
-            self.combo_project_select.addItem(f"{p['ProjectName']}{status_suffix}", p["ProjectId"])
+            self.combo_project_select.addItem(p["ProjectName"], p["ProjectId"])
 
-        # Select Project 7 (End Semester Examination Nov 2026) by default if available
-        p7_idx = self.combo_project_select.findData(7)
-        if p7_idx >= 0:
-            self.combo_project_select.setCurrentIndex(p7_idx)
+        # Preserve previous selection or select Project 7 by default if available
+        target_pid = prev_pid if prev_pid is not None else 7
+        target_idx = self.combo_project_select.findData(target_pid)
+        if target_idx >= 0:
+            self.combo_project_select.setCurrentIndex(target_idx)
+        elif self.combo_project_select.count() > 0:
+            self.combo_project_select.setCurrentIndex(0)
         self.combo_project_select.blockSignals(False)
 
         # Synchronize Live Screen Project Selector
@@ -4487,18 +4502,11 @@ class OSMScannerView(QWidget):
             self.header_papers.set_projects(projects, curr_pid)
 
         # Populate Projects Overview Table & Stats
-        self._load_projects_table()
+        self._load_projects_table(highlight_project_id=highlight_project_id)
 
         # 2. Subjects
         subjects = self.db.get_subjects()
-        self.table_subjects.setRowCount(0)
-        for s in subjects:
-            row = self.table_subjects.rowCount()
-            self.table_subjects.insertRow(row)
-            self.table_subjects.setItem(row, 0, QTableWidgetItem(str(s["SubjectId"])))
-            self.table_subjects.setItem(row, 1, QTableWidgetItem(s["SubName"]))
-            self.table_subjects.setItem(row, 2, QTableWidgetItem(s["SubCode"]))
-            self.table_subjects.setItem(row, 3, QTableWidgetItem("Active" if s.get("Status") else "Inactive"))
+        self.service_subjects.set_data(subjects)
 
         # 3. Templates & Page Count Selector
         templates = self.db.get_templates()
@@ -4551,6 +4559,26 @@ class OSMScannerView(QWidget):
         # 6. Master Question Papers & Marking Schemes
         if hasattr(self, "_load_master_qps"):
             self._load_master_qps()
+
+    def _render_subjects_table(self):
+        """Renders paginated slice of subjects managed by TableService."""
+        if not hasattr(self, "table_subjects") or not hasattr(self, "service_subjects"):
+            return
+        subjects = self.service_subjects.items
+        self.table_subjects.setRowCount(0)
+        start_idx = (self.service_subjects.page - 1) * self.service_subjects.page_size + 1
+        for i, s in enumerate(subjects):
+            row = self.table_subjects.rowCount()
+            self.table_subjects.insertRow(row)
+            s_id = s.get("SubjectId")
+            s_no = start_idx + i
+            item_sno = QTableWidgetItem(str(s_no))
+            item_sno.setData(Qt.ItemDataRole.UserRole, s_id)
+            item_sno.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.table_subjects.setItem(row, 0, item_sno)
+            self.table_subjects.setItem(row, 1, QTableWidgetItem(str(s.get("SubName") or "")))
+            self.table_subjects.setItem(row, 2, QTableWidgetItem(str(s.get("SubCode") or "")))
+            self.table_subjects.setItem(row, 3, QTableWidgetItem("Active" if s.get("Status") else "Inactive"))
 
     def _render_templates_table(self):
         """Renders the paginated slice of templates managed by TableService."""
@@ -4642,11 +4670,17 @@ class OSMScannerView(QWidget):
             return
         items = self.service_barcodes.items
         self.table_barcodes.setRowCount(0)
-        for b in items:
+        start_idx = (self.service_barcodes.page - 1) * self.service_barcodes.page_size + 1
+        for i, b in enumerate(items):
             row = self.table_barcodes.rowCount()
             self.table_barcodes.insertRow(row)
             pos = b.get("Position", "TOP_RIGHT")
-            self.table_barcodes.setItem(row, 0, QTableWidgetItem(str(b.get("BarcodeId", ""))))
+            b_id = b.get("BarcodeId", "")
+            s_no = start_idx + i
+            item_sno = QTableWidgetItem(str(s_no))
+            item_sno.setData(Qt.ItemDataRole.UserRole, b_id)
+            item_sno.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.table_barcodes.setItem(row, 0, item_sno)
             self.table_barcodes.setItem(row, 1, QTableWidgetItem(str(b.get("BarcodeText", ""))))
             self.table_barcodes.setItem(row, 2, QTableWidgetItem(str(b.get("BarcodeType", ""))))
             self.table_barcodes.setItem(row, 3, QTableWidgetItem(str(b.get("Prefix", "EXAM"))))
@@ -4929,10 +4963,6 @@ class OSMScannerView(QWidget):
         if hasattr(self, "container_papers"):
             self.container_papers._adjust_table_height()
 
-        # 6. Master Question Papers & Marking Schemes
-        if hasattr(self, "_load_master_qps"):
-            self._load_master_qps()
-
     def _load_project_papers_dropdown(self, project_id: Optional[int] = None):
         """
         Populates Paper Code dropdown from projectpapers table for the selected project.
@@ -4967,11 +4997,11 @@ class OSMScannerView(QWidget):
         win = self.window()
         if win and hasattr(win, "_sync_banner_papers"):
             win._sync_banner_papers()
-        p = self.parent()
+        p = self.parent() if hasattr(self, "parent") else None
         if p and hasattr(p, "_sync_banner_papers"):
             p._sync_banner_papers()
 
-    def _load_projects_table(self):
+    def _load_projects_table(self, highlight_project_id: Optional[int] = None):
         """Populates the Projects Overview table with enriched metadata and action buttons."""
         if not hasattr(self, "table_projects"):
             return
@@ -4989,8 +5019,27 @@ class OSMScannerView(QWidget):
         if hasattr(self, "lbl_kpi_templates"):
             self.lbl_kpi_templates.setText(str(len(self.db.get_templates())))
 
+        target_page = 1
+        if highlight_project_id is not None and hasattr(self, "service_projects"):
+            page_sz = self.service_projects.page_size or 10
+            for idx, p in enumerate(projects_data):
+                if p.get("ProjectId") == highlight_project_id:
+                    target_page = (idx // page_sz) + 1
+                    break
+
         # Bind to TableService (triggers _render_projects_table)
-        self.service_projects.set_data(projects_data)
+        if hasattr(self, "service_projects"):
+            self.service_projects.set_data(projects_data, reset_page=False)
+            self.service_projects.set_page(target_page)
+
+        # Highlight/select row if present on current page
+        if highlight_project_id is not None:
+            for row in range(self.table_projects.rowCount()):
+                item = self.table_projects.item(row, 0)
+                if item and item.data(Qt.ItemDataRole.UserRole) == highlight_project_id:
+                    self.table_projects.selectRow(row)
+                    self.table_projects.scrollToItem(item)
+                    break
 
     def _render_projects_table(self):
         """Renders the paginated slice of projects managed by TableService."""
@@ -4998,13 +5047,16 @@ class OSMScannerView(QWidget):
             return
         projects_data = self.service_projects.items
         self.table_projects.setRowCount(0)
-        for p in projects_data:
+        start_idx = (self.service_projects.page - 1) * self.service_projects.page_size + 1
+        for i, p in enumerate(projects_data):
             row = self.table_projects.rowCount()
             self.table_projects.insertRow(row)
 
-            # Col 0: ID
+            # Col 0: S.No.
             p_id = p.get("ProjectId")
-            item_id = QTableWidgetItem(f"#{p_id}")
+            s_no = start_idx + i
+            item_id = QTableWidgetItem(str(s_no))
+            item_id.setData(Qt.ItemDataRole.UserRole, p_id)
             item_id.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table_projects.setItem(row, 0, item_id)
 
@@ -5155,7 +5207,7 @@ class OSMScannerView(QWidget):
         """Toggles a project between Active and Inactive."""
         success = self.db.update_project_status(project_id, new_status)
         if success:
-            self._load_masters_data()
+            self._load_masters_data(highlight_project_id=project_id)
 
     def _on_project_table_double_clicked(self, index):
         """Double clicking a project row opens its configuration page."""
@@ -5169,6 +5221,11 @@ class OSMScannerView(QWidget):
     def open_project_configuration(self, project_id: int):
         """Switches from the overview dashboard into the configuration form for the given project."""
         idx = self.combo_project_select.findData(project_id)
+        if idx < 0:
+            proj_data = self.db.get_project_by_id(project_id) if hasattr(self.db, "get_project_by_id") else None
+            p_name = proj_data.get("ProjectName") if proj_data else f"Project #{project_id}"
+            self.combo_project_select.addItem(p_name, project_id)
+            idx = self.combo_project_select.findData(project_id)
         if idx >= 0:
             self.combo_project_select.blockSignals(True)
             self.combo_project_select.setCurrentIndex(idx)
@@ -5249,8 +5306,10 @@ class OSMScannerView(QWidget):
         if not cfg:
             curr_paper_id = self.combo_paper_code.currentData() or 1
             default_out = self._compute_default_output_folder(project_id=curr_p_id, paper_id=curr_paper_id)
-            self.txt_config_output_folder.setText(default_out)
-            self.txt_batch_output_folder.setText(default_out)
+            if hasattr(self, "txt_config_output_folder"):
+                self.txt_config_output_folder.setText(default_out)
+            if hasattr(self, "txt_batch_output_folder"):
+                self.txt_batch_output_folder.setText(default_out)
             return
 
         # Match Combos
@@ -5287,14 +5346,16 @@ class OSMScannerView(QWidget):
         win = self.window()
         if win and hasattr(win, "_sync_banner_papers"):
             win._sync_banner_papers()
-        p = self.parent()
+        p = self.parent() if hasattr(self, "parent") else None
         if p and hasattr(p, "_sync_banner_papers"):
             p._sync_banner_papers()
 
         # Folders
         if cfg.get("input_folder"):
-            self.txt_config_input_folder.setText(str(cfg["input_folder"]))
-            self.txt_batch_input_folder.setText(str(cfg["input_folder"]))
+            if hasattr(self, "txt_config_input_folder"):
+                self.txt_config_input_folder.setText(str(cfg["input_folder"]))
+            if hasattr(self, "txt_batch_input_folder"):
+                self.txt_batch_input_folder.setText(str(cfg["input_folder"]))
 
         saved_out = (cfg.get("output_folder") or "").strip()
         curr_paper_id = self.combo_paper_code.currentData() or 1
@@ -5305,8 +5366,10 @@ class OSMScannerView(QWidget):
         else:
             resolved_out = self.db.format_relative_db_path(saved_out)
 
-        self.txt_config_output_folder.setText(str(resolved_out))
-        self.txt_batch_output_folder.setText(str(resolved_out))
+        if hasattr(self, "txt_config_output_folder"):
+            self.txt_config_output_folder.setText(str(resolved_out))
+        if hasattr(self, "txt_batch_output_folder"):
+            self.txt_batch_output_folder.setText(str(resolved_out))
 
         if cfg and cfg.get("ocr_validation_mode"):
             self.set_ocr_validation_mode(cfg["ocr_validation_mode"])
@@ -5788,19 +5851,36 @@ class OSMScannerView(QWidget):
                     self.combo_paper_code.setCurrentIndex(idx)
 
     def _open_new_project_dialog(self):
+        was_on_dashboard = (not hasattr(self, "project_stack")) or (self.project_stack.currentIndex() == 0)
         dlg = ProjectDialog(parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            self._load_masters_data()
-            if getattr(dlg, "created_project_id", None):
-                self.open_project_configuration(dlg.created_project_id)
+            created_id = getattr(dlg, "created_project_id", None)
+
+            # Clear search filter so newly created project is visible immediately
+            if hasattr(self, "txt_search_projects") and self.txt_search_projects.text():
+                self.txt_search_projects.clear()
+            elif hasattr(self, "service_projects") and getattr(self.service_projects, "_search_query", ""):
+                self.service_projects.set_search("")
+
+            self._load_masters_data(highlight_project_id=created_id)
+
+            if was_on_dashboard:
+                # Keep user on the Project Dashboard Overview and immediately show the project
+                if hasattr(self, "project_stack"):
+                    self.project_stack.setCurrentIndex(0)
             else:
-                self._load_saved_project_configuration()
+                # If created from within project configuration form, load its configuration
+                if created_id:
+                    self.open_project_configuration(created_id)
+                else:
+                    self._load_saved_project_configuration()
 
     def _open_edit_project_dialog(self, project_data: Dict[str, Any]):
         """Opens ProjectDialog pre-populated with project details for editing."""
         dlg = ProjectDialog(project_data=project_data, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            self._load_masters_data()
+            p_id = project_data.get("ProjectId") if project_data else None
+            self._load_masters_data(highlight_project_id=p_id)
 
     def _browse_folder(self, target_line_edit: QLineEdit):
         folder = QFileDialog.getExistingDirectory(self, "Select Folder", target_line_edit.text())
@@ -6210,7 +6290,18 @@ class OSMScannerView(QWidget):
         session_active = getattr(self, "_live_session_active", False)
 
         if session_active:
-            # Session is running — lock banner to active state
+            # Session is running — lock banner and hide project & paper dropdowns since selection is locked
+            if hasattr(self, "lbl_live_proj"):
+                self.lbl_live_proj.setVisible(False)
+            if hasattr(self, "combo_live_project"):
+                self.combo_live_project.setEnabled(False)
+                self.combo_live_project.setVisible(False)
+            if hasattr(self, "lbl_live_paper"):
+                self.lbl_live_paper.setVisible(False)
+            if hasattr(self, "combo_live_paper"):
+                self.combo_live_paper.setEnabled(False)
+                self.combo_live_paper.setVisible(False)
+
             self.lbl_cfg_dot.setPixmap(get_svg_icon(SVG_CIRCLE_DOT, "#0f766e", 16).pixmap(16, 16))
             self.live_config_banner.setStyleSheet("""
                 QFrame#liveConfigBanner {
@@ -6222,14 +6313,30 @@ class OSMScannerView(QWidget):
             pages_scanned = len(self.live_booklet_images)
             tpl = self._get_active_template_config()
             total_exp = int(tpl.get("total_pages", 32))
+            tpl_text = self.combo_template.currentText() if hasattr(self, "combo_template") else ""
             self.lbl_cfg_status_title.setText(f"Scanning Session Active — {pages_scanned} / {total_exp} pages scanned")
-            self.lbl_cfg_status_detail.setText(
-                f"Project: {proj_name}  |  Output: {out_dir}"
-            )
+            parts = []
+            if tpl_text:
+                parts.append(f"Template: {tpl_text}")
+            if out_dir:
+                parts.append(f"Output: {out_dir}")
+            self.lbl_cfg_status_detail.setText("  |  ".join(parts) if parts else f"Session running ({pages_scanned} scanned)")
             self.btn_start_scan_session.setVisible(False)
             self.btn_stop_scan_session.setVisible(True)
             self.btn_live_configure.setEnabled(False)
         elif is_configured:
+            # Session is idle — show dropdowns so user can select project & paper
+            if hasattr(self, "lbl_live_proj"):
+                self.lbl_live_proj.setVisible(True)
+            if hasattr(self, "combo_live_project"):
+                self.combo_live_project.setVisible(True)
+                self.combo_live_project.setEnabled(True)
+            if hasattr(self, "lbl_live_paper"):
+                self.lbl_live_paper.setVisible(True)
+            if hasattr(self, "combo_live_paper"):
+                self.combo_live_paper.setVisible(True)
+                self.combo_live_paper.setEnabled(True)
+
             self.lbl_cfg_dot.setPixmap(get_svg_icon(SVG_CIRCLE_DOT, "#0f766e", 16).pixmap(16, 16))
             self.live_config_banner.setStyleSheet("""
                 QFrame#liveConfigBanner {
@@ -6238,17 +6345,31 @@ class OSMScannerView(QWidget):
                     border-radius: 10px;
                 }
             """)
-            paper_text = self.combo_paper_code.currentText() if hasattr(self, "combo_paper_code") else ""
             tpl_text = self.combo_template.currentText() if hasattr(self, "combo_template") else ""
-            self.lbl_cfg_status_title.setText("[OK] Step 1: Project Configured — Ready to Scan")
-            self.lbl_cfg_status_detail.setText(
-                f"Project: {proj_name}  |  Paper: {paper_text}  |  Template: {tpl_text[:40]}  |  Output: {out_dir}"
-            )
+            self.lbl_cfg_status_title.setText("Step 1: Project Configured — Ready to Scan")
+            parts = []
+            if tpl_text:
+                parts.append(f"Template: {tpl_text}")
+            if out_dir:
+                parts.append(f"Output: {out_dir}")
+            self.lbl_cfg_status_detail.setText("  |  ".join(parts) if parts else "Ready for booklet scanning session.")
             self.btn_start_scan_session.setEnabled(True)
             self.btn_start_scan_session.setVisible(True)
             self.btn_stop_scan_session.setVisible(False)
             self.btn_live_configure.setEnabled(True)
         else:
+            # Session is not configured — show dropdowns so user can select project & paper
+            if hasattr(self, "lbl_live_proj"):
+                self.lbl_live_proj.setVisible(True)
+            if hasattr(self, "combo_live_project"):
+                self.combo_live_project.setVisible(True)
+                self.combo_live_project.setEnabled(True)
+            if hasattr(self, "lbl_live_paper"):
+                self.lbl_live_paper.setVisible(True)
+            if hasattr(self, "combo_live_paper"):
+                self.combo_live_paper.setVisible(True)
+                self.combo_live_paper.setEnabled(True)
+
             self.lbl_cfg_dot.setPixmap(get_svg_icon(SVG_CIRCLE_DOT, "#ef4444", 16).pixmap(16, 16))
             self.live_config_banner.setStyleSheet("""
                 QFrame#liveConfigBanner {
@@ -6275,7 +6396,7 @@ class OSMScannerView(QWidget):
             self.btn_stop_scan_session.setVisible(False)
             self.btn_live_configure.setEnabled(True)
 
-        p = self.parent()
+        p = self.parent() if hasattr(self, "parent") else None
         if p and hasattr(p, "_sync_banner_papers"):
             p._sync_banner_papers()
 
@@ -6400,10 +6521,16 @@ class OSMScannerView(QWidget):
 
         # Enable finalize button now that session is active
         self.btn_compile_live.setEnabled(True)
+        if hasattr(self, "lbl_live_proj"):
+            self.lbl_live_proj.setVisible(False)
         if hasattr(self, "combo_live_project"):
             self.combo_live_project.setEnabled(False)
+            self.combo_live_project.setVisible(False)
+        if hasattr(self, "lbl_live_paper"):
+            self.lbl_live_paper.setVisible(False)
         if hasattr(self, "combo_live_paper"):
             self.combo_live_paper.setEnabled(False)
+            self.combo_live_paper.setVisible(False)
 
         # Update banner to session-active state
         self._update_live_config_banner()
@@ -6442,9 +6569,15 @@ class OSMScannerView(QWidget):
             return
 
         self._live_session_active = False
+        if hasattr(self, "lbl_live_proj"):
+            self.lbl_live_proj.setVisible(True)
         if hasattr(self, "combo_live_project"):
+            self.combo_live_project.setVisible(True)
             self.combo_live_project.setEnabled(True)
+        if hasattr(self, "lbl_live_paper"):
+            self.lbl_live_paper.setVisible(True)
         if hasattr(self, "combo_live_paper"):
+            self.combo_live_paper.setVisible(True)
             self.combo_live_paper.setEnabled(True)
         self.lbl_live_status.setText("<b>Session Stopped</b> — Click 'Finalize & Save PDF' to complete")
         self._update_live_config_banner()
@@ -7810,18 +7943,31 @@ class OSMScannerView(QWidget):
             return
         records = self.service_records.items
         self.table_records.setRowCount(0)
-        for r in records:
+        start_idx = self.service_records.start_item if self.service_records.start_item > 0 else 1
+
+        def _make_item(text: str) -> QTableWidgetItem:
+            it = QTableWidgetItem(text)
+            it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            return it
+
+        for i, r in enumerate(records):
             row = self.table_records.rowCount()
             self.table_records.insertRow(row)
 
-            self.table_records.setItem(row, 0, QTableWidgetItem(str(r.get("id", ""))))
-            self.table_records.setItem(row, 1, QTableWidgetItem(str(r.get("pdf_name", ""))))
-            self.table_records.setItem(row, 2, QTableWidgetItem(str(r.get("generated_barcode", ""))))
-            self.table_records.setItem(row, 3, QTableWidgetItem(str(r.get("inbuilt_barcode") or "-")))
-            self.table_records.setItem(row, 4, QTableWidgetItem(str(r.get("total_pages", ""))))
+            # Continuous Serial Number based on current page slice (e.g. 1..10, 11..20)
+            s_no = start_idx + i
+            sno_item = _make_item(str(s_no))
+            sno_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            sno_item.setData(Qt.ItemDataRole.UserRole, r.get("id"))
+            self.table_records.setItem(row, 0, sno_item)
+
+            self.table_records.setItem(row, 1, _make_item(str(r.get("pdf_name", ""))))
+            self.table_records.setItem(row, 2, _make_item(str(r.get("generated_barcode", ""))))
+            self.table_records.setItem(row, 3, _make_item(str(r.get("inbuilt_barcode") or "-")))
+            self.table_records.setItem(row, 4, _make_item(str(r.get("total_pages", ""))))
 
             st = r.get("status") or "pending"
-            st_item = QTableWidgetItem(st)
+            st_item = _make_item(st)
             if st.lower() == "valid":
                 st_item.setForeground(QColor("#22c55e"))
             elif st.lower() == "pending":
@@ -7830,26 +7976,26 @@ class OSMScannerView(QWidget):
                 st_item.setForeground(QColor("#ef4444"))
             self.table_records.setItem(row, 5, st_item)
 
-            self.table_records.setItem(row, 6, QTableWidgetItem(str(r.get("created_at", ""))))
+            self.table_records.setItem(row, 6, _make_item(str(r.get("created_at", ""))))
             if self.table_records.item(row, 1):
                 self.table_records.item(row, 1).setData(Qt.ItemDataRole.UserRole, r.get("pdf_location", ""))
 
             # Server Sync Column
             sync_st = r.get("sync_status", 0)
             if sync_st == 1:
-                sync_item = QTableWidgetItem("Synced")
+                sync_item = _make_item("Synced")
                 sync_item.setForeground(QColor("#22c55e"))
                 synced_at = r.get("synced_at")
                 if synced_at:
                     sync_item.setToolTip(f"Successfully synced to server scripts on {synced_at}")
             elif sync_st == 2:
-                sync_item = QTableWidgetItem("Failed")
+                sync_item = _make_item("Failed")
                 sync_item.setForeground(QColor("#ef4444"))
                 err = r.get("sync_error")
                 if err:
                     sync_item.setToolTip(f"Sync error: {err}")
             else:
-                sync_item = QTableWidgetItem("Pending")
+                sync_item = _make_item("Pending")
                 sync_item.setForeground(QColor("#f59e0b"))
                 sync_item.setToolTip("Waiting for background sync to server scripts table")
             self.table_records.setItem(row, 7, sync_item)
@@ -7860,11 +8006,11 @@ class OSMScannerView(QWidget):
             return
         self._open_db_sync_dialog()
 
-    def _open_selected_pdf(self):
+    def _open_selected_pdf(self, from_double_click: bool = False):
         row = self.table_records.currentRow()
         if row >= 0:
             item = self.table_records.item(row, 1)
-            pdf_path = item.data(Qt.ItemDataRole.UserRole)
+            pdf_path = item.data(Qt.ItemDataRole.UserRole) if item else None
             target_path = pdf_path
             if target_path and not os.path.exists(target_path):
                 out_base = self.txt_config_output_folder.text().strip()
@@ -7896,7 +8042,15 @@ class OSMScannerView(QWidget):
                 else:
                     subprocess.call(["xdg-open", target_path])
             else:
-                QMessageBox.warning(self, "Not Found", f"PDF file not found on disk: {pdf_path}")
+                msg = f"PDF file not found on disk: {pdf_path or 'No path specified'}"
+                if from_double_click:
+                    win = self.window()
+                    if hasattr(win, "status_bar") and win.status_bar:
+                        win.status_bar.showMessage(msg, 4000)
+                    elif hasattr(self, "status_bar") and self.status_bar:
+                        self.status_bar.showMessage(msg, 4000)
+                else:
+                    QMessageBox.warning(self, "Not Found", msg)
 
     # -------------------------------------------------------------
     # Dynamic Role & Permission Enforcement

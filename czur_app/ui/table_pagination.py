@@ -4,17 +4,31 @@ Mirrors the web version's TablePagination.jsx with exact top and bottom paginati
 page size selection, go-to-page input, and header column sorting indicators.
 """
 
-from typing import Optional, Dict
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QFont, QIntValidator, QPainter
+from typing import Optional, Dict, Any, List
+from PyQt6.QtCore import Qt, QTimer, QRect, QPoint, pyqtSignal
+from PyQt6.QtGui import QFont, QIntValidator, QPainter, QColor, QPalette
 from PyQt6.QtWidgets import (
     QWidget, QHBoxLayout, QVBoxLayout, QLabel, QPushButton,
     QLineEdit, QComboBox, QFrame, QTableWidget, QHeaderView, QSizePolicy,
-    QStyleOption, QStyle
+    QStyleOption, QStyle, QDialog, QScrollArea, QStyledItemDelegate, QAbstractItemView
 )
 
 from services.table_service import TableService
-from .icons import get_svg_icon, SVG_CHEVRON_LEFT, SVG_CHEVRON_RIGHT
+from .icons import get_svg_icon, SVG_CHEVRON_LEFT, SVG_CHEVRON_RIGHT, SVG_FILTER_FUNNEL
+
+
+class TableItemDelegate(QStyledItemDelegate):
+    """
+    Standard delegate for paginated tables:
+    Preserves custom cell foreground colors (e.g. green for Synced/Valid, orange for Pending,
+    red for Allocated/Error) even when rows are selected, while maintaining crisp #0f172a
+    text for normal cells over the light mint selection background.
+    """
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        fg = index.data(Qt.ItemDataRole.ForegroundRole)
+        if fg:
+            option.palette.setBrush(QPalette.ColorRole.HighlightedText, fg)
 
 
 class TablePaginationWidget(QFrame):
@@ -112,6 +126,29 @@ class TablePaginationWidget(QFrame):
         self.lbl_summary = QLabel()
         self.lbl_summary.setTextFormat(Qt.TextFormat.RichText)
         layout.addWidget(self.lbl_summary)
+
+        # Filters button (Top pagination only)
+        if self.position == "top":
+            self.btn_filter = QPushButton("Filters")
+            self.btn_filter.setIcon(get_svg_icon(SVG_FILTER_FUNNEL, "#0f766e", 12))
+            self.btn_filter.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.btn_filter.setFixedHeight(26)
+            self.btn_filter.setStyleSheet("""
+                QPushButton {
+                    background-color: #f0fdfa;
+                    color: #0f766e;
+                    border: 1px solid #99f6e4;
+                    border-radius: 6px;
+                    padding: 2px 10px;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+                QPushButton:hover {
+                    background-color: #ccfbf1;
+                    border-color: #0f766e;
+                }
+            """)
+            layout.addWidget(self.btn_filter)
 
         layout.addStretch()
 
@@ -239,6 +276,45 @@ class TablePaginationWidget(QFrame):
         self.lbl_summary.setText(
             f"Showing <b style='color: #111827;'>{start_it}–{end_it}</b> of <b style='color: #111827;'>{total_cnt}</b>"
         )
+
+        # Update Filter button state
+        if hasattr(self, "btn_filter"):
+            active_cnt = len(self.table_service.filters)
+            if active_cnt > 0:
+                self.btn_filter.setText(f"Filters ({active_cnt})")
+                self.btn_filter.setIcon(get_svg_icon(SVG_FILTER_FUNNEL, "#ffffff", 12))
+                self.btn_filter.setStyleSheet("""
+                    QPushButton {
+                        background-color: #0f766e;
+                        color: #ffffff;
+                        border: 1px solid #0f766e;
+                        border-radius: 6px;
+                        padding: 2px 10px;
+                        font-size: 11px;
+                        font-weight: 700;
+                    }
+                    QPushButton:hover {
+                        background-color: #0d9488;
+                    }
+                """)
+            else:
+                self.btn_filter.setText("Filters")
+                self.btn_filter.setIcon(get_svg_icon(SVG_FILTER_FUNNEL, "#0f766e", 12))
+                self.btn_filter.setStyleSheet("""
+                    QPushButton {
+                        background-color: #f0fdfa;
+                        color: #0f766e;
+                        border: 1px solid #99f6e4;
+                        border-radius: 6px;
+                        padding: 2px 10px;
+                        font-size: 11px;
+                        font-weight: 600;
+                    }
+                    QPushButton:hover {
+                        background-color: #ccfbf1;
+                        border-color: #0f766e;
+                    }
+                """)
 
         # 2. Sync page size combo
         idx = self.combo_page_size.findData(self.table_service.page_size)
@@ -376,6 +452,631 @@ class TablePaginationWidget(QFrame):
         self._block_updates = False
 
 
+def is_sno_column(header_text: str, col_index: int = -1) -> bool:
+    """Checks if a column is a Serial Number column (which should not be filtered or sorted)."""
+    t = str(header_text or "").replace(" ▲", "").replace(" ▼", "").replace(" ⇅", "").strip()
+    clean = t.lower().replace(".", "").replace(" ", "").replace("#", "")
+    if clean in ("sno", "srno", "slno", "serialno") or "s.no" in t.lower() or "serial" in t.lower():
+        return True
+    if col_index == 0 and (clean in ("sno", "srno", "slno") or t.strip() in ("#", "No.", "No")):
+        return True
+    return False
+
+
+class ColumnFilterPopover(QFrame):
+    """
+    Floating popover for filtering a specific column against the backend.
+    Appears right beneath the column header when its filter icon is clicked.
+    """
+    def __init__(
+        self,
+        col_index: int,
+        field_key: str,
+        column_title: str,
+        table_service: TableService,
+        parent: Optional[QWidget] = None
+    ):
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.col_index = col_index
+        self.field_key = field_key
+        self.column_title = column_title
+        self.table_service = table_service
+
+        self.setObjectName("columnFilterPopover")
+        self.setStyleSheet("""
+            QFrame#columnFilterPopover {
+                background-color: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: 8px;
+            }
+            QLabel {
+                font-size: 11.5px;
+                color: #334155;
+            }
+            QLineEdit {
+                background-color: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 4px 8px;
+                font-size: 11.5px;
+                color: #1e293b;
+            }
+            QLineEdit:focus {
+                border-color: #0f766e;
+            }
+            QComboBox {
+                background-color: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 4px 8px;
+                font-size: 11.5px;
+                color: #1e293b;
+            }
+            QComboBox:focus {
+                border-color: #0f766e;
+            }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+
+        # Header title
+        title_row = QHBoxLayout()
+        lbl_icon = QLabel()
+        lbl_icon.setPixmap(get_svg_icon(SVG_FILTER_FUNNEL, "#0f766e", 14).pixmap(14, 14))
+        title_row.addWidget(lbl_icon)
+
+        lbl_title = QLabel(f"Filter {self.column_title}")
+        lbl_title.setStyleSheet("font-weight: 700; font-size: 12px; color: #0f172a;")
+        title_row.addWidget(lbl_title)
+        title_row.addStretch()
+
+        btn_close = QPushButton("×")
+        btn_close.setFixedSize(18, 18)
+        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_close.setStyleSheet("border: none; font-size: 14px; font-weight: 700; color: #94a3b8;")
+        btn_close.clicked.connect(self.close)
+        title_row.addWidget(btn_close)
+        layout.addLayout(title_row)
+
+        curr_val = str(self.table_service.filters.get(self.field_key) or "")
+
+        # Input widget
+        is_status = self.field_key.lower() in ("status", "isactive")
+        is_att = "attendance" in self.field_key.lower()
+
+        if is_status:
+            self.combo = QComboBox()
+            self.combo.addItem("All (No filter)", "")
+            self.combo.addItem("Active", "Active")
+            self.combo.addItem("Inactive", "Inactive")
+            if curr_val:
+                idx = self.combo.findData(curr_val)
+                if idx >= 0:
+                    self.combo.setCurrentIndex(idx)
+                elif curr_val.lower() in ("1", "true", "active"):
+                    self.combo.setCurrentIndex(1)
+                elif curr_val.lower() in ("0", "false", "inactive"):
+                    self.combo.setCurrentIndex(2)
+            layout.addWidget(self.combo)
+            self.input_widget = self.combo
+        elif is_att:
+            self.combo = QComboBox()
+            self.combo.addItem("All (No filter)", "")
+            self.combo.addItem("Present", "Present")
+            self.combo.addItem("Absent", "Absent")
+            self.combo.addItem("Malpractice", "Malpractice")
+            if curr_val:
+                idx = self.combo.findData(curr_val)
+                if idx >= 0:
+                    self.combo.setCurrentIndex(idx)
+            layout.addWidget(self.combo)
+            self.input_widget = self.combo
+        else:
+            self.txt_filter = QLineEdit()
+            self.txt_filter.setPlaceholderText(f"Filter {self.column_title}...")
+            self.txt_filter.setText(curr_val)
+            self.txt_filter.returnPressed.connect(self._apply)
+            layout.addWidget(self.txt_filter)
+            self.input_widget = self.txt_filter
+            QTimer.singleShot(50, self.txt_filter.setFocus)
+
+        # Action Buttons
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(6)
+
+        btn_clear = QPushButton("Clear")
+        btn_clear.setFixedHeight(26)
+        btn_clear.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_clear.setStyleSheet("""
+            QPushButton {
+                background: #f1f5f9;
+                color: #475569;
+                border: 1px solid #cbd5e1;
+                border-radius: 5px;
+                padding: 0 10px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background: #e2e8f0;
+                color: #1e293b;
+            }
+        """)
+        btn_clear.clicked.connect(self._clear)
+        btn_row.addWidget(btn_clear)
+
+        btn_apply = QPushButton("Apply Filter")
+        btn_apply.setFixedHeight(26)
+        btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_apply.setStyleSheet("""
+            QPushButton {
+                background: #0f766e;
+                color: #ffffff;
+                border: none;
+                border-radius: 5px;
+                padding: 0 12px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background: #0d9488;
+            }
+        """)
+        btn_apply.clicked.connect(self._apply)
+        btn_row.addWidget(btn_apply)
+
+        layout.addLayout(btn_row)
+        self.setFixedWidth(230)
+
+    def _apply(self):
+        if hasattr(self, "combo"):
+            val = self.combo.currentData()
+        else:
+            val = self.txt_filter.text().strip()
+        self.table_service.set_filter(self.field_key, val)
+        self.close()
+
+    def _clear(self):
+        self.table_service.set_filter(self.field_key, "")
+        self.close()
+
+
+class QuickColumnFiltersDialog(QDialog):
+    """
+    Centralized modal dialog to configure column-level filters across all fields in the table.
+    """
+    def __init__(
+        self,
+        table_service: TableService,
+        column_headers: Dict[int, str],
+        parent: Optional[QWidget] = None
+    ):
+        super().__init__(parent)
+        self.setWindowTitle("Table Column Filters")
+        self.setFixedWidth(420)
+        self.table_service = table_service
+        self.column_headers = column_headers
+        self._inputs = {}
+
+        self.setStyleSheet("""
+            QDialog {
+                background-color: #ffffff;
+            }
+            QLabel {
+                font-size: 11.5px;
+                color: #334155;
+            }
+            QLineEdit, QComboBox {
+                background-color: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 5px 8px;
+                font-size: 11.5px;
+                color: #1e293b;
+            }
+            QLineEdit:focus, QComboBox:focus {
+                border-color: #0f766e;
+            }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
+
+        # Header title
+        title_box = QHBoxLayout()
+        lbl_icon = QLabel()
+        lbl_icon.setPixmap(get_svg_icon(SVG_FILTER_FUNNEL, "#0f766e", 18).pixmap(18, 18))
+        title_box.addWidget(lbl_icon)
+
+        lbl_t = QLabel("Filter Table Columns (Backend)")
+        lbl_t.setStyleSheet("font-size: 14px; font-weight: 700; color: #0f172a;")
+        title_box.addWidget(lbl_t)
+        title_box.addStretch()
+        layout.addLayout(title_box)
+
+        lbl_sub = QLabel("Configure filters to query against backend records directly.")
+        lbl_sub.setStyleSheet("font-size: 11px; color: #64748b;")
+        layout.addWidget(lbl_sub)
+
+        # Scroll area for filter fields
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll_content = QWidget()
+        form_layout = QVBoxLayout(scroll_content)
+        form_layout.setContentsMargins(0, 4, 0, 4)
+        form_layout.setSpacing(10)
+
+        current_filters = self.table_service.filters
+
+        for col, field in sorted(self.table_service._column_mappings.items()):
+            raw_title = self.column_headers.get(col, field)
+            clean_title = raw_title.replace(" ▲", "").replace(" ▼", "").replace(" ⇅", "").strip()
+            if clean_title.lower() in ("actions", "desk actions", "action"):
+                continue
+            if is_sno_column(clean_title, col):
+                continue
+
+            field_box = QVBoxLayout()
+            field_box.setSpacing(4)
+            lbl = QLabel(clean_title)
+            lbl.setStyleSheet("font-weight: 600; font-size: 11.5px; color: #334155;")
+            field_box.addWidget(lbl)
+
+            curr_val = str(current_filters.get(field, ""))
+            if field.lower() in ("status", "isactive"):
+                cb = QComboBox()
+                cb.addItem("All (No filter)", "")
+                cb.addItem("Active", "Active")
+                cb.addItem("Inactive", "Inactive")
+                if curr_val.lower() in ("1", "true", "active"):
+                    cb.setCurrentIndex(1)
+                elif curr_val.lower() in ("0", "false", "inactive"):
+                    cb.setCurrentIndex(2)
+                field_box.addWidget(cb)
+                self._inputs[field] = cb
+            elif "attendance" in field.lower():
+                cb = QComboBox()
+                cb.addItem("All (No filter)", "")
+                cb.addItem("Present", "Present")
+                cb.addItem("Absent", "Absent")
+                cb.addItem("Malpractice", "Malpractice")
+                idx = cb.findData(curr_val)
+                if idx >= 0:
+                    cb.setCurrentIndex(idx)
+                field_box.addWidget(cb)
+                self._inputs[field] = cb
+            else:
+                txt = QLineEdit()
+                txt.setPlaceholderText(f"Filter by {clean_title}...")
+                txt.setText(curr_val)
+                field_box.addWidget(txt)
+                self._inputs[field] = txt
+
+            form_layout.addLayout(field_box)
+
+        scroll.setWidget(scroll_content)
+        layout.addWidget(scroll)
+
+        # Footer buttons
+        btn_box = QHBoxLayout()
+        btn_box.setSpacing(8)
+
+        btn_clear = QPushButton("Clear All Filters")
+        btn_clear.setFixedHeight(30)
+        btn_clear.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_clear.setStyleSheet("""
+            QPushButton {
+                background: #fef2f2;
+                color: #dc2626;
+                border: 1px solid #fecaca;
+                border-radius: 6px;
+                padding: 0 12px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background: #fee2e2;
+            }
+        """)
+        btn_clear.clicked.connect(self._clear_all)
+        btn_box.addWidget(btn_clear)
+
+        btn_box.addStretch()
+
+        btn_cancel = QPushButton("Cancel")
+        btn_cancel.setFixedHeight(30)
+        btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_cancel.setStyleSheet("""
+            QPushButton {
+                background: #f1f5f9;
+                color: #475569;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 0 14px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background: #e2e8f0;
+            }
+        """)
+        btn_cancel.clicked.connect(self.reject)
+        btn_box.addWidget(btn_cancel)
+
+        btn_apply = QPushButton("Apply Filters")
+        btn_apply.setFixedHeight(30)
+        btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_apply.setStyleSheet("""
+            QPushButton {
+                background: #0f766e;
+                color: #ffffff;
+                border: none;
+                border-radius: 6px;
+                padding: 0 16px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background: #0d9488;
+            }
+        """)
+        btn_apply.clicked.connect(self._apply)
+        btn_box.addWidget(btn_apply)
+
+        layout.addLayout(btn_box)
+
+    def _apply(self):
+        new_filters = {}
+        for field, widget in self._inputs.items():
+            if isinstance(widget, QComboBox):
+                val = widget.currentData() if widget.currentData() is not None else widget.currentText()
+                if val and str(val).lower() not in ("all", "all (no filter)"):
+                    new_filters[field] = val
+            elif isinstance(widget, QLineEdit):
+                val = widget.text().strip()
+                if val:
+                    new_filters[field] = val
+        self.table_service.set_filters(new_filters)
+        self.accept()
+
+    def _clear_all(self):
+        self.table_service.clear_filters()
+        self.accept()
+
+
+class ActiveFiltersBar(QFrame):
+    """
+    Toolbar displaying active filter pills with instant one-click removal and Clear All.
+    """
+    def __init__(self, table_service: TableService, column_headers: Dict[int, str], parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.table_service = table_service
+        self.column_headers = column_headers
+        self.setObjectName("osmActiveFiltersBar")
+        self.setStyleSheet("""
+            QFrame#osmActiveFiltersBar {
+                background-color: #f8fafc;
+                border-bottom: 1px solid #e2e8f0;
+            }
+        """)
+        self._setup_ui()
+        self.refresh()
+
+    def _setup_ui(self):
+        self.bar_layout = QHBoxLayout(self)
+        self.bar_layout.setContentsMargins(12, 5, 12, 5)
+        self.bar_layout.setSpacing(6)
+
+    def refresh(self):
+        while self.bar_layout.count() > 0:
+            item = self.bar_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+        filters = self.table_service.filters
+        if not filters:
+            self.setVisible(False)
+            return
+
+        self.setVisible(True)
+
+        lbl_icon = QLabel()
+        lbl_icon.setPixmap(get_svg_icon(SVG_FILTER_FUNNEL, "#0f766e", 13).pixmap(13, 13))
+        self.bar_layout.addWidget(lbl_icon)
+
+        lbl_title = QLabel("Active Filters:")
+        lbl_title.setStyleSheet("font-size: 11px; font-weight: 700; color: #475569;")
+        self.bar_layout.addWidget(lbl_title)
+
+        field_to_title = {}
+        for col, field in self.table_service._column_mappings.items():
+            raw_title = self.column_headers.get(col, field)
+            clean_title = raw_title.replace(" ▲", "").replace(" ▼", "").replace(" ⇅", "").strip()
+            field_to_title[field] = clean_title
+
+        for field_key, filter_val in filters.items():
+            title = field_to_title.get(field_key, field_key)
+            chip = QFrame()
+            chip.setStyleSheet("""
+                QFrame {
+                    background-color: #f0fdfa;
+                    border: 1px solid #99f6e4;
+                    border-radius: 11px;
+                }
+            """)
+            c_layout = QHBoxLayout(chip)
+            c_layout.setContentsMargins(8, 2, 8, 2)
+            c_layout.setSpacing(6)
+
+            lbl_chip = QLabel(f"<b>{title}:</b> {filter_val}")
+            lbl_chip.setStyleSheet("font-size: 11px; color: #0f766e;")
+            c_layout.addWidget(lbl_chip)
+
+            btn_del = QPushButton("×")
+            btn_del.setFixedSize(14, 14)
+            btn_del.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_del.setStyleSheet("""
+                QPushButton {
+                    border: none;
+                    background: transparent;
+                    color: #0f766e;
+                    font-size: 13px;
+                    font-weight: 700;
+                    padding: 0;
+                    margin: 0;
+                }
+                QPushButton:hover {
+                    color: #dc2626;
+                }
+            """)
+            btn_del.clicked.connect(lambda _, fk=field_key: self.table_service.remove_filter(fk))
+            c_layout.addWidget(btn_del)
+
+            self.bar_layout.addWidget(chip)
+
+        self.bar_layout.addStretch()
+
+        btn_clear_all = QPushButton("Clear All Filters")
+        btn_clear_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_clear_all.setStyleSheet("""
+            QPushButton {
+                background: transparent;
+                border: none;
+                color: #dc2626;
+                font-size: 11px;
+                font-weight: 600;
+                text-decoration: underline;
+                padding-right: 4px;
+            }
+            QPushButton:hover {
+                color: #b91c1c;
+            }
+        """)
+        btn_clear_all.clicked.connect(self.table_service.clear_filters)
+        self.bar_layout.addWidget(btn_clear_all)
+
+
+class FilterableHeaderView(QHeaderView):
+    """
+    Enhanced QHeaderView showing an interactive filter icon on every filterable column.
+    Clicking the filter icon opens a column filter popup; clicking elsewhere sorts.
+    Right-clicking opens the column filter context popup.
+    Excludes S.No. / serial number columns from filtering and sort arrows.
+    """
+    def __init__(self, table_service: TableService, column_headers: Dict[int, str], parent: Optional[QTableWidget] = None):
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self.table_service = table_service
+        self.column_headers = column_headers
+        self.setSectionsClickable(True)
+        self.setMouseTracking(True)
+
+    def _is_sno(self, col: int) -> bool:
+        raw_title = self.column_headers.get(col, "")
+        if not raw_title and self.model():
+            raw_title = str(self.model().headerData(col, Qt.Orientation.Horizontal) or "")
+        return is_sno_column(raw_title, col)
+
+    def _get_filter_icon_rect(self, col: int) -> QRect:
+        sec_x = self.sectionViewportPosition(col)
+        sec_w = self.sectionSize(col)
+        h = self.height()
+        return QRect(sec_x + sec_w - 22, (h - 14) // 2, 14, 14)
+
+    def sectionSizeFromContents(self, logicalIndex: int):
+        from PyQt6.QtCore import QSize
+        base_size = super().sectionSizeFromContents(logicalIndex)
+        if not self._is_sno(logicalIndex) and self.table_service.get_field_for_column(logicalIndex):
+            return QSize(base_size.width() + 26, base_size.height())
+        return base_size
+
+    def paintSection(self, painter: QPainter, rect: QRect, logicalIndex: int):
+        super().paintSection(painter, rect, logicalIndex)
+        if self._is_sno(logicalIndex):
+            return
+
+        field = self.table_service.get_field_for_column(logicalIndex)
+        if not field:
+            return
+
+        icon_rect = QRect(rect.right() - 19, rect.top() + (rect.height() - 14) // 2, 14, 14)
+        is_filtered = bool(self.table_service.filters.get(field))
+
+        if is_filtered:
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setBrush(QColor("#f0fdfa"))
+            painter.setPen(QColor("#99f6e4"))
+            painter.drawRoundedRect(icon_rect.adjusted(-2, -2, 2, 2), 4, 4)
+            painter.restore()
+
+            icon = get_svg_icon(SVG_FILTER_FUNNEL, "#0f766e", 12)
+            icon.paint(painter, icon_rect)
+        else:
+            icon = get_svg_icon(SVG_FILTER_FUNNEL, "#94a3b8", 12)
+            icon.paint(painter, icon_rect)
+
+    def mousePressEvent(self, event):
+        pos = event.pos()
+        col = self.logicalIndexAt(pos)
+        if col >= 0 and not self._is_sno(col):
+            field = self.table_service.get_field_for_column(col)
+            if field:
+                icon_rect = self._get_filter_icon_rect(col)
+                if icon_rect.adjusted(-4, -4, 4, 4).contains(pos):
+                    self._open_filter_popover(col)
+                    return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        pos = event.pos()
+        col = self.logicalIndexAt(pos)
+        if col >= 0 and not self._is_sno(col) and self.table_service.get_field_for_column(col):
+            icon_rect = self._get_filter_icon_rect(col)
+            if icon_rect.adjusted(-4, -4, 4, 4).contains(pos):
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+                col_item = self.model().headerData(col, Qt.Orientation.Horizontal) if self.model() else ""
+                clean_name = str(col_item).replace(" ▲", "").replace(" ▼", "").replace(" ⇅", "").strip()
+                field = self.table_service.get_field_for_column(col)
+                curr_filter = self.table_service.filters.get(field)
+                if curr_filter:
+                    self.setToolTip(f"Filter: '{curr_filter}' (Click to edit/clear)")
+                else:
+                    self.setToolTip(f"Filter by {clean_name}")
+                super().mouseMoveEvent(event)
+                return
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.setToolTip("")
+        super().mouseMoveEvent(event)
+
+    def contextMenuEvent(self, event):
+        pos = event.pos()
+        col = self.logicalIndexAt(pos)
+        if col >= 0 and not self._is_sno(col) and self.table_service.get_field_for_column(col):
+            self._open_filter_popover(col)
+            return
+        super().contextMenuEvent(event)
+
+    def _open_filter_popover(self, col: int):
+        if self._is_sno(col):
+            return
+        field = self.table_service.get_field_for_column(col)
+        if not field:
+            return
+        col_item = self.model().headerData(col, Qt.Orientation.Horizontal) if self.model() else ""
+        clean_name = str(col_item).replace(" ▲", "").replace(" ▼", "").replace(" ⇅", "").strip()
+
+        pop = ColumnFilterPopover(col, field, clean_name, self.table_service, self)
+        sec_x = self.sectionViewportPosition(col)
+        global_pos = self.mapToGlobal(QPoint(sec_x, self.height() + 2))
+        pop.move(global_pos)
+        pop.show()
+
+
 class PaginatedTableContainer(QFrame):
     """
     Bordered card container that wraps the table with top and bottom pagination.
@@ -432,18 +1133,53 @@ class PaginatedTableContainer(QFrame):
         self.top_pagination = TablePaginationWidget(self.table_service, position="top", parent=self)
         layout.addWidget(self.top_pagination)
 
+        # 1b. Active Filters Bar (Shows filter chips when any column filter is active)
+        self.active_filters_bar = ActiveFiltersBar(self.table_service, self._original_headers, parent=self)
+        layout.addWidget(self.active_filters_bar)
+
+        # Upgrade horizontal header to FilterableHeaderView with interactive funnel icons
+        old_hdr = self.table.horizontalHeader()
+        col_count = self.table.columnCount()
+        modes = [old_hdr.sectionResizeMode(i) for i in range(col_count)]
+        widths = [self.table.columnWidth(i) for i in range(col_count)]
+
+        self.header_view = FilterableHeaderView(self.table_service, self._original_headers, self.table)
+        self.table.setHorizontalHeader(self.header_view)
+
+        for i in range(col_count):
+            if i < len(modes):
+                self.header_view.setSectionResizeMode(i, modes[i])
+                if modes[i] in (QHeaderView.ResizeMode.Fixed, QHeaderView.ResizeMode.Interactive):
+                    self.table.setColumnWidth(i, widths[i])
+
         # 2. Table (Border removed so it attaches directly to top & bottom pagination inside container)
         self.table.setFrameShape(QFrame.Shape.NoFrame)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        pal = self.table.palette()
+        pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#0f172a"))
+        self.table.setPalette(pal)
+        self.table.setItemDelegate(TableItemDelegate(self.table))
         self.table.setStyleSheet("""
             QTableWidget {
                 border: none;
                 border-radius: 0px;
                 background-color: #ffffff;
                 outline: none;
+                selection-background-color: #f0fdfa;
+                selection-color: #0f172a;
             }
             QTableWidget::item {
                 border-bottom: 1px solid #f1f5f9;
                 padding: 4px 8px;
+            }
+            QTableWidget::item:selected {
+                background-color: #f0fdfa;
+            }
+            QTableWidget::item:selected:hover {
+                background-color: #e6f4f1;
+            }
+            QTableWidget::item:hover:!selected {
+                background-color: #f8fafc;
             }
         """)
         layout.addWidget(self.table)
@@ -458,10 +1194,25 @@ class PaginatedTableContainer(QFrame):
 
     def _bind_signals(self):
         # Click on horizontal header -> sort
-        self.table.horizontalHeader().setSectionsClickable(True)
-        self.table.horizontalHeader().sectionClicked.connect(self._on_header_section_clicked)
-        self.table_service.data_changed.connect(self._update_sort_indicators)
-        self.table_service.data_changed.connect(lambda: QTimer.singleShot(20, self._adjust_table_height))
+        self.header_view.sectionClicked.connect(self._on_header_section_clicked)
+        if hasattr(self.top_pagination, "btn_filter"):
+            self.top_pagination.btn_filter.clicked.connect(self._open_all_filters_dialog)
+
+        self.table_service.data_changed.connect(self._on_service_data_changed)
+
+    def _on_service_data_changed(self):
+        if hasattr(self, "active_filters_bar"):
+            self.active_filters_bar.refresh()
+        if hasattr(self, "top_pagination"):
+            self.top_pagination.refresh()
+        if hasattr(self, "header_view"):
+            self.header_view.viewport().update()
+        self._update_sort_indicators()
+        QTimer.singleShot(20, self._adjust_table_height)
+
+    def _open_all_filters_dialog(self):
+        dlg = QuickColumnFiltersDialog(self.table_service, self._original_headers, self)
+        dlg.exec()
 
     def _adjust_table_height(self):
         """
@@ -498,8 +1249,9 @@ class PaginatedTableContainer(QFrame):
         self.table.setFixedHeight(actual_table_h)
 
         top_h = self.top_pagination.height() if hasattr(self, "top_pagination") and self.top_pagination.height() > 0 else 38
+        filters_h = self.active_filters_bar.height() if hasattr(self, "active_filters_bar") and self.active_filters_bar.isVisible() else 0
         bot_h = self.bottom_pagination.height() if hasattr(self, "bottom_pagination") and self.bottom_pagination.height() > 0 else 38
-        self.setFixedHeight(top_h + actual_table_h + bot_h + 2)
+        self.setFixedHeight(top_h + filters_h + actual_table_h + bot_h + 2)
 
     def _on_header_section_clicked(self, col_index: int):
         self.table_service.handle_column_header_clicked(col_index)
@@ -520,18 +1272,24 @@ class PaginatedTableContainer(QFrame):
             if not raw_title:
                 continue
 
-            filter_suffix = " ▽" if "▽" in raw_title else ""
             clean_base = raw_title.replace(" ▲", "").replace(" ▼", "").replace(" ⇅", "").replace(" ▽", "").replace("▽", "").strip()
+
+            header_item = self.table.horizontalHeaderItem(col)
+
+            # Never append sort arrows or indicators to S.No. / serial columns
+            if is_sno_column(clean_base, col):
+                if header_item and header_item.text() != clean_base:
+                    header_item.setText(clean_base)
+                continue
 
             field = self.table_service.get_field_for_column(col)
             if field and field == active_field:
                 arrow = " ▲" if active_order == "asc" else " ▼"
-                display_title = f"{clean_base}{arrow}{filter_suffix}"
+                display_title = f"{clean_base}{arrow}"
             elif field:
-                display_title = f"{clean_base} ⇅{filter_suffix}"
+                display_title = f"{clean_base} ⇅"
             else:
-                display_title = f"{clean_base}{filter_suffix}"
+                display_title = f"{clean_base}"
 
-            header_item = self.table.horizontalHeaderItem(col)
             if header_item and header_item.text() != display_title:
                 header_item.setText(display_title)
