@@ -58,7 +58,6 @@ from .barcode_config_dialog import BarcodeConfigDialog
 from services.table_service import TableService
 from .table_pagination import TablePaginationWidget, PaginatedTableContainer
 from .web_page_header import WebPageHeaderWidget, WebSubTabToolbar
-from .paper_sections_preview_dialog import PaperSectionsPreviewDialog
 from .icons import (
     get_svg_icon, SVG_DASHBOARD, SVG_FOLDER, SVG_PLAY_SCAN, SVG_AUDIT,
     SVG_SHIELD_CHECK, SVG_FILE_CODE, SVG_BARCODE, SVG_LAYOUT, SVG_KEY,
@@ -1058,6 +1057,12 @@ class OSMScannerView(QWidget):
             return self.header_papers._current_project_id
         return 7
 
+    def _get_records_project_id(self) -> Optional[int]:
+        """Returns the project ID selected in the PDF Audit header dropdown (0 = All Projects)."""
+        if hasattr(self, "header_records") and getattr(self.header_records, "_current_project_id", None) is not None:
+            return self.header_records._current_project_id
+        return self._get_current_project_id()
+
     def toggle_navigation_drawer(self):
         """Toggles the left navigation drawer between expanded and compact/hidden."""
         if hasattr(self, "nav_sidebar"):
@@ -1117,9 +1122,7 @@ class OSMScannerView(QWidget):
             3: "paperNumber",
             4: "subjectName",
             5: "totalQuestions",
-            6: "maxMarks",
-            7: "questionPaper",
-            8: "allottedExaminers"
+            6: "maxMarks"
         })
         self.service_papers.data_changed.connect(self._render_papers_table)
 
@@ -1151,6 +1154,7 @@ class OSMScannerView(QWidget):
         # 6. Audit Records (Backend Paginated)
         self.service_records = TableService(
             fetch_fn=lambda p: self.db.get_paginated_pdf_records(
+                project_id=self._get_records_project_id(),
                 page=p.get("page", 1),
                 page_size=p.get("pageSize", 10),
                 search=p.get("search", ""),
@@ -1707,6 +1711,11 @@ class OSMScannerView(QWidget):
             self._update_live_config_banner()
         elif hasattr(self, "tab_config") and widget == self.tab_config:
             self._load_projects_table()
+        elif hasattr(self, "tab_records") and widget == self.tab_records:
+            self._refresh_records()
+        elif hasattr(self, "tab_papers") and widget == self.tab_papers:
+            if hasattr(self, "service_papers"):
+                self.service_papers.refresh()
         elif hasattr(self, "tab_triangulation") and widget == self.tab_triangulation:
             self._refresh_triangulation_data()
         elif hasattr(self, "tab_qp") and widget == self.tab_qp:
@@ -1866,12 +1875,6 @@ class OSMScannerView(QWidget):
         header_text_layout.addWidget(header_sub)
         header_row.addLayout(header_text_layout)
         header_row.addStretch()
-
-        btn_new_proj_top = QPushButton("Create New Project")
-        btn_new_proj_top.setObjectName("accentButton")
-        btn_new_proj_top.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_new_proj_top.clicked.connect(self._open_new_project_dialog)
-        header_row.addWidget(btn_new_proj_top)
         layout.addLayout(header_row)
 
         # KPI Summary Cards Row
@@ -2762,14 +2765,23 @@ class OSMScannerView(QWidget):
     # -------------------------------------------------------------
     def _setup_records_tab(self):
         layout = QVBoxLayout(self.tab_records)
-        layout.setContentsMargins(14, 10, 14, 10)
-        layout.setSpacing(8)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
 
-        # Top Navigation Bar (No back button as requested)
-        top_bar = self._create_page_top_bar("Projects / <b>PDF Audit Records & Synchronized Booklets</b>", show_back=False)
+        # Standardized Web Page Header with Project Dropdown matching Paper Codes page
+        self.header_records = WebPageHeaderWidget(
+            title="PDF Audit Records & Synchronized Booklets",
+            subtitle="Inspect scanned answer booklets, barcode traceability, and server synchronization status",
+            title_icon=SVG_AUDIT,
+            active_tab_id="allocations",
+            show_nav_tabs=False,
+            allow_all_projects=True,
+            parent=self.tab_records
+        )
+        self.header_records.project_changed.connect(self._on_records_header_project_changed)
+        self.header_records.tab_clicked.connect(self._on_header_nav_tab_clicked)
         self.btn_records_back = None
-        layout.addWidget(top_bar)
-        layout.addSpacing(4)
+        layout.addWidget(self.header_records)
 
         # Compact Search & Action Bar Row
         search_widget = QWidget()
@@ -2964,8 +2976,8 @@ class OSMScannerView(QWidget):
 
         # Standardized Web Page Header matching Web Portal (ProjectConfigHeader.jsx)
         self.header_papers = WebPageHeaderWidget(
-            title="Papers & Sections Management",
-            subtitle="Structure and manage examination sections, question breakdown, and allocations",
+            title="Examination Papers",
+            subtitle="View registered examination paper codes, subjects, and marking specifications",
             active_tab_id="papers",
             show_nav_tabs=False,
             parent=self.tab_papers
@@ -2980,9 +2992,9 @@ class OSMScannerView(QWidget):
         self.toolbar_papers.refresh_clicked.connect(self.service_papers.refresh)
         papers_layout.addWidget(self.toolbar_papers)
 
-        # 10-column read-only table widget
+        # 7-column read-only table widget
         self.table_papers = QTableWidget()
-        self.table_papers.setColumnCount(10)
+        self.table_papers.setColumnCount(7)
         self.table_papers.setHorizontalHeaderLabels([
             "PAPER CODE",
             "PAPER NAME",
@@ -2990,37 +3002,30 @@ class OSMScannerView(QWidget):
             "PAPER NO",
             "SUBJECT",
             "TOTAL QS",
-            "MAX MARKS",
-            "QUESTION PAPER",
-            "ALLOTTED EXAMINERS",
-            "ACTIONS"
+            "MAX MARKS"
         ])
         header = self.table_papers.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        self.table_papers.setColumnWidth(0, 115)
+        self.table_papers.setColumnWidth(0, 135)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
-        self.table_papers.setColumnWidth(2, 110)
+        self.table_papers.setColumnWidth(2, 130)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
-        self.table_papers.setColumnWidth(3, 90)
+        self.table_papers.setColumnWidth(3, 115)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.Interactive)
-        self.table_papers.setColumnWidth(5, 90)
+        self.table_papers.setColumnWidth(5, 115)
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.Interactive)
-        self.table_papers.setColumnWidth(6, 95)
-        header.setSectionResizeMode(7, QHeaderView.ResizeMode.Interactive)
-        self.table_papers.setColumnWidth(7, 125)
-        header.setSectionResizeMode(8, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(9, QHeaderView.ResizeMode.Fixed)
-        self.table_papers.setColumnWidth(9, 65)
+        self.table_papers.setColumnWidth(6, 125)
         self.table_papers.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
         self.table_papers.verticalHeader().setVisible(False)
         self.table_papers.verticalHeader().setDefaultSectionSize(38)
         self.table_papers.setAlternatingRowColors(True)
         self.table_papers.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table_papers.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table_papers.setShowGrid(False)
         self.table_papers.setStyleSheet("""
             QTableWidget {
@@ -4497,9 +4502,13 @@ class OSMScannerView(QWidget):
             self.combo_live_project.blockSignals(False)
 
         # Update Web Header projects matching active project
+        curr_pid = self._get_current_project_id()
         if hasattr(self, "header_papers"):
-            curr_pid = self._get_current_project_id()
             self.header_papers.set_projects(projects, curr_pid)
+        if hasattr(self, "header_records"):
+            prev_rec_pid = getattr(self.header_records, "_current_project_id", None)
+            target_rec_pid = 0 if prev_rec_pid == 0 else curr_pid
+            self.header_records.set_projects(projects, target_rec_pid)
 
         # Populate Projects Overview Table & Stats
         self._load_projects_table(highlight_project_id=highlight_project_id)
@@ -4688,13 +4697,34 @@ class OSMScannerView(QWidget):
             self.table_barcodes.setItem(row, 5, QTableWidgetItem("Active" if b.get("Status") else "Inactive"))
 
     def _on_header_project_changed(self, project_id: int):
-        """Called when project is changed from WebPageHeader dropdown."""
+        """Called when project is changed from WebPageHeader dropdown on Paper Codes page."""
+        changed_combo = False
         if hasattr(self, "combo_project_select"):
             idx = self.combo_project_select.findData(project_id)
-            if idx >= 0:
+            if idx >= 0 and self.combo_project_select.currentIndex() != idx:
+                changed_combo = True
                 self.combo_project_select.setCurrentIndex(idx)
-        if hasattr(self, "service_papers"):
-            self.service_papers.refresh()
+        if not changed_combo:
+            if hasattr(self, "header_records") and getattr(self.header_records, "_current_project_id", None) != 0:
+                self.header_records.select_project(project_id, emit=False)
+            if hasattr(self, "service_papers"):
+                self.service_papers._page = 1
+                self.service_papers.refresh()
+
+    def _on_records_header_project_changed(self, project_id: int):
+        """Called when project is changed from WebPageHeader dropdown on PDF Audit Records page."""
+        changed_combo = False
+        if project_id and project_id > 0:
+            if hasattr(self, "combo_project_select"):
+                idx = self.combo_project_select.findData(project_id)
+                if idx >= 0 and self.combo_project_select.currentIndex() != idx:
+                    changed_combo = True
+                    self.combo_project_select.setCurrentIndex(idx)
+            if hasattr(self, "header_papers"):
+                self.header_papers.select_project(project_id, emit=False)
+        if not changed_combo and hasattr(self, "service_records"):
+            self.service_records._page = 1
+            self.service_records.refresh()
 
     def _on_header_nav_tab_clicked(self, tab_id: str):
         """Switches main view between Dashboard, Papers & Sections, and Allocations."""
@@ -4775,46 +4805,8 @@ class OSMScannerView(QWidget):
         dlg_layout.addLayout(btn_box)
         dlg.exec()
 
-    def _view_question_paper_pdf(self, url: str, paper_code: str):
-        """Handles viewing QP PDF."""
-        if url and os.path.exists(url):
-            try:
-                os.startfile(url)
-            except Exception as e:
-                QMessageBox.warning(self, "View PDF", f"Could not open file: {e}")
-        else:
-            QMessageBox.information(
-                self, "Question Paper",
-                f"Question Paper PDF for {paper_code}:\n{url or 'Uploaded to secure OSM storage.'}"
-            )
-
-    def _show_examiner_details(self, examiner_name: str, paper_id: Any):
-        """Displays examiner allocation details."""
-        QMessageBox.information(
-            self, "Allotted Examiner",
-            f"Examiner: {examiner_name}\nAssigned to Paper ID #{paper_id}\nStatus: Active Evaluation"
-        )
-
-    def _open_edit_paper_sections(self, paper_data: dict):
-        """Opens Section Configuration view for the paper matching Web Portal."""
-        p_code = paper_data.get("PaperCode", "")
-        p_name = paper_data.get("PaperName", "")
-        QMessageBox.information(
-            self, "Section Configuration",
-            f"Section & Question Breakdown for {p_code} - {p_name}\nAll sections and question allocations are active."
-        )
-
-    def _view_paper_details(self, paper_data: dict):
-        """Displays comprehensive read-only paper overview, question breakdown, and sections preview."""
-        dlg = PaperSectionsPreviewDialog(
-            paper_data=paper_data,
-            on_view_pdf=self._view_question_paper_pdf,
-            parent=self
-        )
-        dlg.exec()
-
     def _render_papers_table(self):
-        """Renders the paginated slice of papers & sections in clean, single-row compact format."""
+        """Renders the paginated slice of examination papers in clean, single-row compact format."""
         if not hasattr(self, "table_papers") or not hasattr(self, "service_papers"):
             return
         items = self.service_papers.items
@@ -4871,94 +4863,6 @@ class OSMScannerView(QWidget):
             lbl_mm.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
             lbl_mm.setStyleSheet("font-size: 12px; font-weight: 800; color: #0f766e; padding-left: 6px;")
             self.table_papers.setCellWidget(row, 6, lbl_mm)
-
-            # Col 7: Question Paper (Pill Button VIEW PDF)
-            w_qp = QWidget()
-            l_qp = QHBoxLayout(w_qp)
-            l_qp.setContentsMargins(0, 0, 0, 0)
-            l_qp.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-            btn_qp = QPushButton("  VIEW PDF")
-            btn_qp.setIcon(get_svg_icon(SVG_EYE, "#059669", 11))
-            btn_qp.setFixedHeight(26)
-            btn_qp.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_qp.setStyleSheet("""
-                QPushButton {
-                    background-color: #ecfdf5;
-                    border: 1px solid #a7f3d0;
-                    color: #059669;
-                    border-radius: 5px;
-                    padding: 2px 8px;
-                    font-size: 10px;
-                    font-weight: 800;
-                    letter-spacing: 0.3px;
-                }
-                QPushButton:hover {
-                    background-color: #d1fae5;
-                    border-color: #6ee7b7;
-                }
-            """)
-            qp_url = pc.get("QuestionPaperPdfUrl") or ""
-            btn_qp.clicked.connect(lambda _, url=qp_url, pcode=p_code: self._view_question_paper_pdf(url, pcode))
-            l_qp.addWidget(btn_qp)
-            self.table_papers.setCellWidget(row, 7, w_qp)
-
-            # Col 8: Allotted Examiners (Pill Button)
-            w_ex = QWidget()
-            l_ex = QHBoxLayout(w_ex)
-            l_ex.setContentsMargins(0, 0, 0, 0)
-            l_ex.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-            ex_name = str(pc.get("allottedExaminers") or "Anu Upadhyay")
-            btn_ex = QPushButton(f"  {ex_name}")
-            btn_ex.setIcon(get_svg_icon(SVG_USER, "#2563eb", 11))
-            btn_ex.setFixedHeight(26)
-            btn_ex.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_ex.setStyleSheet("""
-                QPushButton {
-                    background-color: #eff6ff;
-                    border: 1px solid #bfdbfe;
-                    color: #2563eb;
-                    border-radius: 5px;
-                    padding: 2px 8px;
-                    font-size: 10px;
-                    font-weight: 700;
-                }
-                QPushButton:hover {
-                    background-color: #dbeafe;
-                    border-color: #93c5fd;
-                }
-            """)
-            btn_ex.clicked.connect(lambda _, ename=ex_name, pid=pc.get("PaperId"): self._show_examiner_details(ename, pid))
-            l_ex.addWidget(btn_ex)
-            self.table_papers.setCellWidget(row, 8, w_ex)
-
-            # Col 9: Actions (ONLY Eye Icon, No Button Border)
-            w_act = QWidget()
-            l_act = QHBoxLayout(w_act)
-            l_act.setContentsMargins(0, 0, 0, 0)
-            l_act.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-            btn_preview = QPushButton()
-            btn_preview.setFixedSize(28, 28)
-            btn_preview.setIcon(get_svg_icon(SVG_EYE, "#059669", 14))
-            btn_preview.setIconSize(QSize(14, 14))
-            btn_preview.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_preview.setToolTip("Preview Paper & Section Breakdown")
-            btn_preview.setStyleSheet("""
-                QPushButton {
-                    border: 1px solid #bbf7d0;
-                    background-color: #f0fdf4;
-                    border-radius: 6px;
-                    margin: 0px;
-                    padding: 0px;
-                }
-                QPushButton:hover {
-                    background-color: #dcfce7;
-                    border-color: #22c55e;
-                }
-            """)
-            btn_preview.clicked.connect(lambda _, pdata=pc: self._view_paper_details(pdata))
-            l_act.addWidget(btn_preview)
-            self.table_papers.setCellWidget(row, 9, w_act)
 
         if hasattr(self, "container_papers"):
             self.container_papers._adjust_table_height()
@@ -5590,9 +5494,22 @@ class OSMScannerView(QWidget):
                 self.combo_live_project.setCurrentIndex(idx_p)
                 self.combo_live_project.blockSignals(False)
 
+        # Synchronize Web Page Headers (Paper Codes & PDF Audit Records)
+        if hasattr(self, "header_papers") and curr_p_id is not None:
+            self.header_papers.select_project(curr_p_id, emit=False)
+        if hasattr(self, "header_records") and curr_p_id is not None:
+            if getattr(self.header_records, "_current_project_id", None) != 0:
+                self.header_records.select_project(curr_p_id, emit=False)
+
         self._load_project_papers_dropdown(curr_p_id)
         self._load_saved_project_configuration()
         self._update_live_config_banner()
+        if hasattr(self, "service_papers"):
+            self.service_papers._page = 1
+            self.service_papers.refresh()
+        if hasattr(self, "service_records"):
+            self.service_records._page = 1
+            self.service_records.refresh()
 
     def _on_live_project_changed(self, idx: int):
         """Propagates project selection made directly on Live Screen banner to project configuration."""
@@ -7928,8 +7845,8 @@ class OSMScannerView(QWidget):
     # Records & Traceability
     # -------------------------------------------------------------
     def _refresh_records(self):
-        records = self.db.get_pdf_records(limit=1000)
-        self.service_records.set_data(records)
+        if hasattr(self, "service_records"):
+            self.service_records.refresh()
 
     def _search_records(self, query: str):
         self.service_records.set_search(query)

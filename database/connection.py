@@ -1686,23 +1686,28 @@ class DatabaseManager:
             cursor.close()
             conn.close()
 
-    def get_pdf_records(self, limit: int = 100, search_query: Optional[str] = None) -> List[Dict[str, Any]]:
+    def get_pdf_records(
+        self,
+        limit: int = 100,
+        search_query: Optional[str] = None,
+        project_id: Optional[int] = None
+    ) -> List[Dict[str, Any]]:
         conn = self.get_raw_connection()
         cursor = conn.cursor()
         records = []
         try:
+            conditions = ["1=1"]
+            params: List[Any] = []
+            if project_id and int(project_id) > 0:
+                conditions.append("project_id = %s")
+                params.append(int(project_id))
             if search_query:
-                param = (f"%{search_query}%", f"%{search_query}%", limit)
-                q = """
-                SELECT * FROM pdf_records 
-                WHERE generated_barcode LIKE %s OR pdf_name LIKE %s 
-                ORDER BY 1 DESC LIMIT %s
-                """
-                cursor.execute(q, param)
-            else:
-                param = (limit,)
-                q = "SELECT * FROM pdf_records ORDER BY 1 DESC LIMIT %s"
-                cursor.execute(q, param)
+                conditions.append("(generated_barcode LIKE %s OR pdf_name LIKE %s)")
+                params.extend([f"%{search_query}%", f"%{search_query}%"])
+            where_clause = " WHERE " + " AND ".join(conditions)
+            q = f"SELECT * FROM pdf_records{where_clause} ORDER BY 1 DESC LIMIT %s"
+            params.append(limit)
+            cursor.execute(q, tuple(params))
 
             rows = cursor.fetchall()
             cols = [desc[0] for desc in cursor.description]
@@ -2755,10 +2760,7 @@ class DatabaseManager:
             COALESCE(p.TotalQuestions, 25) AS TotalQuestions,
             COALESCE(p.MaxMarks, 100) AS MaxMarks,
             COALESCE(s.SubName, 'Chemistry') AS SubjectName,
-            COALESCE(pp.IsActive, p.IsActive, 1) AS Status,
-            1 AS IsConfigured,
-            'VIEW PDF' AS questionPaper,
-            'Anu Upadhyay' AS allottedExaminers
+            COALESCE(pp.IsActive, p.IsActive, 1) AS Status
         FROM projectpapers pp
         INNER JOIN papers p ON pp.PaperId = p.PaperId
         LEFT JOIN subjects s ON (s.SubCode = p.PaperCode OR s.SubCode = REPLACE(p.PaperCode, '-', '') OR s.SubCode = CONCAT(SUBSTRING(p.PaperCode, 1, 2), '-', SUBSTRING(p.PaperCode, 3)))
@@ -2788,14 +2790,11 @@ class DatabaseManager:
                 CONCAT('CATCH-', LPAD(p.PaperId, 3, '0')) AS CatchNo,
                 p.PaperCode,
                 p.PaperName,
-                '1' AS PaperNumber,
-                25 AS TotalQuestions,
-                100 AS MaxMarks,
+                COALESCE(p.PaperNumber, '1') AS PaperNumber,
+                COALESCE(p.TotalQuestions, 25) AS TotalQuestions,
+                COALESCE(p.MaxMarks, 100) AS MaxMarks,
                 'Chemistry' AS SubjectName,
-                p.IsActive AS Status,
-                1 AS IsConfigured,
-                'VIEW PDF' AS questionPaper,
-                'Anu Upadhyay' AS allottedExaminers
+                p.IsActive AS Status
             FROM papers p
             {"WHERE p.PaperCode LIKE %s OR p.PaperName LIKE %s" if search else ""}
             ORDER BY p.PaperId {order_dir}
@@ -2968,6 +2967,7 @@ class DatabaseManager:
 
     def get_paginated_pdf_records(
         self,
+        project_id: Optional[int] = None,
         page: int = 1,
         page_size: int = 10,
         search: str = "",
@@ -2982,6 +2982,10 @@ class DatabaseManager:
 
         conditions = ["1=1"]
         params: List[Any] = []
+
+        if project_id and int(project_id) > 0:
+            conditions.append("project_id = %s")
+            params.append(int(project_id))
 
         if search:
             search_pat = f"%{search.strip()}%"

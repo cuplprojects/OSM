@@ -58,11 +58,12 @@ class WebPageHeaderWidget(QFrame):
 
     def __init__(
         self,
-        title: str = "Papers & Sections Management",
-        subtitle: str = "Structure and manage examination sections, question breakdown, and allocations",
+        title: str = "Examination Papers",
+        subtitle: str = "View registered examination paper codes, subjects, and marking specifications",
         title_icon: str = SVG_FILE_TEXT,
         active_tab_id: str = "papers",
         show_nav_tabs: bool = False,
+        allow_all_projects: bool = False,
         parent: Optional[QWidget] = None
     ):
         super().__init__(parent)
@@ -71,6 +72,7 @@ class WebPageHeaderWidget(QFrame):
         self.title_icon = title_icon
         self.active_tab_id = active_tab_id
         self.show_nav_tabs = show_nav_tabs
+        self.allow_all_projects = allow_all_projects
         self._project_list: List[Dict[str, Any]] = []
         self._current_project_id: Optional[int] = None
         self._current_project_name: str = "End Semester Examination Nov 2026"
@@ -289,20 +291,47 @@ class WebPageHeaderWidget(QFrame):
         """Populates the project dropdown selector with active projects only."""
         self._project_list = [p for p in (projects or []) if bool(p.get("IsActive", p.get("Status", 1)))]
         self.proj_menu.clear()
+        if self.allow_all_projects:
+            all_action = self.proj_menu.addAction("All Projects")
+            all_action.triggered.connect(lambda _: self._on_select_project(0, "All Projects"))
+            if self._project_list:
+                self.proj_menu.addSeparator()
         for p in self._project_list:
             pid = p.get("ProjectId")
             pname = p.get("ProjectName", f"Project #{pid}")
             action = self.proj_menu.addAction(pname)
             action.triggered.connect(lambda _, prid=pid, prname=pname: self._on_select_project(prid, prname))
 
-        if active_id:
+        if active_id == 0 and self.allow_all_projects:
+            self._on_select_project(0, "All Projects", emit=False)
+        elif active_id:
+            matched = False
             for p in self._project_list:
                 if p.get("ProjectId") == active_id:
                     self._on_select_project(active_id, p.get("ProjectName", f"Project #{active_id}"), emit=False)
+                    matched = True
                     break
+            if not matched:
+                if self.allow_all_projects:
+                    self._on_select_project(0, "All Projects", emit=False)
+                elif self._project_list:
+                    first = self._project_list[0]
+                    self._on_select_project(first.get("ProjectId"), first.get("ProjectName", "Active Project"), emit=False)
+        elif self.allow_all_projects:
+            self._on_select_project(0, "All Projects", emit=False)
         elif self._project_list:
             first = self._project_list[0]
             self._on_select_project(first.get("ProjectId"), first.get("ProjectName", "Active Project"), emit=False)
+
+    def select_project(self, project_id: Optional[int], emit: bool = False):
+        """Selects a project in the header dropdown without rebuilding the menu."""
+        if project_id == 0 and self.allow_all_projects:
+            self._on_select_project(0, "All Projects", emit=emit)
+            return
+        for p in self._project_list:
+            if p.get("ProjectId") == project_id:
+                self._on_select_project(int(project_id), p.get("ProjectName", f"Project #{project_id}"), emit=emit)
+                return
 
     def _on_select_project(self, project_id: int, project_name: str, emit: bool = True):
         self._current_project_id = project_id
@@ -363,7 +392,7 @@ class WebSubTabToolbar(QWidget):
             left_layout = QHBoxLayout()
             left_layout.setSpacing(10)
 
-            lbl_title = QLabel("Examination Papers & Section Details")
+            lbl_title = QLabel("Examination Paper Details")
             lbl_title.setStyleSheet("font-size: 14px; font-weight: 800; color: #0f172a;")
             left_layout.addWidget(lbl_title)
 
