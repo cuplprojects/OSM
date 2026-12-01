@@ -336,6 +336,9 @@ class MainWindow(QMainWindow):
         self.is_capturing = False
         self._is_probing = False
         self._is_last_frame_dummy = False
+        self._object_or_hand_detected = False
+        self._object_detected_desc = ""
+        self._last_obj_check_ts = 0.0
 
         # Page-turn auto detector (Strict Zero-Movement Stillness & Clarity Detector)
         self.auto_page_turn_enabled = False
@@ -355,7 +358,7 @@ class MainWindow(QMainWindow):
 
         # Interval Scan Timer
         self._interval_timer = QTimer(self)
-        self._interval_timer.timeout.connect(self.trigger_capture)
+        self._interval_timer.timeout.connect(lambda: self.trigger_capture(show_popup=False))
 
         self._setup_ui()
         self._bind_signals()
@@ -659,8 +662,6 @@ class MainWindow(QMainWindow):
         adv_layout.setSpacing(4)
         
         # Raw feed defaults: all artificial filter corrections disabled
-        self.chk_finger_removal = QCheckBox("Finger Cot Erase")
-        self.chk_finger_removal.setChecked(False)
         self.chk_auto_deskew = QCheckBox("Auto Deskew")
         self.chk_auto_deskew.setChecked(True)
         self.chk_auto_rotate_template = QCheckBox("Auto-Rotate")
@@ -676,7 +677,6 @@ class MainWindow(QMainWindow):
         self.chk_flatten = QCheckBox("Flatten Curve")
         self.chk_flatten.setChecked(False)
 
-        adv_layout.addWidget(self.chk_finger_removal)
         adv_layout.addWidget(self.chk_auto_deskew)
         adv_layout.addWidget(self.chk_auto_rotate_template)
         adv_layout.addWidget(self.chk_block_low_light)
@@ -692,28 +692,17 @@ class MainWindow(QMainWindow):
         # ---------------------------------------------------------
         sec_trigger = CollapsibleSection("Trigger", parent=sidebar, is_expanded=False)
 
-        # Underlying hidden QComboBox for backward compatibility & tests
-        self.combo_trigger_mode = QComboBox()
-        self.combo_trigger_mode.addItem("Manual (Pedal / Key / Click)", "manual")
-        self.combo_trigger_mode.addItem("Auto Page-Turn Trigger", "auto_turn")
-        self.combo_trigger_mode.setVisible(False)
-        self.combo_trigger_mode.currentIndexChanged.connect(self._on_trigger_mode_changed)
-
         trig_btn_row = QHBoxLayout()
         trig_btn_row.setContentsMargins(0, 2, 0, 2)
         trig_btn_row.setSpacing(4)
 
-        self.btn_trig_manual = QPushButton("Manual")
-        self.btn_trig_manual.setToolTip("Manual Trigger (Pedal / Key / Space)")
-        self.btn_trig_manual.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_trig_manual.clicked.connect(lambda: self._set_trigger_mode_by_key("manual"))
-
-        self.btn_trig_auto = QPushButton("Auto")
-        self.btn_trig_auto.setToolTip("Auto Page-Turn Trigger")
+        self.btn_trig_auto = QPushButton("Auto Scan")
+        self.btn_trig_auto.setCheckable(True)
+        self.btn_trig_auto.setChecked(False)
+        self.btn_trig_auto.setToolTip("Toggle Auto Page-Turn Scan (Spacebar & Scan button remain active anytime)")
         self.btn_trig_auto.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_trig_auto.clicked.connect(lambda: self._set_trigger_mode_by_key("auto_turn"))
+        self.btn_trig_auto.toggled.connect(self._on_auto_turn_toggled)
 
-        trig_btn_row.addWidget(self.btn_trig_manual, 1)
         trig_btn_row.addWidget(self.btn_trig_auto, 1)
         sec_trigger.addLayout(trig_btn_row)
 
@@ -1018,7 +1007,7 @@ class MainWindow(QMainWindow):
         self._update_sidebar_visibility()
 
         self._update_scan_mode_buttons()
-        self._update_trigger_mode_buttons()
+        self._update_auto_scan_button()
         self.refresh_sidebar_pages(select_last=True)
 
         main_layout.addWidget(self.tabs, 1)
@@ -1068,16 +1057,14 @@ class MainWindow(QMainWindow):
         if hasattr(self, "gallery_view") and hasattr(self.gallery_view, "image_clicked"):
             self.gallery_view.image_clicked.connect(self.open_sidebar)
 
-        # Synchronize gallery changes to sidebar page list
+        # Synchronize gallery changes to sidebar page list and live booklet session state
         if hasattr(self, "gallery_view") and self.gallery_view:
-            if hasattr(self.gallery_view, "btn_clear"):
-                self.gallery_view.btn_clear.clicked.connect(lambda: self.refresh_sidebar_pages(select_last=False))
-            if hasattr(self.gallery_view, "btn_delete"):
-                self.gallery_view.btn_delete.clicked.connect(lambda: self.refresh_sidebar_pages(select_last=False))
-            if hasattr(self.gallery_view, "btn_rot_left"):
-                self.gallery_view.btn_rot_left.clicked.connect(lambda: self.refresh_sidebar_pages(select_last=False))
-            if hasattr(self.gallery_view, "btn_rot_right"):
-                self.gallery_view.btn_rot_right.clicked.connect(lambda: self.refresh_sidebar_pages(select_last=False))
+            if hasattr(self.gallery_view, "pages_cleared"):
+                self.gallery_view.pages_cleared.connect(self._on_gallery_pages_cleared)
+            if hasattr(self.gallery_view, "page_deleted"):
+                self.gallery_view.page_deleted.connect(self._on_gallery_page_deleted)
+            if hasattr(self.gallery_view, "page_rotated"):
+                self.gallery_view.page_rotated.connect(lambda: self.refresh_sidebar_pages(select_last=False))
 
     def _setup_project_scan_banner(self):
         """Constructs the Project Scanning & PDF On-The-Go control banner in Camera View."""
@@ -1596,7 +1583,7 @@ class MainWindow(QMainWindow):
             self.combo_banner_paper.setEnabled(False)
             self.combo_banner_paper.setVisible(False)
         self.btn_banner_finalize.setVisible(True)
-        self.btn_banner_view_table.setVisible(True)
+        self.btn_banner_view_table.setVisible(False)
         self.btn_banner_stop_session.setVisible(True)
         if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_ocr_validation_mode"):
             self._update_ocr_toggle_ui(self.osm_view._get_ocr_validation_mode())
@@ -1632,10 +1619,10 @@ class MainWindow(QMainWindow):
             self.osm_view._start_live_scan_session()
 
     def _on_banner_view_table(self):
-        """Switches to the OSM Live Booklet Scan table to view live page analysis."""
+        """Navigates to PDF Audit Records when invoked."""
         if hasattr(self, "osm_view"):
             self.tabs.setCurrentWidget(self.osm_view)
-            self.osm_view.switch_to_page(self.osm_view.tab_live)
+            self.osm_view.switch_to_page(self.osm_view.tab_records)
 
     def _on_banner_correct_clicked(self):
         """Opens sequence correction dialog for the active sequence error or booklet correction."""
@@ -1963,7 +1950,7 @@ class MainWindow(QMainWindow):
             self._update_scan_button_state()
             return
 
-        # Real-time frame illumination & optical glare telemetry
+        # Real-time frame illumination, optical glare, and object/hand obstruction telemetry
         if self.last_frame_raw is not None:
             telemetry = CZURImageProcessor.detect_glare_and_telemetry(self.last_frame_raw[::4, ::4])
             self.current_brightness = telemetry["luminance_pct"]
@@ -1976,6 +1963,15 @@ class MainWindow(QMainWindow):
             meta["glare_pct"] = telemetry["glare_pct"]
             meta["has_excessive_glare"] = telemetry["has_excessive_glare"]
             meta["illumination_status"] = telemetry["status"]
+
+            # Periodically evaluate hand / foreign object obstruction (~5-6 Hz) for responsive blocking without overhead
+            now_ts = time.monotonic()
+            if (now_ts - getattr(self, "_last_obj_check_ts", 0.0)) >= 0.16:
+                self._last_obj_check_ts = now_ts
+                has_obj, _kind, obj_desc, _area = CZURImageProcessor.detect_object_or_hand(self.last_frame_raw)
+                self._object_or_hand_detected = bool(has_obj)
+                self._object_detected_desc = obj_desc if has_obj else ""
+                self.camera_view.set_hand_detected(bool(has_obj))
 
         # Synchronize threshold rules to preview
         self.camera_view._min_brightness_threshold = self.min_brightness_threshold
@@ -2005,18 +2001,55 @@ class MainWindow(QMainWindow):
                 return False
         return True
 
+    def is_low_light_blocked(self) -> bool:
+        """Returns True when low-light protection is active and current camera brightness is below threshold."""
+        if not self.block_low_light:
+            return False
+        if not self.has_active_camera():
+            return False
+        return float(getattr(self, "current_brightness", 0.0)) < float(getattr(self, "min_brightness_threshold", 22.0))
+
+    def is_object_or_hand_blocked(self) -> bool:
+        """Returns True when a hand or foreign object is detected on the active camera document bed."""
+        if not self.has_active_camera():
+            return False
+        return bool(getattr(self, "_object_or_hand_detected", False))
+
     def _update_scan_button_state(self):
-        """Updates the enabled state and tooltip of the SCAN button based on camera presence and permissions."""
+        """Updates the enabled state and tooltip of the SCAN button based on camera presence, low light, object detection, and permissions."""
         if not hasattr(self, "btn_scan"):
             return
         can_scan_perm = auth_manager.has_permission("SCANNER_CONTROL")
         cam_active = self.has_active_camera()
-        is_enabled = can_scan_perm and cam_active
+        low_light = self.is_low_light_blocked()
+        obj_blocked = self.is_object_or_hand_blocked()
+        is_enabled = can_scan_perm and cam_active and not low_light and not obj_blocked
         self.btn_scan.setEnabled(is_enabled)
+
+        prev_low_light = getattr(self, "_was_low_light_blocked", False)
+        prev_obj_blocked = getattr(self, "_was_object_blocked", False)
+        self._was_low_light_blocked = low_light
+        self._was_object_blocked = obj_blocked
+
         if not cam_active:
             self.btn_scan.setToolTip("No camera connected or camera is offline. Connect a camera to scan.")
+        elif low_light:
+            msg = (
+                f"Low Light Error ({self.current_brightness:.1f}% < {self.min_brightness_threshold:.0f}%): "
+                "Cannot scan in low light. Please turn on scanner lights."
+            )
+            self.btn_scan.setToolTip(msg)
+            if not prev_low_light and hasattr(self, "status_bar") and self.status_bar:
+                self.status_bar.showMessage(f"[!] {msg}")
+        elif obj_blocked:
+            msg = "Object Detected: Hand or foreign object detected on document. Remove it before scanning."
+            self.btn_scan.setToolTip(msg)
+            if not prev_obj_blocked and hasattr(self, "status_bar") and self.status_bar:
+                self.status_bar.showMessage(f"[!] {msg}")
         else:
             self.btn_scan.setToolTip("Capture document scan (Space)")
+            if (prev_low_light or prev_obj_blocked) and hasattr(self, "status_bar") and self.status_bar:
+                self.status_bar.showMessage("Ready to scan.", 3000)
 
     def _toggle_adv_enh_drawer(self):
         is_vis = not self.adv_drawer.isVisible()
@@ -2062,17 +2095,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, "btn_mode_book"):
             self.btn_mode_book.setStyleSheet(active_style if is_book else inactive_style)
 
-    def _set_trigger_mode_by_key(self, key: str):
-        idx = 1 if key == "auto_turn" else 0
-        if hasattr(self, "combo_trigger_mode"):
-            if self.combo_trigger_mode.currentIndex() != idx:
-                self.combo_trigger_mode.setCurrentIndex(idx)
-            else:
-                self._update_trigger_mode_buttons()
-
-    def _update_trigger_mode_buttons(self):
-        curr_key = self.combo_trigger_mode.currentData() if hasattr(self, "combo_trigger_mode") else "manual"
-        is_auto = (curr_key == "auto_turn")
+    def _update_auto_scan_button(self):
+        is_auto = bool(getattr(self, "auto_page_turn_enabled", False))
         active_style = """
             QPushButton {
                 background: #0f766e;
@@ -2096,21 +2120,18 @@ class MainWindow(QMainWindow):
             }
             QPushButton:hover { background: #e2e8f0; }
         """
-        if hasattr(self, "btn_trig_manual"):
-            self.btn_trig_manual.setStyleSheet(inactive_style if is_auto else active_style)
         if hasattr(self, "btn_trig_auto"):
+            self.btn_trig_auto.blockSignals(True)
+            self.btn_trig_auto.setChecked(is_auto)
+            self.btn_trig_auto.setText("Auto Scan: ON" if is_auto else "Auto Scan")
             self.btn_trig_auto.setStyleSheet(active_style if is_auto else inactive_style)
+            self.btn_trig_auto.blockSignals(False)
 
     def _on_scan_mode_changed(self, index: int):
         self._update_scan_mode_buttons()
         mode = self.combo_scan_mode.currentData()
         if mode == "book":
             self.chk_flatten.setChecked(True)
-
-    def _on_trigger_mode_changed(self, index: int):
-        self._update_trigger_mode_buttons()
-        is_auto = (self.combo_trigger_mode.currentData() == "auto_turn")
-        self.chk_auto_turn.setChecked(is_auto)
 
     def _on_sidebar_page_clicked(self, item: QListWidgetItem):
         self.open_sidebar()
@@ -2212,20 +2233,56 @@ class MainWindow(QMainWindow):
             parent=self.window() or self
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            # If OSM Scanner live session is active with booklet pages, synchronize deletion
-            if hasattr(self, "osm_view") and getattr(self.osm_view, "_live_session_active", False):
-                if hasattr(self.osm_view, "discard_and_rescan_page") and 0 <= page_idx < len(self.osm_view.live_booklet_images):
-                    self.osm_view.discard_and_rescan_page(page_idx + 1)
+            # Synchronize deletion across doc_manager and live booklet state
+            if hasattr(self, "osm_view") and 0 <= page_idx < len(getattr(self.osm_view, "live_booklet_images", [])):
+                if hasattr(self.osm_view, "discard_page"):
+                    self.osm_view.discard_page(page_idx + 1, sync_doc_manager=True)
                 else:
                     self.doc_manager.delete_page(page_idx)
             else:
                 self.doc_manager.delete_page(page_idx)
 
-            # Refresh both sidebar and gallery views
+            # Refresh sidebar, gallery, and OCR inspector views
             self.refresh_sidebar_pages(select_last=False)
             if hasattr(self, "gallery_view") and self.gallery_view:
                 self.gallery_view.refresh_gallery(select_last=False)
+            if hasattr(self, "ocr_view") and self.ocr_view:
+                self.ocr_view.load_page(min(page_idx, max(0, len(self.doc_manager.pages) - 1)))
             self.status_bar.showMessage(f"Page {page_num} deleted.", 4000)
+
+    def _on_gallery_page_deleted(self, page_idx: int):
+        """Synchronizes single-page deletion from Gallery across live booklet state, sidebar, and OCR inspector."""
+        if hasattr(self, "osm_view") and 0 <= page_idx < len(getattr(self.osm_view, "live_booklet_images", [])):
+            if hasattr(self.osm_view, "discard_page"):
+                self.osm_view.discard_page(page_idx + 1, sync_doc_manager=False)
+        self.refresh_sidebar_pages(select_last=False)
+        if hasattr(self, "ocr_view") and self.ocr_view:
+            self.ocr_view.load_page(min(page_idx, max(0, len(self.doc_manager.pages) - 1)))
+        self.status_bar.showMessage(f"Page {page_idx + 1} deleted.", 4000)
+
+    def _on_gallery_pages_cleared(self):
+        """Clears all scanned pages and resets booklet/sequence/OCR/banner state across the entire app."""
+        self.refresh_sidebar_pages(select_last=False)
+        if hasattr(self, "ocr_view") and self.ocr_view:
+            self.ocr_view.load_page(0)
+        if hasattr(self, "page_turn_detector"):
+            self.page_turn_detector.reset()
+        self._last_sequence_error_data = None
+        if hasattr(self, "btn_banner_correct"):
+            self.btn_banner_correct.setVisible(False)
+        if hasattr(self, "osm_view") and self.osm_view:
+            keep_active = getattr(self.osm_view, "_live_session_active", False)
+            if hasattr(self.osm_view, "clear_all_session_pages"):
+                self.osm_view.clear_all_session_pages(keep_session_active=keep_active, sync_doc_manager=False)
+            if keep_active and hasattr(self, "lbl_banner_detail"):
+                tpl = self.osm_view._get_active_template_config()
+                tot = int(tpl.get("total_pages", 32))
+                self.lbl_banner_detail.setText(
+                    f"<span style='color: #64748b;'><b>PDF On-The-Go:</b> <b style='color: #0f766e;'>0 / {tot}</b> pages scanned  •  Cleared — Ready to scan from Page 1</span>"
+                )
+            else:
+                self._update_banner_ui_standard()
+        self.status_bar.showMessage("All scanned pages cleared.", 4000)
 
     def _create_sidebar_page_item(self, idx: int, page) -> QListWidgetItem:
         """Helper to create a configured thumbnail list widget item for a scanned page."""
@@ -2298,13 +2355,12 @@ class MainWindow(QMainWindow):
             self._export_images()
 
     def _on_auto_turn_toggled(self, checked: bool):
-        self.auto_page_turn_enabled = checked
-        if hasattr(self, "combo_trigger_mode"):
-            idx = 1 if checked else 0
-            if self.combo_trigger_mode.currentIndex() != idx:
-                self.combo_trigger_mode.blockSignals(True)
-                self.combo_trigger_mode.setCurrentIndex(idx)
-                self.combo_trigger_mode.blockSignals(False)
+        self.auto_page_turn_enabled = bool(checked)
+        if hasattr(self, "chk_auto_turn") and self.chk_auto_turn.isChecked() != self.auto_page_turn_enabled:
+            self.chk_auto_turn.blockSignals(True)
+            self.chk_auto_turn.setChecked(self.auto_page_turn_enabled)
+            self.chk_auto_turn.blockSignals(False)
+        self._update_auto_scan_button()
         if checked:
             if hasattr(self, "page_turn_detector"):
                 self.page_turn_detector.reset()
@@ -2343,21 +2399,22 @@ class MainWindow(QMainWindow):
             if hasattr(self, "camera_view"):
                 self.camera_view.set_hand_detected(False)
             self.status_bar.showMessage("Document 100% steady & clear! Capturing...")
-            self.trigger_capture()
+            self.trigger_capture(show_popup=False)
 
-    def trigger_capture(self):
+    def trigger_capture(self, _checked: bool = False, show_popup: bool = True):
         """Execute capture of current document frame with illumination checking and template auto-rotation."""
         if self.is_capturing:
             return
 
         if not self.has_active_camera():
             self.status_bar.showMessage("[!] Cannot scan: No active camera or CZUR scanner connected to this PC.")
-            QMessageBox.warning(
-                self,
-                "No Camera Detected",
-                "Cannot scan or capture images because no camera is currently connected or turned on.\n\n"
-                "Please connect a CZUR scanner or webcam to this PC and ensure the camera is active before scanning."
-            )
+            if show_popup:
+                QMessageBox.warning(
+                    self,
+                    "No Camera Detected",
+                    "Cannot scan or capture images because no camera is currently connected or turned on.\n\n"
+                    "Please connect a CZUR scanner or webcam to this PC and ensure the camera is active before scanning."
+                )
             return
 
         if self.last_frame_raw is None:
@@ -2375,14 +2432,44 @@ class MainWindow(QMainWindow):
             capture_frame = self.last_valid_frame_raw
             curr_brightness = CZURImageProcessor.calculate_brightness(capture_frame)
 
-        # Check illumination level before capturing (block click if too dark)
+        # Check illumination level before capturing (block click/capture if too dark)
         if self.block_low_light:
             if curr_brightness < self.min_brightness_threshold:
+                self.current_brightness = curr_brightness
+                self._update_scan_button_state()
+                err_msg = (
+                    f"Low Light Error: Illumination is too low ({curr_brightness:.1f}% < {self.min_brightness_threshold:.0f}%).\n\n"
+                    "Capture is blocked in low light. Please turn on the scanner lights or improve lighting before scanning."
+                )
                 self.status_bar.showMessage(
-                    f"[!] Capture Blocked: Insufficient light ({curr_brightness:.1f}% < {self.min_brightness_threshold:.0f}%). Please turn on scanner lights."
+                    f"[!] Capture Blocked — Low Light ({curr_brightness:.1f}% < {self.min_brightness_threshold:.0f}%). Turn on scanner lights."
                 )
                 self.camera_view.update()
+                if show_popup:
+                    QMessageBox.critical(self, "Low Light — Capture Blocked", err_msg)
                 return
+
+        # Check for hand or foreign object on document before capturing (block manual Spacebar / button capture)
+        has_obj, obj_kind, obj_desc, _ = CZURImageProcessor.detect_object_or_hand(capture_frame)
+        self._object_or_hand_detected = bool(has_obj)
+        self._object_detected_desc = obj_desc if has_obj else ""
+        if hasattr(self, "camera_view"):
+            self.camera_view.set_hand_detected(bool(has_obj))
+        self._update_scan_button_state()
+        if has_obj:
+            label = "Hand / Finger" if obj_kind == "hand" else "Object"
+            self.status_bar.showMessage(
+                f"[!] Object Detected ({obj_desc}): Cannot scan while a hand or object is on the document."
+            )
+            if show_popup:
+                QMessageBox.warning(
+                    self,
+                    "Object Detected",
+                    f"Object Detected! ({label})\n\n"
+                    f"{obj_desc}.\n\n"
+                    "Please remove your hand or any object from the document before capturing the image."
+                )
+            return
 
         self.is_capturing = True
         try:
@@ -2396,7 +2483,7 @@ class MainWindow(QMainWindow):
             color_mode = getattr(self, "default_color_mode", ColorMode.COLOR_ENHANCED)
             if active_tpl and active_tpl.get("color_mode"):
                 color_mode = active_tpl.get("color_mode")
-            remove_fingers = self.chk_finger_removal.isChecked()
+            remove_fingers = False
             auto_deskew = self.chk_auto_deskew.isChecked()
             auto_crop = self.chk_auto_crop.isChecked()
             flatten_curve = self.chk_flatten.isChecked()
@@ -2497,7 +2584,7 @@ class MainWindow(QMainWindow):
             if cv2 is not None:
                 cv2.imwrite(raw_path, capture_frame)
 
-            remove_fingers = self.chk_finger_removal.isChecked() if hasattr(self, "chk_finger_removal") else True
+            remove_fingers = False
             auto_deskew = self.chk_auto_deskew.isChecked() if hasattr(self, "chk_auto_deskew") else True
             auto_crop = self.chk_auto_crop.isChecked() if hasattr(self, "chk_auto_crop") else True
             flatten_curve = self.chk_flatten.isChecked() if hasattr(self, "chk_flatten") else False
@@ -2579,20 +2666,47 @@ class MainWindow(QMainWindow):
         )
         if file_path and os.path.exists(file_path):
             try:
-                # Validate lighting on file if block_low_light is enabled
-                if self.block_low_light:
-                    chk_img = cv2.imdecode(np.fromfile(file_path, dtype=np.uint8), cv2.IMREAD_COLOR)
-                    if chk_img is not None:
+                chk_img = cv2.imdecode(np.fromfile(file_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+                if chk_img is not None:
+                    # Validate lighting on file if block_low_light is enabled
+                    if self.block_low_light:
                         hw_brightness = CZURImageProcessor.calculate_brightness(chk_img)
                         if hw_brightness < self.min_brightness_threshold:
+                            self.current_brightness = hw_brightness
+                            self._update_scan_button_state()
                             self.status_bar.showMessage(
-                                f"[!] Foot Pedal / Button Ignored: Insufficient light ({hw_brightness:.1f}% < {self.min_brightness_threshold:.0f}%)."
+                                f"[!] Capture Blocked — Low Light ({hw_brightness:.1f}% < {self.min_brightness_threshold:.0f}%). Turn on scanner lights."
+                            )
+                            QMessageBox.critical(
+                                self,
+                                "Low Light — Capture Blocked",
+                                f"Low Light Error: Illumination is too low ({hw_brightness:.1f}% < {self.min_brightness_threshold:.0f}%).\n\n"
+                                "Capture is blocked in low light. Please turn on the scanner lights or improve lighting before scanning."
                             )
                             return
 
+                    # Validate no hand or foreign object on file
+                    hw_obj, hw_kind, hw_desc, _ = CZURImageProcessor.detect_object_or_hand(chk_img)
+                    if hw_obj:
+                        self._object_or_hand_detected = True
+                        self._object_detected_desc = hw_desc
+                        self.camera_view.set_hand_detected(True)
+                        self._update_scan_button_state()
+                        self.status_bar.showMessage(
+                            f"[!] Object Detected ({hw_desc}): Cannot capture while a hand or object is on the document."
+                        )
+                        QMessageBox.warning(
+                            self,
+                            "Object Detected",
+                            f"Object Detected! ({'Hand / Finger' if hw_kind == 'hand' else 'Object'})\n\n"
+                            f"{hw_desc}.\n\n"
+                            "Please remove your hand or any object from the document before capturing."
+                        )
+                        return
+
                 self.camera_view.trigger_flash()
                 color_mode = ColorMode.COLOR_ENHANCED
-                remove_fingers = self.chk_finger_removal.isChecked()
+                remove_fingers = False
                 auto_deskew = self.chk_auto_deskew.isChecked()
                 auto_crop = self.chk_auto_crop.isChecked()
                 flatten_curve = self.chk_flatten.isChecked()
@@ -2778,6 +2892,7 @@ class MainWindow(QMainWindow):
             self.camera_view.set_orientation(self.scan_orientation)
             self.camera_view.set_brightness_adjustment(self.image_brightness)
             self.camera_view.update()
+        self._update_scan_button_state()
 
         if self.doc_manager:
             self.doc_manager.dpi = self.scan_dpi
@@ -2848,6 +2963,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "camera_view"):
             self.camera_view._block_low_light = checked
             self.camera_view.update()
+        self._update_scan_button_state()
 
     def _choose_scan_save_folder(self):
         new_dir = QFileDialog.getExistingDirectory(self, "Select Folder to Save Scanned Images", self.doc_manager.workspace_dir)
@@ -2940,11 +3056,11 @@ class MainWindow(QMainWindow):
 
     def _switch_to_osm_live(self):
         self.tabs.setCurrentWidget(self.osm_view)
-        self.osm_view.sub_tabs.setCurrentWidget(self.osm_view.tab_live)
+        self.osm_view.switch_to_page(self.osm_view.tab_records)
 
     def _switch_to_osm_batch(self):
         self.tabs.setCurrentWidget(self.osm_view)
-        self.osm_view.sub_tabs.setCurrentWidget(self.osm_view.tab_batch)
+        self.osm_view.switch_to_page(self.osm_view.tab_config)
 
     def _switch_to_osm_records(self):
         self.tabs.setCurrentWidget(self.osm_view)
@@ -3036,8 +3152,8 @@ class MainWindow(QMainWindow):
         can_export = auth_manager.has_permission("EXPORT_PDF") or can_gallery
         if hasattr(self, "combo_scan_mode"):
             self.combo_scan_mode.setEnabled(can_scan)
-        if hasattr(self, "combo_trigger_mode"):
-            self.combo_trigger_mode.setEnabled(can_scan)
+        if hasattr(self, "btn_trig_auto"):
+            self.btn_trig_auto.setEnabled(can_scan)
         if hasattr(self, "combo_export_format"):
             self.combo_export_format.setEnabled(can_export)
         if hasattr(self, "btn_do_export"):
@@ -3045,7 +3161,6 @@ class MainWindow(QMainWindow):
 
         if hasattr(self, "chk_flatten"):
             self.chk_flatten.setEnabled(can_scan)
-            self.chk_finger_removal.setEnabled(can_scan)
             self.chk_auto_deskew.setEnabled(can_scan)
             self.chk_auto_crop.setEnabled(can_scan)
             self.chk_auto_turn.setEnabled(can_scan)

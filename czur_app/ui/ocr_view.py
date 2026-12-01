@@ -899,6 +899,8 @@ class OCRInspectorWidget(QWidget):
         total_pages = len(self.doc_manager.pages)
         if total_pages == 0:
             self.current_page_idx = -1
+            if hasattr(self, "lbl_title"):
+                self.lbl_title.setText("<b>OCR Text Studio</b>")
             self.lbl_page_counter.setText("Page 0 of 0")
             self.btn_prev_page.setEnabled(False)
             self.btn_next_page.setEnabled(False)

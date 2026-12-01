@@ -71,6 +71,8 @@ class PageViewerWidget(QWidget):
             self._is_panning = True
             self._last_mouse_pos = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
+        super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
         if self._is_panning:
@@ -121,6 +123,9 @@ class GalleryReviewWidget(QWidget):
     ocr_requested = pyqtSignal(int)
     export_requested = pyqtSignal()
     image_clicked = pyqtSignal()
+    pages_cleared = pyqtSignal()
+    page_deleted = pyqtSignal(int)
+    page_rotated = pyqtSignal()
 
     def __init__(self, doc_manager: DocumentManager, parent=None):
         super().__init__(parent)
@@ -310,6 +315,8 @@ class GalleryReviewWidget(QWidget):
         self.viewer = PageViewerWidget()
         self.viewer.zoom_changed.connect(lambda z: self.lbl_zoom.setText(f"{int(round(z * 100))}%"))
         self.viewer.image_clicked.connect(self.image_clicked.emit)
+        self.viewer.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.viewer.customContextMenuRequested.connect(self._on_viewer_context_menu)
         splitter.addWidget(self.viewer)
 
         # Bottom Thumbnail Filmstrip
@@ -319,7 +326,7 @@ class GalleryReviewWidget(QWidget):
         thumb_layout.setSpacing(4)
 
         strip_header = QHBoxLayout()
-        strip_header.addWidget(QLabel("<b>Project Filmstrip</b>"))
+        strip_header.addWidget(QLabel("<b>Script Preview</b>"))
         
         self.btn_clear = QPushButton("Clear All")
         self.btn_clear.clicked.connect(self._clear_all_pages)
@@ -421,22 +428,25 @@ class GalleryReviewWidget(QWidget):
         if 0 <= self.current_page_idx < len(self.doc_manager.pages):
             self.doc_manager.rotate_page(self.current_page_idx, delta)
             self._on_thumb_selected(self.current_page_idx)
+            self.page_rotated.emit()
 
     def _delete_current(self):
         if 0 <= self.current_page_idx < len(self.doc_manager.pages):
+            deleted_idx = self.current_page_idx
             from .osm_scanner_view import StyledConfirmDialog
             dlg = StyledConfirmDialog(
                 title="Confirm Delete",
-                headline=f"Delete Page {self.current_page_idx + 1}?",
-                description=f"This will permanently delete page #{self.current_page_idx + 1} from the current project gallery.",
+                headline=f"Delete Page {deleted_idx + 1}?",
+                description=f"This will permanently delete page #{deleted_idx + 1} from the current project gallery.",
                 confirm_text="Delete Page",
                 cancel_text="Cancel",
                 is_danger=True,
                 parent=self.window() or self
             )
             if dlg.exec() == QDialog.DialogCode.Accepted:
-                self.doc_manager.delete_page(self.current_page_idx)
+                self.doc_manager.delete_page(deleted_idx)
                 self.refresh_gallery(select_last=False)
+                self.page_deleted.emit(deleted_idx)
 
     def _on_thumb_context_menu(self, pos: QPoint):
         """Displays right-click context menu on thumbnail to Rotate or Delete."""
@@ -449,7 +459,18 @@ class GalleryReviewWidget(QWidget):
 
         self.current_page_idx = row
         self._on_thumb_selected(row)
+        self._show_page_context_menu(row, self.thumb_list.mapToGlobal(pos))
 
+    def _on_viewer_context_menu(self, pos: QPoint):
+        """Displays right-click context menu on the large preview viewer to Rotate or Delete."""
+        if not (0 <= self.current_page_idx < len(self.doc_manager.pages)):
+            return
+        self._show_page_context_menu(self.current_page_idx, self.viewer.mapToGlobal(pos))
+
+    def _show_page_context_menu(self, row: int, global_pos: QPoint):
+        """Shared context menu for both the large preview viewer and thumbnail strip."""
+        if not (0 <= row < len(self.doc_manager.pages)):
+            return
         page_num = self.doc_manager.pages[row].page_num if row < len(self.doc_manager.pages) else (row + 1)
 
         menu = QMenu(self)
@@ -492,7 +513,7 @@ class GalleryReviewWidget(QWidget):
         act_del.setIcon(get_svg_icon(SVG_TRASH, "#dc2626", 14))
         act_del.triggered.connect(self._delete_current)
 
-        menu.exec(self.thumb_list.mapToGlobal(pos))
+        menu.exec(global_pos)
 
     def _clear_all_pages(self):
         if self.doc_manager.pages:
@@ -509,6 +530,7 @@ class GalleryReviewWidget(QWidget):
             if dlg.exec() == QDialog.DialogCode.Accepted:
                 self.doc_manager.clear_project()
                 self.refresh_gallery()
+                self.pages_cleared.emit()
 
     def _on_ocr_clicked(self):
         if 0 <= self.current_page_idx < len(self.doc_manager.pages):

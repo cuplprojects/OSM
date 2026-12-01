@@ -301,8 +301,8 @@ class CameraPreviewWidget(QWidget):
             # Standby / No Signal placeholder
             self._draw_standby_placeholder(painter, rect)
 
-        # Info HUD Badge (FPS, Resolution, Latency, Illumination)
-        if self.show_info_overlay:
+        # Info HUD Badge (Only shown when an error/warning is detected, not during normal live stream)
+        if self.show_info_overlay and self._has_overlay_error():
             self._draw_hud_overlay(painter, rect)
 
         # Shutter Flash
@@ -391,6 +391,20 @@ class CameraPreviewWidget(QWidget):
             h = r.get("h", 0) * sy
             painter.drawRoundedRect(QRectF(x, y, w, h), 4, 4)
 
+    def _has_overlay_error(self) -> bool:
+        """Returns True only when an error/warning (offline, low light, object/hand, glare) is active."""
+        is_offline = getattr(self, "_is_camera_offline", True) or not self._pixmap
+        if is_offline:
+            return True
+        if self._current_brightness < self._min_brightness_threshold:
+            return True
+        if getattr(self, "_hand_detected", False):
+            return True
+        meta = getattr(self, "_frame_meta", None) or getattr(self, "_last_meta", None) or {}
+        if bool(meta.get("has_excessive_glare", False)):
+            return True
+        return False
+
     def _draw_hud_overlay(self, painter: QPainter, rect):
         """Draws sleek floating status badge at top-left corner."""
         badge_rect = QRectF(16, 16, 235, 108)
@@ -407,11 +421,12 @@ class CameraPreviewWidget(QWidget):
         elif is_low_light:
             dot_color = QColor("#ef4444")
             status_txt = "LIVE STREAM"
+        elif getattr(self, "_hand_detected", False):
+            dot_color = QColor("#f59e0b")
+            status_txt = "OBJECT DETECTED"
         else:
             dot_color = QColor("#22c55e")
             status_txt = "LIVE STREAM"
-        if not is_offline and getattr(self, "_hand_detected", False):
-            status_txt += " (Hand Detected)"
 
         painter.setBrush(QBrush(dot_color))
         painter.setPen(Qt.PenStyle.NoPen)
@@ -432,8 +447,9 @@ class CameraPreviewWidget(QWidget):
 
         # Illumination Level & Glare Telemetry
         if self._pixmap and not is_offline:
-            has_glare = bool(self._last_meta.get("has_excessive_glare", False)) if hasattr(self, "_last_meta") and self._last_meta else False
-            glare_pct = float(self._last_meta.get("glare_pct", 0.0)) if hasattr(self, "_last_meta") and self._last_meta else 0.0
+            meta = getattr(self, "_frame_meta", None) or getattr(self, "_last_meta", None) or {}
+            has_glare = bool(meta.get("has_excessive_glare", False))
+            glare_pct = float(meta.get("glare_pct", 0.0))
             if is_low_light:
                 light_color = QColor("#f87171")
                 status_desc = "Too Dark"
@@ -456,37 +472,49 @@ class CameraPreviewWidget(QWidget):
         painter.drawText(30, 102, f"Target: {self._orientation.upper()}")
 
     def _draw_low_light_warning(self, painter: QPainter, rect):
-        """Draws prominent warning indicator banner when lighting is too dark to capture."""
-        banner_w = min(470.0, rect.width() - 32.0)
-        banner_h = 38.0
-        banner_x = (rect.width() - banner_w) / 2.0
-        banner_y = 16.0
+        """Draws prominent error banner when lighting is too dark to capture."""
+        hud_right = 266.0
+        if rect.width() > 740.0:
+            banner_w = min(520.0, rect.width() - hud_right - 16.0)
+            banner_x = hud_right + max(0.0, (rect.width() - hud_right - banner_w) / 2.0)
+            banner_y = 16.0
+        else:
+            banner_w = min(520.0, rect.width() - 32.0)
+            banner_x = (rect.width() - banner_w) / 2.0
+            banner_y = 134.0
+        banner_h = 40.0
         banner_rect = QRectF(banner_x, banner_y, banner_w, banner_h)
 
-        # High-contrast crimson alert banner
-        painter.setBrush(QBrush(QColor(185, 28, 28, 230)))
+        # High-contrast crimson error banner
+        painter.setBrush(QBrush(QColor(185, 28, 28, 235)))
         painter.setPen(QPen(QColor("#fca5a5"), 1.5))
-        painter.drawRoundedRect(banner_rect, 6, 6)
+        painter.drawRoundedRect(banner_rect, 8, 8)
 
         painter.setPen(QPen(QColor("#ffffff")))
         painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
-        msg = f"INSUFFICIENT LIGHT ({self._current_brightness:.1f}% < {self._min_brightness_threshold:.0f}%) — SCAN CAPTURE BLOCKED"
+        msg = f"LOW LIGHT ERROR ({self._current_brightness:.1f}% < {self._min_brightness_threshold:.0f}%) — SCANNING BLOCKED"
         painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, msg)
 
     def _draw_hand_warning(self, painter: QPainter, rect, y_offset: float = 16.0):
-        """Draws prominent warning indicator banner when a hand is detected resting on the document."""
-        banner_w = min(540.0, rect.width() - 32.0)
-        banner_h = 38.0
-        banner_x = (rect.width() - banner_w) / 2.0
-        banner_y = y_offset
+        """Draws prominent alert banner when a hand or foreign object is detected on the document."""
+        hud_right = 266.0
+        if rect.width() > 740.0:
+            banner_w = min(540.0, rect.width() - hud_right - 16.0)
+            banner_x = hud_right + max(0.0, (rect.width() - hud_right - banner_w) / 2.0)
+            banner_y = y_offset
+        else:
+            banner_w = min(540.0, rect.width() - 32.0)
+            banner_x = (rect.width() - banner_w) / 2.0
+            banner_y = max(y_offset, 134.0)
+        banner_h = 40.0
         banner_rect = QRectF(banner_x, banner_y, banner_w, banner_h)
 
-        # High-contrast amber/orange alert banner
-        painter.setBrush(QBrush(QColor(217, 119, 6, 235)))
+        # High-contrast crimson/amber alert banner
+        painter.setBrush(QBrush(QColor(217, 119, 6, 238)))
         painter.setPen(QPen(QColor("#fde68a"), 1.5))
-        painter.drawRoundedRect(banner_rect, 6, 6)
+        painter.drawRoundedRect(banner_rect, 8, 8)
 
         painter.setPen(QPen(QColor("#ffffff")))
         painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
-        msg = "HAND DETECTED ON DOCUMENT — REMOVE HAND TO AUTO-SCAN"
+        msg = "OBJECT DETECTED — REMOVE HAND OR OBJECT TO SCAN"
         painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, msg)

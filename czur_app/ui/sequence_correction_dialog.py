@@ -1027,7 +1027,7 @@ class SequenceCorrectionDialog(QDialog):
         lbl_alt_title.setStyleSheet("font-size: 12px; color: #0f172a; font-weight: 700;")
         alt_layout.addWidget(lbl_alt_title)
 
-        self.btn_recapture_page = QPushButton("Recapture Page from Scanner")
+        self.btn_recapture_page = QPushButton("Recapture")
         self.btn_recapture_page.setMinimumHeight(32)
         self.btn_recapture_page.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_recapture_page.setToolTip("Capture a new scan for this page from the connected camera/scanner")
@@ -1051,7 +1051,7 @@ class SequenceCorrectionDialog(QDialog):
         self.btn_recapture_page.clicked.connect(self._on_recapture_page)
         alt_layout.addWidget(self.btn_recapture_page)
 
-        self.btn_open_full_workflow = QPushButton("Full Booklet Review && Correction...")
+        self.btn_open_full_workflow = QPushButton("Full Booklet Review")
         self.btn_open_full_workflow.setMinimumHeight(30)
         self.btn_open_full_workflow.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_open_full_workflow.setToolTip("Open full-screen visual booklet correction grid to review and recapture any page")
@@ -1077,7 +1077,7 @@ class SequenceCorrectionDialog(QDialog):
         self.btn_open_full_workflow.clicked.connect(self._on_open_full_workflow)
         alt_layout.addWidget(self.btn_open_full_workflow)
 
-        self.btn_rescan = QPushButton("Discard && Rescan This Page")
+        self.btn_rescan = QPushButton("Discard && Rescan")
         self.btn_rescan.setMinimumHeight(32)
         self.btn_rescan.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_rescan.setToolTip("Removes this scan and prompts you to place the correct page on the scanner")
@@ -1103,7 +1103,33 @@ class SequenceCorrectionDialog(QDialog):
         self.btn_rescan.clicked.connect(self._on_rescan_page)
         alt_layout.addWidget(self.btn_rescan)
 
-        self.btn_ignore = QPushButton("Keep As-Is (Accept Warning)")
+        self.btn_discard_only = QPushButton("Discard")
+        self.btn_discard_only.setMinimumHeight(32)
+        self.btn_discard_only.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_discard_only.setToolTip("Only discard and remove this page from the booklet without rescanning")
+        self.btn_discard_only.setStyleSheet("""
+            QPushButton {
+                background-color: #fef2f2;
+                color: #dc2626;
+                font-size: 11.5px;
+                font-weight: 600;
+                border-radius: 6px;
+                border: 1px solid #fecaca;
+                padding: 5px 12px;
+            }
+            QPushButton:hover {
+                background-color: #fee2e2;
+                color: #b91c1c;
+                border-color: #fca5a5;
+            }
+            QPushButton:pressed {
+                background-color: #fecaca;
+            }
+        """)
+        self.btn_discard_only.clicked.connect(self._on_discard_only)
+        alt_layout.addWidget(self.btn_discard_only)
+
+        self.btn_ignore = QPushButton("Accept Warning")
         self.btn_ignore.setMinimumHeight(30)
         self.btn_ignore.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_ignore.setToolTip("Keeps this scan in the PDF without correcting sequence")
@@ -1524,13 +1550,13 @@ class SequenceCorrectionDialog(QDialog):
         except Exception as e:
             logger.warning(f"Failed to rotate image: {e}")
 
-    def _on_rescan_page(self):
-        """Action B: Confirms discard and rescan with clean light-styled confirm dialog."""
+    def _confirm_discard_dialog(self, title: str, headline: str, description: str) -> bool:
+        """Displays styled confirmation prompt before removing a page."""
         msg_box = QMessageBox(self)
-        msg_box.setWindowTitle("Confirm Rescan")
+        msg_box.setWindowTitle(title)
         msg_box.setText(
-            f"<b>Discard Scan #{self.scan_idx} and rescan this page?</b><br><br>"
-            "<span style='color: #64748b; font-size: 12px;'>This scan image will be removed from the draft booklet so you can place and capture the correct page from the scanner.</span>"
+            f"<b>{headline}</b><br><br>"
+            f"<span style='color: #64748b; font-size: 12px;'>{description}</span>"
         )
         msg_box.setIcon(QMessageBox.Icon.Question)
         btn_discard = msg_box.addButton("Yes, Discard", QMessageBox.ButtonRole.YesRole)
@@ -1566,8 +1592,28 @@ class SequenceCorrectionDialog(QDialog):
         """)
         msg_box.setDefaultButton(btn_discard)
         msg_box.exec()
-        if msg_box.clickedButton() == btn_discard:
+        return msg_box.clickedButton() == btn_discard
+
+    def _on_rescan_page(self):
+        """Action B: Confirms discard and rescan."""
+        confirmed = self._confirm_discard_dialog(
+            title="Confirm Rescan",
+            headline=f"Discard Scan #{self.scan_idx} and rescan this page?",
+            description="This scan image will be removed from the draft booklet so you can place and capture the correct page from the scanner."
+        )
+        if confirmed:
             self.result_action = "RESCAN"
+            self.accept()
+
+    def _on_discard_only(self):
+        """Action F: Only discards this page without rescanning."""
+        confirmed = self._confirm_discard_dialog(
+            title="Confirm Discard",
+            headline=f"Discard Scan #{self.scan_idx}?",
+            description="This page will be permanently removed from the current booklet and gallery without starting a rescan."
+        )
+        if confirmed:
+            self.result_action = "DISCARD"
             self.accept()
 
     def _on_recapture_page(self):

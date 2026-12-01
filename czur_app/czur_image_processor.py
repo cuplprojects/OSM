@@ -964,6 +964,81 @@ class CZURImageProcessor:
         return hand_detected, desc, max_hand_blob
 
     @staticmethod
+    def detect_object_or_hand(frame: "np.ndarray") -> Tuple[bool, str, str, int]:
+        """
+        Detects if ANY human hand/fingers OR solid foreign object (e.g. phone, pen,
+        wallet, mug, dark obstruction) is resting on or covering the document.
+
+        Returns:
+            (detected: bool, kind: str ['hand' | 'object' | 'none'], description: str, area_px: int)
+        """
+        if frame is None or frame.size == 0 or cv2 is None or np is None:
+            return False, "none", "No frame", 0
+
+        # 1. Standard hand / finger / silicone cot check
+        has_hand, hand_desc, hand_area = CZURImageProcessor.detect_hand_present(frame)
+        if has_hand:
+            return True, "hand", hand_desc, int(hand_area)
+
+        sh, sw = 240, 320
+        small = cv2.resize(frame, (sw, sh), interpolation=cv2.INTER_LINEAR)
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        ycrcb = cv2.cvtColor(small, cv2.COLOR_BGR2YCrCb)
+
+        cx1, cx2 = int(0.15 * sw), int(0.85 * sw)
+        cy1, cy2 = int(0.12 * sh), int(0.88 * sh)
+
+        # 2. Large hand/arm covering most of the scan bed (even if < 30% paper remains visible)
+        Cr = ycrcb[:, :, 1].astype(np.int16)
+        Cb = ycrcb[:, :, 2].astype(np.int16)
+        skin_ycrcb = ((Cr - Cb) >= 20) & (Cr >= 138) & (Cr <= 178) & (Cb >= 80) & (Cb <= 122)
+        m_hsv1 = cv2.inRange(hsv, np.array([0, 48, 48], dtype=np.uint8), np.array([24, 245, 245], dtype=np.uint8))
+        m_hsv2 = cv2.inRange(hsv, np.array([172, 48, 48], dtype=np.uint8), np.array([180, 245, 245], dtype=np.uint8))
+        skin = (skin_ycrcb.astype(np.uint8) * 255) & cv2.bitwise_or(m_hsv1, m_hsv2)
+        skin_opened = cv2.morphologyEx(skin, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+        center_skin = int(np.count_nonzero(skin_opened[cy1:cy2, cx1:cx2]))
+        if center_skin >= 1200:
+            return True, "hand", f"Hand/object detected over scan area ({center_skin} px)", center_skin
+
+        # 3. Solid foreign object resting inside document area (phones, pens, erasers, cards, etc.)
+        paper_mask = (hsv[:, :, 2] >= 105) & (hsv[:, :, 1] <= 85)
+        center_paper_ratio = np.count_nonzero(paper_mask[cy1:cy2, cx1:cx2]) / float((cy2 - cy1) * (cx2 - cx1))
+        if center_paper_ratio < 0.25:
+            return False, "none", "No document on scanning bed", 0
+
+        k_doc = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15))
+        p_closed = cv2.morphologyEx(paper_mask.astype(np.uint8) * 255, cv2.MORPH_CLOSE, k_doc)
+        contours, _ = cv2.findContours(p_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        doc_mask = np.zeros((sh, sw), dtype=np.uint8)
+        large_c = [c for c in contours if cv2.contourArea(c) > (sw * sh * 0.10)]
+        if large_c:
+            # Draw actual external paper contours (fills interior object holes without bridging outer V-notches)
+            cv2.drawContours(doc_mask, large_c, -1, 255, -1)
+        else:
+            doc_mask[cy1:cy2, cx1:cx2] = 255
+
+        doc_eroded = cv2.erode(doc_mask, cv2.getStructuringElement(cv2.MORPH_RECT, (13, 13)))
+        non_paper = (~paper_mask) & (doc_eroded > 0)
+        # 11x11 morphological opening strips thin ruled lines, handwriting, and small stamps while preserving solid objects
+        k_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+        opened = cv2.morphologyEx(non_paper.astype(np.uint8) * 255, cv2.MORPH_OPEN, k_open)
+
+        num_labels, _, stats, _ = cv2.connectedComponentsWithStats(opened)
+        max_obj_blob = 0
+        for i in range(1, num_labels):
+            area = int(stats[i, cv2.CC_STAT_AREA])
+            w_box = int(stats[i, cv2.CC_STAT_WIDTH])
+            h_box = int(stats[i, cv2.CC_STAT_HEIGHT])
+            if area >= 450 and min(w_box, h_box) >= 14 and area > max_obj_blob:
+                max_obj_blob = area
+
+        if max_obj_blob > 0:
+            ratio = max_obj_blob / float(sw * sh)
+            return True, "object", f"Foreign object on document ({ratio * 100:.1f}%)", max_obj_blob
+
+        return False, "none", "Document clear", 0
+
+    @staticmethod
     def detect_page_turn_event(prev_frame: "np.ndarray", curr_frame: "np.ndarray", threshold: float = 0.12) -> bool:
         """
         Detects if a frame difference exceeds motion threshold.
@@ -1061,15 +1136,15 @@ class PageTurnDetector:
         if frame is None or cv2 is None or np is None:
             return False, "No active frame"
 
-        # 1. Intelligent Hand Presence Check: Strictly block capture if hand or fingers are on the page
-        has_hand, hand_desc, _ = CZURImageProcessor.detect_hand_present(frame)
-        self.last_hand_detected = has_hand
-        if has_hand:
+        # 1. Intelligent Hand & Object Presence Check: Strictly block capture if hand or object is on the page
+        has_obj, _kind, hand_desc, _ = CZURImageProcessor.detect_object_or_hand(frame)
+        self.last_hand_detected = has_obj
+        if has_obj:
             self.still_cycles = 0
             self.stable_baseline = None
-            self.turn_detected = True  # Hand interaction indicates active page manipulation
+            self.turn_detected = True  # Hand/object interaction indicates active manipulation
             self.state = self.STATE_TURNING
-            return False, f"✋ Hand detected! Please remove hands to scan ({hand_desc})"
+            return False, f"✋ Object detected! Please remove hand/object to scan ({hand_desc})"
 
         now = time.time()
         if now - self.last_trigger_time < self.cooldown_seconds:

@@ -1031,6 +1031,9 @@ class OSMScannerView(QWidget):
         self.live_candidate_barcode: Optional[str] = None
         self.live_detected_pages: List[int] = []
         self.live_sequence_errors: List[dict] = []
+        self._live_page_data: dict = {}
+        self._booklet_batch_verified: bool = False
+        self._live_booklet_generation: int = 0
 
         # Live Scan Session State
         self._live_session_active: bool = False
@@ -1238,22 +1241,6 @@ class OSMScannerView(QWidget):
         self.btn_nav_config.clicked.connect(self._nav_to_project_dashboard)
         self.sec_ops.addWidget(self.btn_nav_config)
 
-        self.btn_nav_batch = QPushButton("  Batch Hot Folder")
-        self.btn_nav_batch.setIcon(get_svg_icon(SVG_FOLDER, "#0f766e", 16))
-        self.btn_nav_batch.setObjectName("osmNavBtn")
-        self.btn_nav_batch.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
-        self.btn_nav_batch.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_nav_batch.clicked.connect(lambda: self.switch_to_page(self.tab_batch))
-        self.sec_ops.addWidget(self.btn_nav_batch)
-
-        self.btn_nav_live = QPushButton("  Live Booklet Scan")
-        self.btn_nav_live.setIcon(get_svg_icon(SVG_PLAY_SCAN, "#0f766e", 16))
-        self.btn_nav_live.setObjectName("osmNavBtn")
-        self.btn_nav_live.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
-        self.btn_nav_live.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_nav_live.clicked.connect(lambda: self.switch_to_page(self.tab_live))
-        self.sec_ops.addWidget(self.btn_nav_live)
-
         self.btn_nav_records = QPushButton("  PDF Audit Records")
         self.btn_nav_records.setIcon(get_svg_icon(SVG_AUDIT, "#0f766e", 16))
         self.btn_nav_records.setObjectName("osmNavBtn")
@@ -1402,17 +1389,11 @@ class OSMScannerView(QWidget):
         self._setup_project_config_tab()
         self.stack_pages.addWidget(self.tab_config)
 
-        # Page 2: Batch Processing & Hot Folder
-        self.tab_batch = QWidget()
-        self._setup_batch_tab()
-        self.stack_pages.addWidget(self.tab_batch)
-
-        # Page 3: Live Booklet Scanning Mode
+        # Internal backing widget for Live Camera On-The-Go session state (not exposed as standalone page)
         self.tab_live = QWidget()
         self._setup_live_tab()
-        self.stack_pages.addWidget(self.tab_live)
 
-        # Page 4: PDF Audit Records
+        # Page 2: PDF Audit Records
         self.tab_records = QWidget()
         self._setup_records_tab()
         self.stack_pages.addWidget(self.tab_records)
@@ -1452,8 +1433,6 @@ class OSMScannerView(QWidget):
         # Nav map for button highlights
         self._nav_btn_map = {
             self.btn_nav_config: self.tab_config,
-            self.btn_nav_batch: self.tab_batch,
-            self.btn_nav_live: self.tab_live,
             self.btn_nav_records: self.tab_records,
             self.btn_nav_triangulation: self.tab_triangulation,
             self.btn_nav_papers: self.tab_papers,
@@ -1464,8 +1443,6 @@ class OSMScannerView(QWidget):
 
         self._nav_btn_icons = {
             self.btn_nav_config: SVG_DASHBOARD,
-            self.btn_nav_batch: SVG_FOLDER,
-            self.btn_nav_live: SVG_PLAY_SCAN,
             self.btn_nav_records: SVG_AUDIT,
             self.btn_nav_triangulation: SVG_SHIELD_CHECK,
             self.btn_nav_papers: SVG_FILE_CODE,
@@ -1589,14 +1566,6 @@ class OSMScannerView(QWidget):
         if page_widget == getattr(self, "tab_config", None):
             return auth_manager.has_any_permission("READ_PROJECT", "CREATE_PROJECT", "UPDATE_PROJECT")
 
-        # Batch Scanning & Hotfolder Daemon
-        if page_widget == getattr(self, "tab_batch", None):
-            return auth_manager.has_any_permission("HOTFOLDER_AUTOMATION", "CREATE_SCRIPT")
-
-        # Live Scanning Assistant
-        if page_widget == getattr(self, "tab_live", None):
-            return auth_manager.has_any_permission("LIVE_ASSISTANT", "CREATE_SCRIPT", "SCANNER_CONTROL")
-
         # Records & Reports
         if page_widget == getattr(self, "tab_records", None):
             return auth_manager.has_any_permission("VIEW_REPORTS", "EXPORT_REPORTS", "READ_SCRIPT")
@@ -1648,7 +1617,6 @@ class OSMScannerView(QWidget):
         candidates = [
             getattr(self, "tab_config", None),
             getattr(self, "tab_camera", None),
-            getattr(self, "tab_live", None),
             getattr(self, "tab_gallery", None),
             getattr(self, "tab_records", None),
         ]
@@ -2281,14 +2249,10 @@ class OSMScannerView(QWidget):
         self.btn_gen_pdf_direct.setObjectName("accentButton")
         self.btn_gen_pdf_direct.clicked.connect(self._generate_pdf_direct)
 
-        self.btn_batch_mode = QPushButton("Batch Ingestion & Hot Folder")
-        self.btn_batch_mode.clicked.connect(self._jump_to_batch_and_run)
-
         btn_bar.addWidget(btn_back_bottom)
         btn_bar.addStretch()
         btn_bar.addWidget(self.btn_save_config)
         btn_bar.addWidget(self.btn_start_project_scan)
-        btn_bar.addWidget(self.btn_batch_mode)
         btn_bar.addWidget(self.btn_gen_pdf_direct)
         layout.addLayout(btn_bar)
 
@@ -2736,7 +2700,7 @@ class OSMScannerView(QWidget):
         self.btn_clear_live.setObjectName("dangerButton")
         self.btn_clear_live.setFixedHeight(32)
         self.btn_clear_live.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_clear_live.clicked.connect(self._reset_live_booklet)
+        self.btn_clear_live.clicked.connect(lambda _checked=False: self.clear_all_session_pages(keep_session_active=False))
         ic_layout.addWidget(self.btn_clear_live)
 
         layout.addWidget(info_card)
@@ -5649,10 +5613,12 @@ class OSMScannerView(QWidget):
             "first_spread_inside_cover": self.chk_first_spread_cover.isChecked() if (is_facing and hasattr(self, "chk_first_spread_cover")) else False,
         })
 
-        # Sync batch tab folders and text
+        # Sync folders and text
         self.txt_config_output_folder.setText(norm_out)
-        self.txt_batch_input_folder.setText(in_dir)
-        self.txt_batch_output_folder.setText(norm_out)
+        if hasattr(self, "txt_batch_input_folder"):
+            self.txt_batch_input_folder.setText(in_dir)
+        if hasattr(self, "txt_batch_output_folder"):
+            self.txt_batch_output_folder.setText(norm_out)
 
         # Sync scan save folder workspace
         scan_save_dir = self.txt_config_scan_save_folder.text().strip() if hasattr(self, "txt_config_scan_save_folder") else ""
@@ -5938,7 +5904,8 @@ class OSMScannerView(QWidget):
         self.btn_gen_pdf_direct.setEnabled(False)
         self.btn_gen_pdf_direct.setText("⏳ Generating PDF... Please wait")
         self.btn_save_config.setEnabled(False)
-        self.btn_batch_mode.setEnabled(False)
+        if hasattr(self, "btn_batch_mode"):
+            self.btn_batch_mode.setEnabled(False)
 
         total_b = len(booklets)
         self.direct_pdf_loader.setVisible(True)
@@ -5993,7 +5960,8 @@ class OSMScannerView(QWidget):
         self.btn_gen_pdf_direct.setEnabled(True)
         self.btn_gen_pdf_direct.setText("🚀 [4] Create PDF && Save in Output Folder")
         self.btn_save_config.setEnabled(True)
-        self.btn_batch_mode.setEnabled(True)
+        if hasattr(self, "btn_batch_mode"):
+            self.btn_batch_mode.setEnabled(True)
 
     def _on_direct_pdf_finished(self, success_count: int, error_messages: list, target_out: str, tpl: dict):
         self._reset_direct_pdf_ui()
@@ -6322,7 +6290,6 @@ class OSMScannerView(QWidget):
         self._save_project_configuration()
         if not self._check_scan_configuration():
             return
-        self.switch_to_page(self.tab_live)
         self._start_live_scan_session()
 
     def validate_active_configuration(self) -> Tuple[bool, str]:
@@ -6709,14 +6676,17 @@ class OSMScannerView(QWidget):
             total_exp=total_exp,
             previous_detected_pages=prev_pages
         )
-        worker.page_analyzed.connect(self._on_live_page_analyzed)
+        gen = getattr(self, "_live_booklet_generation", 0)
+        worker.page_analyzed.connect(lambda d, g=gen: self._on_live_page_analyzed(d, generation=g))
         if not hasattr(self, '_active_live_workers'):
             self._active_live_workers = []
         self._active_live_workers.append(worker)
         worker.finished.connect(lambda: self._active_live_workers.remove(worker) if worker in self._active_live_workers else None)
         worker.start()
 
-    def _on_live_page_analyzed(self, data: dict):
+    def _on_live_page_analyzed(self, data: dict, generation: Optional[int] = None):
+        if generation is not None and generation != getattr(self, "_live_booklet_generation", 0):
+            return
         row = data["row"]
         det_page = data.get("det_page")
         raw_text = data.get("raw_text", "")
@@ -6936,6 +6906,8 @@ class OSMScannerView(QWidget):
                     self.apply_manual_spread_correction(scan_idx, dlg.split_left_page, dlg.split_right_page)
                 elif dlg.result_action == "RESCAN":
                     self.discard_and_rescan_page(scan_idx)
+                elif dlg.result_action == "DISCARD":
+                    self.discard_page(scan_idx)
                 elif dlg.result_action == "RECAPTURE":
                     if hasattr(dlg, "recaptured_image_path") and dlg.recaptured_image_path:
                         self.replace_booklet_page(scan_idx, dlg.recaptured_image_path)
@@ -7376,8 +7348,16 @@ class OSMScannerView(QWidget):
         finally:
             self._completion_dialog_active = False
 
-    def discard_and_rescan_page(self, scan_idx: int):
+    def discard_page(self, scan_idx: int, sync_doc_manager: bool = True):
+        """Only discards the specified scanned page and updates the draft booklet without prompting for rescan."""
+        self._remove_live_page(scan_idx, for_rescan=False, sync_doc_manager=sync_doc_manager)
+
+    def discard_and_rescan_page(self, scan_idx: int, sync_doc_manager: bool = True):
         """Discards the specified scanned page and rebuilds the draft on-the-go PDF so operator can rescan."""
+        self._remove_live_page(scan_idx, for_rescan=True, sync_doc_manager=sync_doc_manager)
+
+    def _remove_live_page(self, scan_idx: int, for_rescan: bool = True, sync_doc_manager: bool = True):
+        """Removes the specified scanned page from live state, gallery, and draft PDF."""
         row = scan_idx - 1
         if 0 <= row < len(self.live_booklet_images):
             self.live_booklet_images.pop(row)
@@ -7385,14 +7365,38 @@ class OSMScannerView(QWidget):
         if hasattr(self, "_live_session_pdf_images") and 0 <= row < len(self._live_session_pdf_images):
             self._live_session_pdf_images.pop(row)
 
-        if hasattr(self, "live_detected_pages") and 0 <= row < len(self.live_detected_pages):
-            self.live_detected_pages.pop(row)
-
         if hasattr(self, "live_sequence_errors"):
-            self.live_sequence_errors = [e for e in self.live_sequence_errors if e.get("scan_idx") != scan_idx]
+            reindexed_errs = []
+            for e in self.live_sequence_errors:
+                e_idx = e.get("scan_idx")
+                if e_idx == scan_idx:
+                    continue
+                if isinstance(e_idx, int) and e_idx > scan_idx:
+                    e = dict(e)
+                    e["scan_idx"] = e_idx - 1
+                reindexed_errs.append(e)
+            self.live_sequence_errors = reindexed_errs
 
-        if hasattr(self, "_live_page_data") and scan_idx in self._live_page_data:
-            del self._live_page_data[scan_idx]
+        if hasattr(self, "_live_page_data") and isinstance(self._live_page_data, dict):
+            new_page_data = {}
+            for k, v in self._live_page_data.items():
+                if k == scan_idx:
+                    continue
+                new_k = (k - 1) if (isinstance(k, int) and k > scan_idx) else k
+                new_page_data[new_k] = v
+            self._live_page_data = new_page_data
+
+        if hasattr(self, "_live_page_data") and any(
+            isinstance(v, dict) and "det_page" in v for v in self._live_page_data.values()
+        ):
+            self.live_detected_pages = [
+                self._live_page_data[k].get("det_page")
+                for k in sorted(k for k in self._live_page_data if isinstance(k, int))
+                if self._live_page_data[k].get("det_page") is not None
+                and not self._live_page_data[k].get("is_skipped", False)
+            ]
+        elif hasattr(self, "live_detected_pages") and 0 <= row < len(self.live_detected_pages):
+            self.live_detected_pages.pop(row)
 
         # Remove row from live table and re-index remaining rows if any
         if row < self.table_live_pages.rowCount():
@@ -7401,8 +7405,8 @@ class OSMScannerView(QWidget):
         for r in range(self.table_live_pages.rowCount()):
             self.table_live_pages.setItem(r, 0, QTableWidgetItem(f"Page {r + 1}"))
 
-        # If doc_manager has this page in project gallery, remove it as well
-        if hasattr(self, "doc_manager") and self.doc_manager:
+        # If doc_manager still has this page in project gallery, remove it as well
+        if sync_doc_manager and hasattr(self, "doc_manager") and self.doc_manager:
             if row < len(self.doc_manager.pages):
                 self.doc_manager.delete_page(row)
 
@@ -7410,47 +7414,68 @@ class OSMScannerView(QWidget):
         total_exp = int(tpl.get("total_pages", 32))
         cur_count = len(self.live_booklet_images)
         self.lbl_live_counter.setText(f"<b>Progress:</b> {cur_count} / {total_exp} Pages")
-        self.lbl_live_status.setText(f"<span style='color: #f59e0b; font-weight: bold;'>Page {scan_idx} discarded. Place correct page and scan.</span>")
+        if for_rescan:
+            self.lbl_live_status.setText(f"<span style='color: #f59e0b; font-weight: bold;'>Page {scan_idx} discarded. Place correct page and scan.</span>")
+        else:
+            self.lbl_live_status.setText(f"<span style='color: #dc2626; font-weight: bold;'>Page {scan_idx} discarded.</span>")
 
         # Asynchronously regenerate the draft on-the-go PDF without the discarded page
         session_path = getattr(self, "_live_session_pdf_path", None)
-        if session_path and hasattr(self, "_live_session_pdf_images") and self._live_session_pdf_images:
-            try:
-                bc_cfg = self._get_active_barcode_config()
-                skip_bright = (
-                    {p.processed_path for p in self.doc_manager.pages if getattr(p, "template_brightness_applied", False)}
-                    if getattr(self, "doc_manager", None) else set()
-                )
-                pdf_worker = LivePdfWorker(
-                    image_paths=list(self._live_session_pdf_images),
-                    output_pdf_path=session_path,
-                    row=cur_count - 1,
-                    scan_idx=cur_count,
-                    template_config=tpl,
-                    barcode_config=bc_cfg,
-                    skip_brightness_paths=skip_bright
-                )
-                pdf_worker.pdf_completed.connect(self._on_live_pdf_completed)
-                if not hasattr(self, '_active_pdf_workers'):
-                    self._active_pdf_workers = []
-                self._active_pdf_workers.append(pdf_worker)
-                pdf_worker.finished.connect(
-                    lambda: self._active_pdf_workers.remove(pdf_worker) if pdf_worker in self._active_pdf_workers else None
-                )
-                pdf_worker.start()
-            except Exception as e:
-                self.lbl_live_pdf_status.setText(f"PDF re-slice error: {e}")
+        if session_path and hasattr(self, "_live_session_pdf_images"):
+            if self._live_session_pdf_images:
+                try:
+                    bc_cfg = self._get_active_barcode_config()
+                    skip_bright = (
+                        {p.processed_path for p in self.doc_manager.pages if getattr(p, "template_brightness_applied", False)}
+                        if getattr(self, "doc_manager", None) else set()
+                    )
+                    gen = getattr(self, "_live_booklet_generation", 0)
+                    pdf_worker = LivePdfWorker(
+                        image_paths=list(self._live_session_pdf_images),
+                        output_pdf_path=session_path,
+                        row=cur_count - 1,
+                        scan_idx=cur_count,
+                        template_config=tpl,
+                        barcode_config=bc_cfg,
+                        skip_brightness_paths=skip_bright
+                    )
+                    pdf_worker.pdf_completed.connect(lambda d, g=gen: self._on_live_pdf_completed(d, generation=g))
+                    if not hasattr(self, '_active_pdf_workers'):
+                        self._active_pdf_workers = []
+                    self._active_pdf_workers.append(pdf_worker)
+                    pdf_worker.finished.connect(
+                        lambda: self._active_pdf_workers.remove(pdf_worker) if pdf_worker in self._active_pdf_workers else None
+                    )
+                    pdf_worker.start()
+                except Exception as e:
+                    self.lbl_live_pdf_status.setText(f"PDF re-slice error: {e}")
+            else:
+                try:
+                    if os.path.exists(session_path):
+                        os.remove(session_path)
+                except Exception:
+                    pass
+                self.lbl_live_pdf_status.setText("Draft PDF cleared (0 pages remaining).")
 
         # Notify MainWindow
         win = self.window()
         if hasattr(win, "lbl_banner_detail"):
-            win.lbl_banner_detail.setText(
-                f"<span style='color: #f59e0b; font-weight: bold;'>Page {scan_idx} Discarded:</span> "
-                f"Please place the correct page on the scanner ({cur_count}/{total_exp} scanned)."
-            )
+            if for_rescan:
+                win.lbl_banner_detail.setText(
+                    f"<span style='color: #f59e0b; font-weight: bold;'>Page {scan_idx} Discarded:</span> "
+                    f"Please place the correct page on the scanner ({cur_count}/{total_exp} scanned)."
+                )
+                if hasattr(win, "status_bar") and win.status_bar:
+                    win.status_bar.showMessage(f"Page {scan_idx} discarded for rescan. Please capture the correct page.", 6000)
+            else:
+                win.lbl_banner_detail.setText(
+                    f"<b>PDF On-The-Go:</b> <b style='color: #0f766e;'>{cur_count} / {total_exp}</b> pages scanned  •  "
+                    f"<span style='color: #dc2626;'>Page {scan_idx} Discarded</span>"
+                )
+                if hasattr(win, "status_bar") and win.status_bar:
+                    win.status_bar.showMessage(f"Page {scan_idx} discarded.", 4000)
             if hasattr(win, "btn_banner_correct"):
                 win.btn_banner_correct.setVisible(False)
-            win.status_bar.showMessage(f"Page {scan_idx} discarded for rescan. Please capture the correct page.", 6000)
         if hasattr(win, "gallery_view"):
             win.gallery_view.refresh_gallery(select_last=True)
 
@@ -7532,6 +7557,7 @@ class OSMScannerView(QWidget):
             )
 
             # Launch LivePdfWorker
+            gen = getattr(self, "_live_booklet_generation", 0)
             pdf_worker = LivePdfWorker(
                 image_paths=list(self._live_session_pdf_images),
                 output_pdf_path=session_path,
@@ -7542,7 +7568,7 @@ class OSMScannerView(QWidget):
                 skip_brightness_paths=skip_bright
             )
             self._active_pdf_worker = pdf_worker
-            pdf_worker.pdf_completed.connect(self._on_live_pdf_completed)
+            pdf_worker.pdf_completed.connect(lambda d, g=gen: self._on_live_pdf_completed(d, generation=g))
             if not hasattr(self, '_active_pdf_workers'):
                 self._active_pdf_workers = []
             self._active_pdf_workers.append(pdf_worker)
@@ -7566,8 +7592,11 @@ class OSMScannerView(QWidget):
                 self.table_live_pages.setItem(row, 5, err_item)
             self.lbl_live_pdf_status.setText(f"PDF worker error: {e}")
 
-    def _on_live_pdf_completed(self, data: dict):
+    def _on_live_pdf_completed(self, data: dict, generation: Optional[int] = None):
         """Callback from background LivePdfWorker when draft PDF compilation completes."""
+        if generation is not None and generation != getattr(self, "_live_booklet_generation", 0):
+            self._active_pdf_worker = None
+            return
         row = data.get("row", 0)
         scan_idx = data.get("scan_idx", 0)
         pages_so_far = data.get("pages_so_far", 0)
@@ -7768,8 +7797,27 @@ class OSMScannerView(QWidget):
             self.lbl_live_pdf_status.setText("PDF finalization failed. Check output folder and try again.")
             QMessageBox.critical(self, "Error", "Failed to assemble live booklet PDF.")
 
-    def _reset_live_booklet(self, keep_session_active: bool = False):
+    def clear_all_session_pages(self, keep_session_active: Optional[bool] = None, sync_doc_manager: bool = True):
+        """Clears all live booklet pages, OCR/sequence history, and draft PDF files from every place."""
+        keep_active = getattr(self, "_live_session_active", False) if keep_session_active is None else keep_session_active
+        self._reset_live_booklet(
+            keep_session_active=keep_active,
+            delete_draft_pdf=True,
+            sync_doc_manager=sync_doc_manager,
+        )
+
+    def _reset_live_booklet(
+        self,
+        keep_session_active: bool = False,
+        delete_draft_pdf: bool = False,
+        sync_doc_manager: bool = False,
+    ):
         """Resets current booklet table/images; optionally keeps the On-The-Go PDF session open for the next booklet."""
+        # Invalidate callbacks from any pre-reset background OCR or PDF workers
+        self._live_booklet_generation = getattr(self, "_live_booklet_generation", 0) + 1
+        self._live_pdf_compile_pending = False
+        self._active_pdf_worker = None
+
         # Gracefully wait for any running background worker threads to complete
         if hasattr(self, '_active_live_workers'):
             for w in list(self._active_live_workers):
@@ -7789,12 +7837,39 @@ class OSMScannerView(QWidget):
                     pass
             self._active_pdf_workers.clear()
 
+        old_draft_pdf = getattr(self, "_live_session_pdf_path", None)
+        if delete_draft_pdf and old_draft_pdf:
+            try:
+                if os.path.exists(old_draft_pdf):
+                    os.remove(old_draft_pdf)
+            except Exception:
+                pass
+
         self.live_booklet_images.clear()
         self.live_candidate_barcode = None
         self.live_detected_pages = []
         self.live_sequence_errors = []
+        self._live_page_data = {}
+        self._booklet_batch_verified = False
         self.table_live_pages.setRowCount(0)
         self._live_session_pdf_images = []
+
+        if sync_doc_manager and hasattr(self, "doc_manager") and self.doc_manager:
+            self.doc_manager.clear_project()
+            win = self.window()
+            if win and win is not self:
+                if hasattr(win, "gallery_view") and win.gallery_view:
+                    win.gallery_view.refresh_gallery()
+                if hasattr(win, "refresh_sidebar_pages"):
+                    win.refresh_sidebar_pages(select_last=False)
+                if hasattr(win, "ocr_view") and win.ocr_view:
+                    win.ocr_view.load_page(0)
+                if hasattr(win, "page_turn_detector"):
+                    win.page_turn_detector.reset()
+                if hasattr(win, "_last_sequence_error_data"):
+                    win._last_sequence_error_data = None
+                if hasattr(win, "btn_banner_correct"):
+                    win.btn_banner_correct.setVisible(False)
 
         tpl = self._get_active_template_config()
         total_exp = int(tpl.get("total_pages", 32))
@@ -7802,16 +7877,18 @@ class OSMScannerView(QWidget):
 
         if keep_session_active:
             self._live_session_active = True
-            proj_id = str(self.combo_project_select.currentData() or "1")
-            paper_id = str((self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else None) or "1")
-            p_paper_id = self.db._resolve_project_paper_id(paper_id, project_id=proj_id)
-            out_dir = self.txt_config_output_folder.text().strip()
-            norm_out = out_dir.replace("\\", "/").rstrip("/")
-            expected_suffix = f"/{proj_id}/{p_paper_id}/copies"
-            if norm_out.endswith(expected_suffix) or norm_out.endswith("/copies"):
-                proj_dir = norm_out
-            else:
-                proj_dir = os.path.join(out_dir, str(proj_id), str(p_paper_id), "copies").replace("\\", "/")
+            proj_dir = getattr(self, "_live_session_pdf_dir", None)
+            if not proj_dir:
+                proj_id = str(self.combo_project_select.currentData() or "1")
+                paper_id = str((self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else None) or "1")
+                p_paper_id = self.db._resolve_project_paper_id(paper_id, project_id=proj_id)
+                out_dir = self.txt_config_output_folder.text().strip()
+                norm_out = out_dir.replace("\\", "/").rstrip("/")
+                expected_suffix = f"/{proj_id}/{p_paper_id}/copies"
+                if norm_out.endswith(expected_suffix) or norm_out.endswith("/copies"):
+                    proj_dir = norm_out
+                else:
+                    proj_dir = os.path.join(out_dir, str(proj_id), str(p_paper_id), "copies").replace("\\", "/")
             ts_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
             self._live_session_pdf_path = os.path.join(proj_dir, f"LIVE_{ts_str}.pdf").replace("\\", "/")
             self.lbl_live_status.setText("<b>Session Active</b> — Ready for next booklet (On-The-Go PDF)")
@@ -7987,19 +8064,15 @@ class OSMScannerView(QWidget):
         # Navigation Sidebar dynamic visibility (Only show nav buttons that are permitted)
         if hasattr(self, "sec_ops"):
             can_dash = auth_manager.has_any_permission("READ_PROJECT", "CREATE_PROJECT", "UPDATE_PROJECT")
-            can_batch = auth_manager.has_any_permission("HOTFOLDER_AUTOMATION", "CREATE_SCRIPT")
-            can_live = auth_manager.has_any_permission("LIVE_ASSISTANT", "CREATE_SCRIPT", "SCANNER_CONTROL")
             can_rec = auth_manager.has_any_permission("VIEW_REPORTS", "EXPORT_REPORTS", "READ_SCRIPT")
             can_masters = auth_manager.has_any_permission("MANAGE_TEMPLATES", "MANAGE_BARCODES", "CREATE_PAPER", "CREATE_SUBJECT")
 
             self.btn_nav_config.setVisible(can_dash)
-            self.btn_nav_batch.setVisible(can_batch)
-            self.btn_nav_live.setVisible(can_live)
             self.btn_nav_records.setVisible(can_rec)
             if hasattr(self, "btn_nav_triangulation"):
                 self.btn_nav_triangulation.setVisible(can_rec or can_dash)
 
-            has_any_ops = can_dash or can_batch or can_live or can_rec or hasattr(self, "btn_nav_triangulation")
+            has_any_ops = can_dash or can_rec or hasattr(self, "btn_nav_triangulation")
             self.sec_ops.setVisible(has_any_ops)
             self.sec_masters.setVisible(can_masters)
 
