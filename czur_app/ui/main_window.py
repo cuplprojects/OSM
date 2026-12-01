@@ -341,7 +341,7 @@ class MainWindow(QMainWindow):
         self._last_obj_check_ts = 0.0
 
         # Page-turn auto detector (Strict Zero-Movement Stillness & Clarity Detector)
-        self.auto_page_turn_enabled = False
+        self.auto_page_turn_enabled = True
         self.page_turn_detector = PageTurnDetector(
             motion_threshold=0.025,
             still_threshold=0.008,
@@ -364,6 +364,7 @@ class MainWindow(QMainWindow):
         self._bind_signals()
         self._setup_shortcuts()
         self._apply_permissions()
+        self._on_auto_turn_toggled(self.auto_page_turn_enabled)
 
         # USB Press-and-Scan Button / Foot Pedal & CZUR Hardware Action Listener
         self.usb_button_manager = USBButtonManager(self)
@@ -552,6 +553,22 @@ class MainWindow(QMainWindow):
         self.btn_rotate_preview.setVisible(False)
         header_bar.addWidget(self.btn_rotate_preview)
 
+        # Auto Scan Toggle (shown only on camera view, enabled by default)
+        self.btn_trig_auto = QPushButton("Auto Scan: ON")
+        self.btn_trig_auto.setCheckable(True)
+        self.btn_trig_auto.setChecked(True)
+        self.btn_trig_auto.setFixedHeight(34)
+        self.btn_trig_auto.setToolTip("Toggle Auto Page-Turn Scan (Spacebar & SCAN button work anytime)")
+        self.btn_trig_auto.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_trig_auto.toggled.connect(self._on_auto_turn_toggled)
+        self.btn_trig_auto.setVisible(False)
+        header_bar.addWidget(self.btn_trig_auto)
+
+        self.chk_auto_turn = QCheckBox("Auto Page-Turn Trigger", self)
+        self.chk_auto_turn.setChecked(True)
+        self.chk_auto_turn.setVisible(False)
+        self.chk_auto_turn.toggled.connect(self._on_auto_turn_toggled)
+
         # Capture Button (Prominent CTA, shown only on camera view)
         self.btn_scan = QPushButton("SCAN")
         self.btn_scan.setIcon(get_svg_icon(SVG_CAMERA, "#ffffff", 16))
@@ -688,33 +705,7 @@ class MainWindow(QMainWindow):
         sidebar_layout.addWidget(sec_mode)
 
         # ---------------------------------------------------------
-        # Section 2: Automation Trigger
-        # ---------------------------------------------------------
-        sec_trigger = CollapsibleSection("Trigger", parent=sidebar, is_expanded=False)
-
-        trig_btn_row = QHBoxLayout()
-        trig_btn_row.setContentsMargins(0, 2, 0, 2)
-        trig_btn_row.setSpacing(4)
-
-        self.btn_trig_auto = QPushButton("Auto Scan")
-        self.btn_trig_auto.setCheckable(True)
-        self.btn_trig_auto.setChecked(False)
-        self.btn_trig_auto.setToolTip("Toggle Auto Page-Turn Scan (Spacebar & Scan button remain active anytime)")
-        self.btn_trig_auto.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_trig_auto.toggled.connect(self._on_auto_turn_toggled)
-
-        trig_btn_row.addWidget(self.btn_trig_auto, 1)
-        sec_trigger.addLayout(trig_btn_row)
-
-        self.chk_auto_turn = QCheckBox("Auto Page-Turn Trigger")
-        self.chk_auto_turn.setVisible(False)
-        self.chk_auto_turn.toggled.connect(self._on_auto_turn_toggled)
-        sec_trigger.addWidget(self.chk_auto_turn)
-
-        sidebar_layout.addWidget(sec_trigger)
-
-        # ---------------------------------------------------------
-        # Section 3: All Scanned Pages List in Sidebar
+        # Section 2: All Scanned Pages List in Sidebar
         # ---------------------------------------------------------
         self.sidebar_pages_card = QFrame()
         self.sidebar_pages_card.setObjectName("sidebarPagesCard")
@@ -2096,34 +2087,45 @@ class MainWindow(QMainWindow):
             self.btn_mode_book.setStyleSheet(active_style if is_book else inactive_style)
 
     def _update_auto_scan_button(self):
-        is_auto = bool(getattr(self, "auto_page_turn_enabled", False))
+        is_auto = bool(getattr(self, "auto_page_turn_enabled", True))
         active_style = """
             QPushButton {
                 background: #0f766e;
                 color: white;
                 font-weight: 600;
-                font-size: 11px;
+                font-size: 11.5px;
                 border: 1px solid #065f46;
-                border-radius: 5px;
-                padding: 5px 6px;
+                border-radius: 6px;
+                padding: 4px 12px;
             }
             QPushButton:hover { background: #065f46; }
+            QPushButton:disabled {
+                background-color: #cbd5e1;
+                color: #94a3b8;
+                border-color: #cbd5e1;
+            }
         """
         inactive_style = """
             QPushButton {
                 background: #f1f5f9;
                 color: #334155;
-                font-size: 11px;
+                font-weight: 600;
+                font-size: 11.5px;
                 border: 1px solid #cbd5e1;
-                border-radius: 5px;
-                padding: 5px 6px;
+                border-radius: 6px;
+                padding: 4px 12px;
             }
             QPushButton:hover { background: #e2e8f0; }
+            QPushButton:disabled {
+                background-color: #f8fafc;
+                color: #94a3b8;
+                border-color: #e2e8f0;
+            }
         """
         if hasattr(self, "btn_trig_auto"):
             self.btn_trig_auto.blockSignals(True)
             self.btn_trig_auto.setChecked(is_auto)
-            self.btn_trig_auto.setText("Auto Scan: ON" if is_auto else "Auto Scan")
+            self.btn_trig_auto.setText("Auto Scan: ON" if is_auto else "Auto Scan: OFF")
             self.btn_trig_auto.setStyleSheet(active_style if is_auto else inactive_style)
             self.btn_trig_auto.blockSignals(False)
 
@@ -2367,14 +2369,16 @@ class MainWindow(QMainWindow):
                 if self.last_frame_raw is not None:
                     self.page_turn_detector.set_last_captured_frame(self.last_frame_raw)
             self._turn_detect_timer.start()
-            self.status_bar.showMessage("⚡ Auto Page-Turn active: Zero-movement required before capture.")
+            if hasattr(self, "status_bar") and self.status_bar:
+                self.status_bar.showMessage("⚡ Auto Scan active: Zero-movement required before auto-capture (Spacebar/SCAN always available).")
         else:
             self._turn_detect_timer.stop()
             if hasattr(self, "page_turn_detector"):
                 self.page_turn_detector.reset()
             if hasattr(self, "camera_view"):
                 self.camera_view.set_hand_detected(False)
-            self.status_bar.showMessage("Auto Page-Turn detection disabled.")
+            if hasattr(self, "status_bar") and self.status_bar:
+                self.status_bar.showMessage("Auto Scan paused (use Spacebar or SCAN button).")
 
     def _check_page_turn(self):
         """Monitors camera feed and triggers scan ONLY after page has finished turning and settled steady & clear."""
@@ -3118,6 +3122,8 @@ class MainWindow(QMainWindow):
             self.lbl_orient_hdr.setVisible(show_scan_ctrls and self.width() >= 1180)
         if hasattr(self, "btn_rotate_preview"):
             self.btn_rotate_preview.setVisible(show_scan_ctrls)
+        if hasattr(self, "btn_trig_auto"):
+            self.btn_trig_auto.setVisible(show_scan_ctrls)
 
         # Top tab bar is permanently hidden — all navigation is unified in the left sidebar
         if hasattr(self, "tabs"):
@@ -3240,6 +3246,8 @@ class MainWindow(QMainWindow):
             self.lbl_orient_hdr.setVisible(show_scan_ctrls and self.width() >= 1180)
         if hasattr(self, "btn_rotate_preview"):
             self.btn_rotate_preview.setVisible(show_scan_ctrls)
+        if hasattr(self, "btn_trig_auto"):
+            self.btn_trig_auto.setVisible(show_scan_ctrls)
 
     def _on_main_tab_changed(self, index: int):
         cur_w = self.tabs.widget(index) if hasattr(self, "tabs") and index >= 0 else None
