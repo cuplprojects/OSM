@@ -73,6 +73,10 @@ class CameraPreviewWidget(QWidget):
         self._zoom = 1.0
         self._pan_offset = QPointF(0, 0)
         self._is_panning = False
+
+        # Camera online / offline state
+        self._is_camera_offline: bool = True
+        self._offline_message: str = "Please connect a CZUR scanner or webcam to enable scanning."
         self._last_mouse_pos = QPointF(0, 0)
 
         # Orientation & Rotation settings
@@ -104,11 +108,22 @@ class CameraPreviewWidget(QWidget):
         self._manual_rotation = (self._manual_rotation + delta) % 360
         self.update()
 
+    def set_camera_offline(self, offline: bool = True, message: Optional[str] = None):
+        """Sets the camera offline standby state and optional descriptive message."""
+        self._is_camera_offline = bool(offline)
+        if message:
+            self._offline_message = message
+        if offline:
+            self._pixmap = None
+            self._current_fps = 0.0
+        self.update()
+
     def update_frame(self, frame_bytes: bytes, meta: Optional[Dict[str, Any]] = None):
         """Update viewport with new JPEG bytes frame."""
         pix = QPixmap()
         if pix.loadFromData(frame_bytes, "JPG"):
             self._pixmap = pix
+            self._is_camera_offline = False
             if meta:
                 self._frame_meta = meta
                 if "brightness" in meta:
@@ -161,6 +176,7 @@ class CameraPreviewWidget(QWidget):
         self._current_fps = 0.0
         self._current_brightness = 0.0
         self._hand_detected = False
+        self._is_camera_offline = True
         self.update()
 
     def reset_view(self):
@@ -208,7 +224,7 @@ class CameraPreviewWidget(QWidget):
         # Background
         painter.fillRect(rect, QColor("#090d16"))
 
-        if self._pixmap and not self._pixmap.isNull():
+        if not getattr(self, "_is_camera_offline", True) and self._pixmap and not self._pixmap.isNull():
             pw = self._pixmap.width()
             ph = self._pixmap.height()
 
@@ -295,10 +311,40 @@ class CameraPreviewWidget(QWidget):
             painter.fillRect(rect, flash_color)
 
     def _draw_standby_placeholder(self, painter: QPainter, rect):
-        painter.setPen(QPen(QColor("#475569"), 2))
-        painter.setFont(QFont("Segoe UI", 16, QFont.Weight.Bold))
-        text = "CZUR Scanner Preview Standby\nConnecting to Device Stream..."
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        """Draws clear, prominent camera offline / disconnected placeholder card."""
+        card_w = min(500.0, rect.width() - 40.0)
+        card_h = 160.0
+        card_x = (rect.width() - card_w) / 2.0
+        card_y = (rect.height() - card_h) / 2.0
+        card_rect = QRectF(card_x, card_y, card_w, card_h)
+
+        # Translucent dark card with subtle border
+        painter.setBrush(QBrush(QColor(15, 23, 42, 225)))
+        painter.setPen(QPen(QColor("#334155"), 1.5))
+        painter.drawRoundedRect(card_rect, 12, 12)
+
+        # Icon / circle badge
+        badge_center = QPointF(rect.center().x(), card_y + 36)
+        painter.setBrush(QBrush(QColor(239, 68, 68, 30)))
+        painter.setPen(QPen(QColor("#ef4444"), 1.5))
+        painter.drawEllipse(badge_center, 18, 18)
+
+        # Warning exclamation mark
+        painter.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))
+        painter.setPen(QPen(QColor("#ef4444")))
+        painter.drawText(QRectF(badge_center.x() - 10, badge_center.y() - 10, 20, 20), Qt.AlignmentFlag.AlignCenter, "!")
+
+        # Title
+        painter.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))
+        painter.setPen(QPen(QColor("#f8fafc")))
+        title = "No Camera Connected" if getattr(self, "_is_camera_offline", True) else "Camera Standby"
+        painter.drawText(QRectF(card_x, card_y + 64, card_w, 28), Qt.AlignmentFlag.AlignCenter, title)
+
+        # Subtitle
+        painter.setFont(QFont("Segoe UI", 10))
+        painter.setPen(QPen(QColor("#94a3b8")))
+        msg = getattr(self, "_offline_message", "Please connect a CZUR scanner or webcam to enable scanning.")
+        painter.drawText(QRectF(card_x + 16, card_y + 94, card_w - 32, 52), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, msg)
 
     def _draw_grid(self, painter: QPainter, rect: QRectF):
         pen = QPen(QColor(255, 255, 255, 40), 1, Qt.PenStyle.DashLine)
@@ -353,8 +399,20 @@ class CameraPreviewWidget(QWidget):
         painter.drawRoundedRect(badge_rect, 8, 8)
 
         # Dot indicator
-        is_low_light = (self._current_brightness < self._min_brightness_threshold) if self._pixmap else False
-        dot_color = QColor("#ef4444") if is_low_light else (QColor("#22c55e") if self._pixmap else QColor("#eab308"))
+        is_offline = getattr(self, "_is_camera_offline", True) or not self._pixmap
+        is_low_light = (self._current_brightness < self._min_brightness_threshold) if (self._pixmap and not is_offline) else False
+        if is_offline:
+            dot_color = QColor("#ef4444")
+            status_txt = "NO CAMERA CONNECTED"
+        elif is_low_light:
+            dot_color = QColor("#ef4444")
+            status_txt = "LIVE STREAM"
+        else:
+            dot_color = QColor("#22c55e")
+            status_txt = "LIVE STREAM"
+        if not is_offline and getattr(self, "_hand_detected", False):
+            status_txt += " (Hand Detected)"
+
         painter.setBrush(QBrush(dot_color))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(QPointF(30, 32), 5, 5)
@@ -362,21 +420,18 @@ class CameraPreviewWidget(QWidget):
         # Labels
         painter.setPen(QPen(QColor("#f8fafc")))
         painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
-        status_txt = "LIVE STREAM" if self._pixmap else "WAITING DEVICE"
-        if self._pixmap and getattr(self, "_hand_detected", False):
-            status_txt += " (Hand Detected)"
         painter.drawText(42, 36, status_txt)
 
         painter.setFont(QFont("Segoe UI", 9))
         painter.setPen(QPen(QColor("#94a3b8")))
-        res_text = f"{self._pixmap.width()}x{self._pixmap.height()}" if self._pixmap else "N/A"
-        fps_text = f"{self._current_fps:.1f} FPS"
-        lat_text = f"{self._latency_ms:.0f}ms" if self._latency_ms > 0 else "--"
+        res_text = f"{self._pixmap.width()}x{self._pixmap.height()}" if (self._pixmap and not is_offline) else "N/A"
+        fps_text = f"{self._current_fps:.1f} FPS" if not is_offline else "0.0 FPS"
+        lat_text = f"{self._latency_ms:.0f}ms" if (self._latency_ms > 0 and not is_offline) else "--"
         painter.drawText(30, 54, f"Res: {res_text} | {fps_text}")
         painter.drawText(30, 70, f"Ping: {lat_text} | Zoom: {int(self._zoom * 100)}%")
 
         # Illumination Level & Glare Telemetry
-        if self._pixmap:
+        if self._pixmap and not is_offline:
             has_glare = bool(self._last_meta.get("has_excessive_glare", False)) if hasattr(self, "_last_meta") and self._last_meta else False
             glare_pct = float(self._last_meta.get("glare_pct", 0.0)) if hasattr(self, "_last_meta") and self._last_meta else 0.0
             if is_low_light:
@@ -392,6 +447,9 @@ class CameraPreviewWidget(QWidget):
             painter.setPen(QPen(light_color))
             adj_str = f" | Adj: {self._brightness_adjustment:+d}" if self._brightness_adjustment != 0 else ""
             painter.drawText(30, 86, f"Illumination: {self._current_brightness:.1f}% ({status_desc}){adj_str}")
+        else:
+            painter.setPen(QPen(QColor("#f87171")))
+            painter.drawText(30, 86, "Device: Offline / No Feed")
 
         # Scan Orientation indicator
         painter.setPen(QPen(QColor("#0f766e")))

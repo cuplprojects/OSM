@@ -1242,8 +1242,8 @@ class DatabaseManager:
     # -------------------------------------------------------------
     # Projects CRUD
     # -------------------------------------------------------------
-    def get_projects(self, active_only: bool = False) -> List[Dict[str, Any]]:
-        where_clause = "WHERE (IsActive = 1 OR Status = 1)" if active_only else ""
+    def get_projects(self, active_only: bool = True) -> List[Dict[str, Any]]:
+        where_clause = "WHERE (COALESCE(IsActive, 1) = 1 AND COALESCE(Status, 1) = 1)" if active_only else ""
         try:
             return self._fetch_all(f"SELECT ProjectId, ProjectName, COALESCE(IsActive, Status, 1) as IsActive, COALESCE(Status, IsActive, 1) as Status FROM projects {where_clause} ORDER BY ProjectId ASC")
         except Exception:
@@ -2689,6 +2689,20 @@ class DatabaseManager:
             conditions.append("s.SubjectId = %s")
             params.append(int(filters.get("subject_id")))
 
+        # Granular Column Filters from Backend
+        paper_filter_cols = {
+            "paperCode": "p.PaperCode",
+            "paperName": "p.PaperName",
+            "catchNo": "pp.CatchNo",
+            "paperNumber": "p.PaperNumber",
+            "subjectName": "s.SubName"
+        }
+        for f_key, col_expr in paper_filter_cols.items():
+            f_val = filters.get(f_key)
+            if f_val and str(f_val).strip() and str(f_val).lower() not in ("all", "none"):
+                conditions.append(f"{col_expr} LIKE %s")
+                params.append(f"%{str(f_val).strip()}%")
+
         where_clause = " WHERE " + " AND ".join(conditions)
 
         # Count total records matching criteria
@@ -2814,6 +2828,30 @@ class DatabaseManager:
             conditions.append("(p.ProjectName LIKE %s OR COALESCE(pap.PaperCode, '') LIKE %s OR COALESCE(t.template_name, '') LIKE %s)")
             params.extend([search_pat, search_pat, search_pat])
 
+        # Backend Column Filters
+        filters = filters or {}
+        proj_filter_cols = {
+            "ProjectName": "p.ProjectName",
+            "PaperCode": "COALESCE(pap.PaperCode, '')",
+            "template_name": "COALESCE(t.template_name, '')",
+            "BarcodeText": "COALESCE(bc.Barcode, '')",
+            "output_folder": "COALESCE(pc.output_folder, '')"
+        }
+        for f_key, col_expr in proj_filter_cols.items():
+            f_val = filters.get(f_key)
+            if f_val and str(f_val).strip() and str(f_val).lower() not in ("all", "none"):
+                conditions.append(f"{col_expr} LIKE %s")
+                params.append(f"%{str(f_val).strip()}%")
+
+        if filters.get("Status") is not None and str(filters.get("Status")).lower() not in ("all", "none", ""):
+            st = 1 if str(filters.get("Status")).lower() in ("1", "true", "active") else 0
+            conditions.append("COALESCE(p.IsActive, p.Status, 1) = %s")
+            params.append(st)
+
+        if filters.get("ProjectId") and str(filters.get("ProjectId")).isdigit():
+            conditions.append("p.ProjectId = %s")
+            params.append(int(filters["ProjectId"]))
+
         where_clause = " WHERE " + " AND ".join(conditions)
 
         count_sql = f"SELECT COUNT(*) FROM projects p {where_clause}"
@@ -2886,6 +2924,20 @@ class DatabaseManager:
             conditions.append("(template_name LIKE %s OR page_range LIKE %s OR page_dimension LIKE %s)")
             params.extend([search_pat, search_pat, search_pat])
 
+        # Backend Column Filters
+        filters = filters or {}
+        for f_key in ("template_name", "page_range", "dpi", "page_no_position", "blur_area"):
+            f_val = filters.get(f_key)
+            if f_val and str(f_val).strip() and str(f_val).lower() not in ("all", "none"):
+                conditions.append(f"{f_key} LIKE %s")
+                params.append(f"%{str(f_val).strip()}%")
+        if filters.get("total_pages") and str(filters.get("total_pages")).isdigit():
+            conditions.append("total_pages = %s")
+            params.append(int(filters["total_pages"]))
+        if filters.get("skip_pages") and str(filters.get("skip_pages")).isdigit():
+            conditions.append("skip_pages = %s")
+            params.append(int(filters["skip_pages"]))
+
         where_clause = " WHERE " + " AND ".join(conditions)
 
         count_sql = f"SELECT COUNT(*) FROM template_configuration {where_clause}"
@@ -2935,6 +2987,17 @@ class DatabaseManager:
             search_pat = f"%{search.strip()}%"
             conditions.append("(generated_barcode LIKE %s OR pdf_name LIKE %s OR inbuilt_barcode LIKE %s)")
             params.extend([search_pat, search_pat, search_pat])
+
+        # Backend Column Filters
+        filters = filters or {}
+        for f_key in ("pdf_name", "generated_barcode", "inbuilt_barcode", "status", "sync_status"):
+            f_val = filters.get(f_key)
+            if f_val and str(f_val).strip() and str(f_val).lower() not in ("all", "none"):
+                conditions.append(f"{f_key} LIKE %s")
+                params.append(f"%{str(f_val).strip()}%")
+        if filters.get("total_pages") and str(filters.get("total_pages")).isdigit():
+            conditions.append("total_pages = %s")
+            params.append(int(filters["total_pages"]))
 
         where_clause = " WHERE " + " AND ".join(conditions)
 
@@ -2986,6 +3049,16 @@ class DatabaseManager:
             conditions.append("(RoleName LIKE %s OR Description LIKE %s)")
             params.extend([search_pat, search_pat])
 
+        # Backend Column Filters
+        filters = filters or {}
+        if filters.get("RoleName"):
+            conditions.append("RoleName LIKE %s")
+            params.append(f"%{str(filters['RoleName']).strip()}%")
+        if filters.get("IsActive") is not None and str(filters.get("IsActive")).lower() not in ("all", "none", ""):
+            st = 1 if str(filters.get("IsActive")).lower() in ("1", "true", "active", "enabled") else 0
+            conditions.append("IsActive = %s")
+            params.append(st)
+
         where_clause = " WHERE " + " AND ".join(conditions)
 
         count_sql = f"SELECT COUNT(*) FROM roles {where_clause}"
@@ -3024,6 +3097,23 @@ class DatabaseManager:
             search_pat = f"%{search.strip()}%"
             conditions.append("(Name LIKE %s OR Email LIKE %s OR UserType LIKE %s)")
             params.extend([search_pat, search_pat, search_pat])
+
+        # Backend Column Filters
+        filters = filters or {}
+        if filters.get("Name"):
+            conditions.append("Name LIKE %s")
+            params.append(f"%{str(filters['Name']).strip()}%")
+        if filters.get("Email"):
+            conditions.append("Email LIKE %s")
+            params.append(f"%{str(filters['Email']).strip()}%")
+        if filters.get("UserType") or filters.get("RoleName"):
+            ut = filters.get("UserType") or filters.get("RoleName")
+            conditions.append("UserType LIKE %s")
+            params.append(f"%{str(ut).strip()}%")
+        if filters.get("IsActive") is not None and str(filters.get("IsActive")).lower() not in ("all", "none", ""):
+            st = 1 if str(filters.get("IsActive")).lower() in ("1", "true", "active", "enabled") else 0
+            conditions.append("IsActive = %s")
+            params.append(st)
 
         where_clause = " WHERE " + " AND ".join(conditions)
 

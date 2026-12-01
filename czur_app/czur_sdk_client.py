@@ -25,6 +25,14 @@ except ImportError:
     cv2 = None
     np = None
 
+try:
+    from .device_utils import is_dummy_or_standby_frame
+except ImportError:
+    try:
+        from device_utils import is_dummy_or_standby_frame
+    except ImportError:
+        def is_dummy_or_standby_frame(f): return False
+
 from PyQt6.QtCore import QObject, pyqtSignal
 
 logger = logging.getLogger("CZUR_SDK_Client")
@@ -596,13 +604,32 @@ class CZURSDKClient(QObject):
         Run DirectShow FilterGraph with both Capture Pin (live preview) and Still Pin
         (CZUR physical USB button) connected so pressing the button never freezes the stream.
         """
-        import comtypes
-        from comtypes import GUID, client
-        from pygrabber.dshow_graph import FilterGraph, Render, SampleGrabber, SampleGrabberCallback
-        from pygrabber.dshow_ids import MediaSubtypes, MediaTypes, clsids
-        from pygrabber.dshow_core import qedit
+        comtypes = None
+        try:
+            import importlib
+            comtypes = importlib.import_module("comtypes")
+            comtypes_client = importlib.import_module("comtypes.client")
+            dshow_graph = importlib.import_module("pygrabber.dshow_graph")
+            dshow_ids = importlib.import_module("pygrabber.dshow_ids")
+            dshow_core = importlib.import_module("pygrabber.dshow_core")
 
-        comtypes.CoInitialize()
+            GUID = getattr(comtypes, "GUID")
+            client = comtypes_client
+            FilterGraph = getattr(dshow_graph, "FilterGraph")
+            Render = getattr(dshow_graph, "Render")
+            SampleGrabber = getattr(dshow_graph, "SampleGrabber")
+            SampleGrabberCallback = getattr(dshow_graph, "SampleGrabberCallback")
+            MediaSubtypes = getattr(dshow_ids, "MediaSubtypes")
+            MediaTypes = getattr(dshow_ids, "MediaTypes")
+            clsids = getattr(dshow_ids, "clsids")
+            qedit = getattr(dshow_core, "qedit")
+        except (ImportError, AttributeError, Exception):
+            return False
+
+        try:
+            comtypes.CoInitialize()
+        except Exception:
+            pass
         graph = None
         try:
             graph = FilterGraph()
@@ -719,6 +746,7 @@ class CZURSDKClient(QObject):
                         "source": "direct_dshow_still",
                         "index": camera_index,
                         "raw_frame": frame,
+                        "is_dummy": is_dummy_or_standby_frame(frame),
                     }
                     self.frame_received.emit(buffer.tobytes(), meta)
 
@@ -736,10 +764,11 @@ class CZURSDKClient(QObject):
                     pass
                 graph = None
                 gc.collect()
-            try:
-                comtypes.CoUninitialize()
-            except Exception:
-                pass
+            if comtypes is not None:
+                try:
+                    comtypes.CoUninitialize()
+                except Exception:
+                    pass
 
 
     def _open_dshow_capture(self, camera_index: int, width: int, height: int):
@@ -830,7 +859,14 @@ class CZURSDKClient(QObject):
                 _, buffer = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
                 jpeg_bytes = buffer.tobytes()
                 h, w = frame.shape[:2]
-                meta = {"width": w, "height": h, "source": "direct_cv", "index": camera_index, "raw_frame": frame}
+                meta = {
+                    "width": w,
+                    "height": h,
+                    "source": "direct_cv",
+                    "index": camera_index,
+                    "raw_frame": frame,
+                    "is_dummy": is_dummy_or_standby_frame(frame),
+                }
                 self.frame_received.emit(jpeg_bytes, meta)
             else:
                 consecutive_failures += 1

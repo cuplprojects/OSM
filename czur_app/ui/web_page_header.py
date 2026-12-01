@@ -286,8 +286,8 @@ class WebPageHeaderWidget(QFrame):
             pass
 
     def set_projects(self, projects: List[Dict[str, Any]], active_id: Optional[int] = None):
-        """Populates the project dropdown selector."""
-        self._project_list = projects or []
+        """Populates the project dropdown selector with active projects only."""
+        self._project_list = [p for p in (projects or []) if bool(p.get("IsActive", p.get("Status", 1)))]
         self.proj_menu.clear()
         for p in self._project_list:
             pid = p.get("ProjectId")
@@ -405,6 +405,7 @@ class WebSubTabToolbar(QWidget):
             self.btn_refresh = QPushButton(" Refresh")
             self.btn_refresh.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 13))
             self.btn_refresh.setFixedHeight(34)
+            self.btn_refresh.setFixedWidth(96)
             self.btn_refresh.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
             self.btn_refresh.setStyleSheet("""
                 QPushButton {

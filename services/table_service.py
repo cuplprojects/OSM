@@ -229,6 +229,10 @@ class TableService(QObject):
         else:
             self._recompute()
 
+    def remove_filter(self, key: str):
+        """Removes a specific filter key and refreshes data."""
+        self.set_filter(key, "")
+
     def clear_filters(self):
         """Clears all active filters and resets to page 1."""
         self._filters.clear()
@@ -317,7 +321,15 @@ class TableService(QObject):
                     if bool(item_val) != f_val:
                         matches_filter = False
                         break
-                elif str(f_val).lower() not in str(item_val).lower():
+                elif str(f_val).strip().lower() in ("active", "enabled"):
+                    if item_val not in (1, True, "1", "True", "true", "Active", "active"):
+                        matches_filter = False
+                        break
+                elif str(f_val).strip().lower() in ("inactive", "disabled"):
+                    if item_val not in (0, False, "0", "False", "false", "Inactive", "inactive"):
+                        matches_filter = False
+                        break
+                elif str(f_val).lower() not in str(item_val if item_val is not None else "").lower():
                     matches_filter = False
                     break
             if matches_filter:

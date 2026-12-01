@@ -958,8 +958,9 @@ QPushButton#primaryButton:pressed {
 }
 
 QPushButton#primaryButton:disabled {
-    background-color: #0f766e;
-    color: #ffffff;
+    background-color: #cbd5e1;
+    color: #94a3b8;
+    border: 1px solid #cbd5e1;
 }
 
 /* Secondary Accent Buttons */
@@ -1633,8 +1634,8 @@ QListWidget, QTreeWidget, QTableWidget, QTableView {
     color: #111827;
     gridline-color: #f1f5f9;
     outline: none;
-    selection-background-color: #ccfbf1;
-    selection-color: #0f766e;
+    selection-background-color: #f0fdfa;
+    selection-color: #0f172a;
 }
 
 QHeaderView::section {
@@ -1656,13 +1657,25 @@ QListWidget::item {
     margin: 2px 4px;
 }
 
-QListWidget::item:selected, QTableWidget::item:selected, QTableView::item:selected {
+QListWidget::item:selected {
     background-color: #0f766e;
     color: #ffffff;
 }
 
-QListWidget::item:hover:!selected, QTableWidget::item:hover:!selected, QTableView::item:hover:!selected {
+QListWidget::item:hover:!selected {
     background-color: #f0fdf4;
+}
+
+QTableWidget::item:selected, QTableView::item:selected {
+    background-color: #f0fdfa;
+}
+
+QTableWidget::item:selected:hover, QTableView::item:selected:hover {
+    background-color: #e6f4f1;
+}
+
+QTableWidget::item:hover:!selected, QTableView::item:hover:!selected {
+    background-color: #f8fafc;
 }
 
 /* Progress Bar */

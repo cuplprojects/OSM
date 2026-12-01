@@ -51,6 +51,11 @@ from .database_sync_dialog import DatabaseSyncDialog, DatabaseSyncWidget
 from .user_profile_view import UserProfilePageView
 from services.auth_manager import auth_manager
 from services.machine_service import machine_service
+from ..device_utils import (
+    classify_camera_devices,
+    get_directshow_device_names,
+    is_dummy_or_standby_frame,
+)
 from .icons import (
     get_svg_icon, SVG_DASHBOARD, SVG_FOLDER, SVG_PLAY_SCAN, SVG_AUDIT,
     SVG_SHIELD_CHECK, SVG_FILE_CODE, SVG_BARCODE, SVG_LAYOUT, SVG_KEY,
@@ -330,6 +335,7 @@ class MainWindow(QMainWindow):
         self.last_valid_frame_time = 0.0
         self.is_capturing = False
         self._is_probing = False
+        self._is_last_frame_dummy = False
 
         # Page-turn auto detector (Strict Zero-Movement Stillness & Clarity Detector)
         self.auto_page_turn_enabled = False
@@ -460,15 +466,11 @@ class MainWindow(QMainWindow):
         header_bar.addLayout(brand_box)
         header_bar.addSpacing(2)
 
-        # Single, Clean Sidebar Toggle Button in Top Header
-        self.btn_sidebar_toggle = QPushButton()
+        # Hidden Sidebar Toggle Button kept for backward compatibility & shortcuts (Not in header navbar)
+        self.btn_sidebar_toggle = QPushButton(self)
         self.btn_sidebar_toggle.setObjectName("sidebarToggleBtn")
-        self.btn_sidebar_toggle.setIcon(_make_svg_icon(SVG_SIDEBAR_TOGGLE_RIGHT, size=18))
-        self.btn_sidebar_toggle.setIconSize(QSize(18, 18))
-        self.btn_sidebar_toggle.setFixedSize(34, 34)
-        self.btn_sidebar_toggle.setToolTip("Expand Control Sidebar (Ctrl+B)")
+        self.btn_sidebar_toggle.setVisible(False)
         self.btn_sidebar_toggle.clicked.connect(self._toggle_sidebar)
-        header_bar.addWidget(self.btn_sidebar_toggle)
 
         # App Status Indicator Pill (retained with self parent so backend scanning logic stays intact)
         self.status_pill = QFrame(self)
@@ -554,10 +556,22 @@ class MainWindow(QMainWindow):
         self.btn_scan.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.btn_scan.setMinimumWidth(95)
         self.btn_scan.setFixedHeight(34)
-        self.btn_scan.setStyleSheet("padding: 4px 14px; font-weight: bold; font-size: 12px;")
-        self.btn_scan.setToolTip("Capture document scan (Space)")
+        self.btn_scan.setStyleSheet("""
+            QPushButton#primaryButton {
+                padding: 4px 14px;
+                font-weight: bold;
+                font-size: 12px;
+            }
+            QPushButton#primaryButton:disabled {
+                background-color: #cbd5e1;
+                color: #94a3b8;
+                border: 1px solid #cbd5e1;
+            }
+        """)
+        self.btn_scan.setToolTip("No camera connected. Connect a camera to scan.")
         self.btn_scan.clicked.connect(self.trigger_capture)
         self.btn_scan.setVisible(False)
+        self.btn_scan.setEnabled(False)
         header_bar.addWidget(self.btn_scan)
 
         # Settings & DB Sync shortcuts preserved as internal attributes (accessible via left sidebar)
@@ -588,10 +602,12 @@ class MainWindow(QMainWindow):
         self.sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.sidebar_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.sidebar_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.sidebar_scroll.setFixedWidth(200)
+        self.sidebar_scroll.setFixedWidth(210)
+        self.sidebar_scroll.setStyleSheet("QScrollArea#sidebarScrollArea { background-color: #ffffff; border: none; }")
 
         sidebar = QWidget()
         sidebar.setObjectName("sidebarContent")
+        sidebar.setStyleSheet("QWidget#sidebarContent { background-color: #ffffff; }")
         sidebar_layout = QVBoxLayout(sidebar)
         sidebar_layout.setContentsMargins(6, 6, 6, 8)
         sidebar_layout.setSpacing(8)
@@ -818,7 +834,6 @@ class MainWindow(QMainWindow):
         sidebar_layout.addStretch()
 
         self.sidebar_scroll.setWidget(sidebar)
-        self.body_splitter.addWidget(self.sidebar_scroll)
 
         # -------------------------------------------------------------
         # -------------------------------------------------------------
@@ -828,21 +843,140 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
 
         # Tab Page Components (Dynamically populated based on granted permissions)
-        # Camera Tab with Project Scan & On-The-Go PDF Banner
+        # Camera Tab with Camera Controls Sidebar, Project Scan & On-The-Go PDF Banner
         self.camera_tab_wrapper = QWidget()
-        cam_tab_layout = QVBoxLayout(self.camera_tab_wrapper)
-        cam_tab_layout.setContentsMargins(6, 6, 6, 6)
-        cam_tab_layout.setSpacing(6)
+        self.camera_tab_wrapper.setObjectName("cameraTabWrapper")
+        self.camera_tab_wrapper.setStyleSheet("QWidget#cameraTabWrapper { background-color: #f8fafc; }")
+        cam_tab_layout = QHBoxLayout(self.camera_tab_wrapper)
+        cam_tab_layout.setContentsMargins(0, 0, 0, 0)
+        cam_tab_layout.setSpacing(0)
+
+        # 1. Expanded Camera Controls Sidebar Panel
+        self.sidebar_expanded_panel = QFrame()
+        self.sidebar_expanded_panel.setObjectName("camSidebarExpanded")
+        self.sidebar_expanded_panel.setFixedWidth(210)
+        self.sidebar_expanded_panel.setStyleSheet("""
+            QFrame#camSidebarExpanded {
+                background-color: #ffffff;
+                border-right: 1px solid #e2e8f0;
+            }
+        """)
+        exp_layout = QVBoxLayout(self.sidebar_expanded_panel)
+        exp_layout.setContentsMargins(0, 0, 0, 0)
+        exp_layout.setSpacing(0)
+
+        # Sidebar Header with Title and Collapse Button
+        cam_sb_header = QFrame()
+        cam_sb_header.setFixedHeight(38)
+        cam_sb_header.setStyleSheet("background-color: #f8fafc; border-bottom: 1px solid #e2e8f0;")
+        cam_sb_header_layout = QHBoxLayout(cam_sb_header)
+        cam_sb_header_layout.setContentsMargins(8, 4, 8, 4)
+        cam_sb_header_layout.setSpacing(6)
+
+        cam_icon_lbl = QLabel()
+        cam_icon_lbl.setPixmap(get_svg_icon(SVG_CAMERA, "#0f766e", 14).pixmap(14, 14))
+        cam_sb_header_layout.addWidget(cam_icon_lbl)
+
+        lbl_cam_title = QLabel("CAMERA CONTROLS")
+        lbl_cam_title.setStyleSheet("font-size: 11px; font-weight: 700; color: #475569; letter-spacing: 0.5px;")
+        cam_sb_header_layout.addWidget(lbl_cam_title)
+        cam_sb_header_layout.addStretch()
+
+        self.btn_cam_collapse = QPushButton()
+        self.btn_cam_collapse.setObjectName("btnCamCollapse")
+        self.btn_cam_collapse.setFixedSize(24, 24)
+        self.btn_cam_collapse.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_cam_collapse.setToolTip("Collapse Camera Controls (Ctrl+B)")
+        self.btn_cam_collapse.setIcon(get_svg_icon(SVG_CHEVRON_LEFT, "#64748b", 14))
+        self.btn_cam_collapse.setIconSize(QSize(14, 14))
+        self.btn_cam_collapse.setStyleSheet("""
+            QPushButton#btnCamCollapse {
+                border: 1px solid #cbd5e1;
+                background-color: #ffffff;
+                border-radius: 4px;
+                padding: 0px;
+            }
+            QPushButton#btnCamCollapse:hover {
+                background-color: #f1f5f9;
+                border-color: #0f766e;
+            }
+        """)
+        self.btn_cam_collapse.clicked.connect(self.close_sidebar)
+        cam_sb_header_layout.addWidget(self.btn_cam_collapse)
+
+        exp_layout.addWidget(cam_sb_header)
+        exp_layout.addWidget(self.sidebar_scroll, 1)
+
+        # 2. Collapsed Camera Controls Rail
+        self.sidebar_collapsed_panel = QFrame()
+        self.sidebar_collapsed_panel.setObjectName("camSidebarCollapsed")
+        self.sidebar_collapsed_panel.setFixedWidth(34)
+        self.sidebar_collapsed_panel.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.sidebar_collapsed_panel.setToolTip("Click to expand Camera Controls (Ctrl+B)")
+        self.sidebar_collapsed_panel.setStyleSheet("""
+            QFrame#camSidebarCollapsed {
+                background-color: #f8fafc;
+                border-right: 1px solid #e2e8f0;
+            }
+            QFrame#camSidebarCollapsed:hover {
+                background-color: #f1f5f9;
+            }
+        """)
+        self.sidebar_collapsed_panel.mousePressEvent = lambda e: self.open_sidebar()
+
+        coll_layout = QVBoxLayout(self.sidebar_collapsed_panel)
+        coll_layout.setContentsMargins(4, 8, 4, 8)
+        coll_layout.setSpacing(10)
+        coll_layout.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+
+        self.btn_cam_expand = QPushButton()
+        self.btn_cam_expand.setObjectName("btnCamExpand")
+        self.btn_cam_expand.setFixedSize(26, 26)
+        self.btn_cam_expand.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_cam_expand.setToolTip("Expand Camera Controls (Ctrl+B)")
+        self.btn_cam_expand.setIcon(get_svg_icon(SVG_CHEVRON_RIGHT, "#0f766e", 14))
+        self.btn_cam_expand.setIconSize(QSize(14, 14))
+        self.btn_cam_expand.setStyleSheet("""
+            QPushButton#btnCamExpand {
+                border: 1px solid #cbd5e1;
+                background-color: #ffffff;
+                border-radius: 4px;
+                padding: 0px;
+            }
+            QPushButton#btnCamExpand:hover {
+                background-color: #f1f5f9;
+                border-color: #0f766e;
+            }
+        """)
+        self.btn_cam_expand.clicked.connect(self.open_sidebar)
+        coll_layout.addWidget(self.btn_cam_expand)
+
+        coll_icon_lbl = QLabel()
+        coll_icon_lbl.setPixmap(get_svg_icon(SVG_CAMERA, "#94a3b8", 14).pixmap(14, 14))
+        coll_icon_lbl.setToolTip("Camera Controls (Click to expand)")
+        coll_layout.addWidget(coll_icon_lbl)
+        coll_layout.addStretch()
+
+        # 3. Main Camera Preview & Project Scan Banner Area
+        cam_main_area = QWidget()
+        cam_main_area.setObjectName("camMainArea")
+        cam_main_layout = QVBoxLayout(cam_main_area)
+        cam_main_layout.setContentsMargins(8, 8, 8, 8)
+        cam_main_layout.setSpacing(6)
 
         self.project_scan_banner = QFrame()
         self.project_scan_banner.setObjectName("projectScanBanner")
         self._setup_project_scan_banner()
-        cam_tab_layout.addWidget(self.project_scan_banner)
+        cam_main_layout.addWidget(self.project_scan_banner)
 
         self.camera_view = CameraPreviewWidget()
         self.camera_view.set_orientation(self.scan_orientation)
         self.camera_view.set_brightness_adjustment(self.image_brightness)
-        cam_tab_layout.addWidget(self.camera_view, 1)
+        cam_main_layout.addWidget(self.camera_view, 1)
+
+        cam_tab_layout.addWidget(self.sidebar_expanded_panel)
+        cam_tab_layout.addWidget(self.sidebar_collapsed_panel)
+        cam_tab_layout.addWidget(cam_main_area, 1)
 
         self.gallery_view = GalleryReviewWidget(self.doc_manager)
         self.gallery_view.ocr_requested.connect(self._open_ocr_for_page)
@@ -879,20 +1013,15 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.osm_view, "OSM Portal")
         self.tabs.setCurrentWidget(self.osm_view)
 
-        # Hide old hardware sidebar and toggle button — unified in osm_view navigation
-        self.sidebar_scroll.setVisible(False)
-        self.btn_sidebar_toggle.setVisible(False)
-
-        self.body_splitter.addWidget(self.tabs)
-        self.body_splitter.setStretchFactor(0, 0)
-        self.body_splitter.setStretchFactor(1, 1)
-        self.body_splitter.setSizes([0, 1200])
+        # Initialize camera controls sidebar state (expanded inside camera tab)
+        self._sidebar_user_expanded = True
+        self._update_sidebar_visibility()
 
         self._update_scan_mode_buttons()
         self._update_trigger_mode_buttons()
         self.refresh_sidebar_pages(select_last=True)
 
-        main_layout.addWidget(self.body_splitter, 1)
+        main_layout.addWidget(self.tabs, 1)
 
         # Status Bar
         self.status_bar = QStatusBar()
@@ -952,8 +1081,16 @@ class MainWindow(QMainWindow):
 
     def _setup_project_scan_banner(self):
         """Constructs the Project Scanning & PDF On-The-Go control banner in Camera View."""
+        self.project_scan_banner.setStyleSheet("""
+            QFrame#projectScanBanner {
+                background-color: #ffffff;
+                border: 1px solid #e2e8f0;
+                border-radius: 8px;
+            }
+        """)
+
         banner_layout = QHBoxLayout(self.project_scan_banner)
-        banner_layout.setContentsMargins(12, 6, 12, 6)
+        banner_layout.setContentsMargins(14, 8, 14, 8)
         banner_layout.setSpacing(10)
 
         # Status indicator dot
@@ -963,11 +1100,11 @@ class MainWindow(QMainWindow):
 
         # Info text column
         info_col = QVBoxLayout()
-        info_col.setSpacing(1)
+        info_col.setSpacing(2)
         self.lbl_banner_title = QLabel("Mode: Standard Scanning (Scan first, then generate PDF)")
-        self.lbl_banner_title.setStyleSheet("font-weight: 700; font-size: 12px; color: #111827; background: transparent;")
+        self.lbl_banner_title.setStyleSheet("font-weight: 700; font-size: 12.5px; color: #0f172a; background: transparent;")
         self.lbl_banner_detail = QLabel("Pages are scanned into the gallery. Export PDF anytime from gallery or sidebar.")
-        self.lbl_banner_detail.setStyleSheet("font-size: 11px; color: #4b5563; background: transparent;")
+        self.lbl_banner_detail.setStyleSheet("font-size: 11px; color: #64748b; background: transparent;")
         info_col.addWidget(self.lbl_banner_title)
         info_col.addWidget(self.lbl_banner_detail)
         banner_layout.addLayout(info_col, 1)
@@ -975,8 +1112,8 @@ class MainWindow(QMainWindow):
         banner_combo_style = f"""
             QComboBox#comboBannerProject, QComboBox#comboBannerPaper {{
                 background-color: #ffffff;
-                color: #111827;
-                border: 1px solid #d1d5db;
+                color: #0f172a;
+                border: 1px solid #cbd5e1;
                 border-radius: 6px;
                 padding: 4px 28px 4px 10px;
                 font-size: 12px;
@@ -986,16 +1123,16 @@ class MainWindow(QMainWindow):
             }}
             QComboBox#comboBannerProject:hover, QComboBox#comboBannerPaper:hover {{
                 border-color: #0f766e;
-                background-color: #f0fdf4;
+                background-color: #f8fafc;
             }}
             QComboBox#comboBannerProject:focus, QComboBox#comboBannerPaper:focus {{
                 border: 1.5px solid #0f766e;
                 background-color: #ffffff;
             }}
             QComboBox#comboBannerProject:disabled, QComboBox#comboBannerPaper:disabled {{
-                background-color: #f3f4f6;
-                color: #9ca3af;
-                border-color: #e5e7eb;
+                background-color: #f8fafc;
+                color: #64748b;
+                border: 1px solid #e2e8f0;
             }}
             QComboBox#comboBannerProject::drop-down, QComboBox#comboBannerPaper::drop-down {{
                 subcontrol-origin: padding;
@@ -1017,10 +1154,10 @@ class MainWindow(QMainWindow):
             }}
             QComboBox#comboBannerProject QAbstractItemView, QComboBox#comboBannerPaper QAbstractItemView {{
                 background-color: #ffffff;
-                color: #111827;
+                color: #0f172a;
                 border: 1px solid #e2e8e6;
                 border-radius: 6px;
-                selection-background-color: #ccfbf1;
+                selection-background-color: #f0fdf4;
                 selection-color: #0f766e;
                 padding: 4px;
                 outline: none;
@@ -1029,7 +1166,7 @@ class MainWindow(QMainWindow):
 
         # Quick Project Selector right in Camera Preview banner
         self.lbl_banner_proj = QLabel("Project:")
-        self.lbl_banner_proj.setStyleSheet("font-weight: 600; font-size: 12px; color: #94a3b8; background: transparent; margin-left: 4px;")
+        self.lbl_banner_proj.setStyleSheet("font-weight: 700; font-size: 11px; color: #475569; letter-spacing: 0.3px; background: transparent; margin-left: 4px;")
         banner_layout.addWidget(self.lbl_banner_proj)
 
         self.combo_banner_project = QComboBox()
@@ -1044,7 +1181,7 @@ class MainWindow(QMainWindow):
 
         # Quick Paper Code Selector right in Camera Preview banner
         self.lbl_banner_paper = QLabel("Paper Code:")
-        self.lbl_banner_paper.setStyleSheet("font-weight: 600; font-size: 12px; color: #94a3b8; background: transparent; margin-left: 4px;")
+        self.lbl_banner_paper.setStyleSheet("font-weight: 700; font-size: 11px; color: #475569; letter-spacing: 0.3px; background: transparent; margin-left: 4px;")
         banner_layout.addWidget(self.lbl_banner_paper)
 
         self.combo_banner_paper = QComboBox()
@@ -1074,7 +1211,7 @@ class MainWindow(QMainWindow):
                 color: #ffffff;
                 font-weight: 600;
                 font-size: 12px;
-                padding: 0 14px;
+                padding: 0 16px;
                 border: none;
                 border-radius: 6px;
                 min-height: 32px;
@@ -1105,17 +1242,20 @@ class MainWindow(QMainWindow):
         self.btn_banner_correct.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_banner_correct.setStyleSheet("""
             QPushButton#btnBannerCorrect {
-                background-color: #b91c1c;
+                background-color: #dc2626;
                 color: #ffffff;
                 font-weight: 600;
                 font-size: 12px;
-                padding: 0 12px;
+                padding: 0 14px;
                 border: none;
                 border-radius: 6px;
                 min-height: 32px;
                 max-height: 32px;
             }
             QPushButton#btnBannerCorrect:hover {
+                background-color: #b91c1c;
+            }
+            QPushButton#btnBannerCorrect:pressed {
                 background-color: #991b1b;
             }
         """)
@@ -1123,7 +1263,7 @@ class MainWindow(QMainWindow):
         self.btn_banner_correct.clicked.connect(self._on_banner_correct_clicked)
         banner_layout.addWidget(self.btn_banner_correct)
 
-        self.btn_banner_finalize = QPushButton("Finalize & Save PDF")
+        self.btn_banner_finalize = QPushButton("Finalize Save PDF")
         self.btn_banner_finalize.setIcon(get_svg_icon(SVG_SAVE, "#ffffff", 14))
         self.btn_banner_finalize.setObjectName("btnBannerFinalize")
         self.btn_banner_finalize.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1133,7 +1273,7 @@ class MainWindow(QMainWindow):
                 color: #ffffff;
                 font-weight: 600;
                 font-size: 12px;
-                padding: 0 14px;
+                padding: 0 16px;
                 border: none;
                 border-radius: 6px;
                 min-height: 32px;
@@ -1151,7 +1291,7 @@ class MainWindow(QMainWindow):
         banner_layout.addWidget(self.btn_banner_finalize)
 
         self.btn_banner_view_table = QPushButton("Live Table")
-        self.btn_banner_view_table.setIcon(get_svg_icon(SVG_AUDIT, "#0f766e", 15))
+        self.btn_banner_view_table.setIcon(get_svg_icon(SVG_AUDIT, "#0f766e", 14))
         self.btn_banner_view_table.setObjectName("btnBannerViewTable")
         self.btn_banner_view_table.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_banner_view_table.setStyleSheet("""
@@ -1160,7 +1300,7 @@ class MainWindow(QMainWindow):
                 color: #334155;
                 font-weight: 600;
                 font-size: 12px;
-                padding: 0 12px;
+                padding: 0 14px;
                 border: 1px solid #cbd5e1;
                 border-radius: 6px;
                 min-height: 32px;
@@ -1188,7 +1328,7 @@ class MainWindow(QMainWindow):
                 color: #ffffff;
                 font-weight: 600;
                 font-size: 12px;
-                padding: 0 14px;
+                padding: 0 16px;
                 border: none;
                 border-radius: 6px;
                 min-height: 32px;
@@ -1385,17 +1525,23 @@ class MainWindow(QMainWindow):
         self.project_scan_banner.setStyleSheet("""
             QFrame#projectScanBanner {
                 background-color: #ffffff;
-                border: 1px solid #e2e8e6;
+                border: 1px solid #e2e8f0;
                 border-radius: 8px;
             }
         """)
         self.lbl_banner_dot.setStyleSheet("color: #0f766e; font-size: 14px; background: transparent;")
-        self.lbl_banner_title.setText("Mode: Standard Scanning (Scan first, then generate PDF)")
-        self.lbl_banner_detail.setText("Pages are scanned into the gallery. Export PDF anytime from gallery or sidebar.")
+        self.lbl_banner_title.setText("<span style='font-size: 12.5px; font-weight: 700; color: #0f172a;'>Mode: Standard Scanning</span> <span style='font-size: 11px; color: #64748b;'>(Scan first, then generate PDF)</span>")
+        self.lbl_banner_detail.setText("<span style='font-size: 11px; color: #64748b;'>Pages are scanned into the gallery. Export PDF anytime from gallery or sidebar.</span>")
         self.btn_banner_config_project.setVisible(True)
+        if hasattr(self, "lbl_banner_proj"):
+            self.lbl_banner_proj.setVisible(True)
         if hasattr(self, "combo_banner_project"):
+            self.combo_banner_project.setVisible(True)
             self.combo_banner_project.setEnabled(True)
+        if hasattr(self, "lbl_banner_paper"):
+            self.lbl_banner_paper.setVisible(True)
         if hasattr(self, "combo_banner_paper"):
+            self.combo_banner_paper.setVisible(True)
             self.combo_banner_paper.setEnabled(True)
         if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_ocr_validation_mode"):
             self._update_ocr_toggle_ui(self.osm_view._get_ocr_validation_mode())
@@ -1407,33 +1553,48 @@ class MainWindow(QMainWindow):
         self.btn_banner_stop_session.setVisible(False)
 
     def _update_banner_ui_active(self, session_data: dict):
-        """Renders banner in active project scan mode (create PDF on the go)."""
+        """Renders banner in active project scan mode (create PDF on the go) matching software standards."""
         proj_name = session_data.get("project_name", "Project")
         paper_name = session_data.get("paper_name", "")
         tot = session_data.get("total_pages", 32)
         pdf_fn = session_data.get("pdf_filename", "draft.pdf")
 
+        # Standard pure white card with subtle teal active accent indicator
         self.project_scan_banner.setStyleSheet("""
             QFrame#projectScanBanner {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                    stop:0 #052e16, stop:1 #064e3b);
-                border: 1.5px solid #10b981;
+                background-color: #ffffff;
+                border: 1px solid #e2e8f0;
+                border-left: 4px solid #0f766e;
                 border-radius: 8px;
             }
         """)
-        self.lbl_banner_dot.setStyleSheet("color: #22c55e; font-size: 14px; background: transparent;")
-        paper_info = f" | Paper: {paper_name}" if paper_name else ""
-        self.lbl_banner_title.setText(f"Project Scan Active: <b>{proj_name}</b>{paper_info}")
-        scanned_cnt = len(getattr(self.osm_view, "live_booklet_images", []))
-        self.lbl_banner_detail.setText(f"<b>PDF On-The-Go:</b> {scanned_cnt} / {tot} pages scanned  •  Draft: {pdf_fn}")
+        self.lbl_banner_dot.setStyleSheet("color: #16a34a; font-size: 14px; background: transparent;")
+        paper_info = f" <span style='color: #64748b; font-weight: normal;'>| Paper:</span> <b style='color: #0f172a;'>{paper_name}</b>" if paper_name else ""
+        self.lbl_banner_title.setText(
+            f"<span style='color: #0f766e; font-weight: 700; font-size: 12.5px;'>Project Scan Active:</span> "
+            f"<b style='color: #0f172a; font-size: 12.5px;'>{proj_name}</b>{paper_info}"
+        )
+        scanned_cnt = len(getattr(getattr(self, "osm_view", None), "live_booklet_images", []))
+        self.lbl_banner_detail.setText(
+            f"<span style='color: #64748b;'><b>PDF On-The-Go:</b> <b style='color: #0f766e;'>{scanned_cnt} / {tot}</b> pages scanned  •  "
+            f"Draft: <span style='color: #334155; font-weight: 600;'>{pdf_fn}</span></span>"
+        )
 
         self.btn_banner_config_project.setVisible(False)
+        if hasattr(self, "lbl_banner_proj"):
+            self.lbl_banner_proj.setVisible(False)
         if hasattr(self, "combo_banner_project"):
-            self._sync_banner_projects()
+            if hasattr(self, "_sync_banner_projects"):
+                self._sync_banner_projects()
             self.combo_banner_project.setEnabled(False)
+            self.combo_banner_project.setVisible(False)
+        if hasattr(self, "lbl_banner_paper"):
+            self.lbl_banner_paper.setVisible(False)
         if hasattr(self, "combo_banner_paper"):
-            self._sync_banner_papers()
+            if hasattr(self, "_sync_banner_papers"):
+                self._sync_banner_papers()
             self.combo_banner_paper.setEnabled(False)
+            self.combo_banner_paper.setVisible(False)
         self.btn_banner_finalize.setVisible(True)
         self.btn_banner_view_table.setVisible(True)
         self.btn_banner_stop_session.setVisible(True)
@@ -1502,8 +1663,11 @@ class MainWindow(QMainWindow):
         proj_name = getattr(self.osm_view, "combo_project_select", None)
         p_name = proj_name.currentText() if proj_name else "Project"
         ocr_on = getattr(self.osm_view, "chk_enable_ocr_val", None) and self.osm_view.chk_enable_ocr_val.isChecked()
-        ocr_txt = "<i>Checking sequence...</i>" if ocr_on else "<span style='color: #94a3b8;'><b>Sequence OCR: OFF</b></span>"
-        self.lbl_banner_detail.setText(f"<b>PDF On-The-Go:</b> {p_idx} / {tot} pages scanned  •  Page {p_idx} written to PDF  •  {ocr_txt}")
+        ocr_txt = "<i style='color: #0f766e;'>Checking sequence...</i>" if ocr_on else "<span style='color: #64748b;'><b>Sequence OCR: OFF</b></span>"
+        self.lbl_banner_detail.setText(
+            f"<span style='color: #64748b;'><b>PDF On-The-Go:</b> <b style='color: #0f766e;'>{p_idx} / {tot}</b> pages scanned  •  "
+            f"Page {p_idx} written to PDF  •  {ocr_txt}</span>"
+        )
         self.status_bar.showMessage(f"Page {p_idx}/{tot} scanned & written to PDF on the go! {'Checking sequence...' if ocr_on else 'Sequence OCR: OFF'}")
 
     def _on_osm_page_analyzed(self, data: dict):
@@ -1519,8 +1683,8 @@ class MainWindow(QMainWindow):
         if not is_seq_valid and seq_error_type in ("MISMATCH", "DUPLICATE", "JUMP", "OUT_OF_RANGE", "UNDETECTED"):
             self._last_sequence_error_data = data
             self.lbl_banner_detail.setText(
-                f"<span style='color: #ef4444; font-weight: bold;'>[!] Page {scan_idx} Sequence Alert:</span> "
-                f"<span style='color: #fca5a5;'>{status}</span>  •  Draft PDF On-The-Go Active"
+                f"<span style='color: #dc2626; font-weight: bold;'>[!] Page {scan_idx} Sequence Alert:</span> "
+                f"<span style='color: #b91c1c; font-weight: 600;'>{status}</span>  •  Draft PDF On-The-Go Active"
             )
             self.status_bar.showMessage(f"[!] SEQUENCE WARNING on Page {scan_idx}: {status}", 9000)
             if hasattr(self, "btn_banner_correct"):
@@ -1542,14 +1706,14 @@ class MainWindow(QMainWindow):
             if hasattr(self, "btn_banner_correct"):
                 self.btn_banner_correct.setVisible(False)
             self.lbl_banner_detail.setText(
-                f"<b>PDF On-The-Go:</b> {scan_idx} / {tot} pages scanned  •  "
-                f"<span style='color: #4ade80; font-weight: 600;'>[OK] Page {det_page} in sequence</span>"
+                f"<span style='color: #64748b;'><b>PDF On-The-Go:</b> <b style='color: #0f766e;'>{scan_idx} / {tot}</b> pages scanned  •  "
+                f"<span style='color: #15803d; font-weight: 600;'>[OK] Page {det_page} in sequence</span></span>"
             )
             self.status_bar.showMessage(f"✓ Scan {scan_idx} verified (Page {det_page} in sequence). Ready for next page.")
         elif is_skipped or "COVER_PAGE" in status:
             self.lbl_banner_detail.setText(
-                f"<b>PDF On-The-Go:</b> {scan_idx} / {tot} pages scanned  •  "
-                f"<span style='color: #0d9488;'>Cover Page (Skipped per configuration)</span>"
+                f"<span style='color: #64748b;'><b>PDF On-The-Go:</b> <b style='color: #0f766e;'>{scan_idx} / {tot}</b> pages scanned  •  "
+                f"<span style='color: #0f766e; font-weight: 600;'>Cover Page (Skipped per configuration)</span></span>"
             )
 
     def _on_osm_session_finalized(self, data: dict):
@@ -1561,7 +1725,7 @@ class MainWindow(QMainWindow):
         tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") else {}
         tot = int(tpl.get("total_pages", 32))
         self.lbl_banner_detail.setText(
-            f"<b>PDF On-The-Go:</b> 0 / {tot} pages scanned  •  Saved {pdf_name}  •  Ready for next booklet"
+            f"<span style='color: #64748b;'><b>PDF On-The-Go:</b> <b style='color: #0f766e;'>0 / {tot}</b> pages scanned  •  Saved <span style='color: #334155; font-weight: 600;'>{pdf_name}</span>  •  Ready for next booklet</span>"
         )
         self.status_bar.showMessage(f"[OK] Booklet finalized ({pdf_name})! On-The-Go session remains open for next booklet.", 6000)
 
@@ -1575,6 +1739,12 @@ class MainWindow(QMainWindow):
         shortcut_side.activated.connect(self._toggle_sidebar)
 
     def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Space:
+            if not self.has_active_camera():
+                self.status_bar.showMessage("[!] Cannot scan: No active camera connected to this PC.")
+                return
+            self.trigger_capture()
+            return
         super().keyPressEvent(event)
 
     def _set_conn_status(self, text: str, color: str = "#22c55e"):
@@ -1612,11 +1782,25 @@ class MainWindow(QMainWindow):
         if index < 0:
             return
         self.device_combo.setToolTip(self.device_combo.itemText(index))
-        # If camera is currently streaming, cleanly switch to the new device
-        if self.sdk_client._cv_running or self.sdk_client.is_video_running:
-            self.sdk_client.stop_cv_camera()
-            self.sdk_client.stop_video_stream()
-            QTimer.singleShot(250, self._auto_start_stream)
+        data = self.device_combo.itemData(index)
+        if not data:
+            # Selected "No Camera Detected"
+            if self.sdk_client._cv_running or self.sdk_client.is_video_running:
+                self.sdk_client.stop_cv_camera()
+                self.sdk_client.stop_video_stream()
+            self.last_frame_raw = None
+            self._set_conn_status("Offline", "#ef4444")
+            if hasattr(self, "camera_view"):
+                self.camera_view.set_camera_offline(True, "No Camera Connected\nPlease connect a CZUR scanner or webcam.")
+            self._update_scan_button_state()
+        else:
+            # Switch to newly selected camera
+            if self.sdk_client._cv_running or self.sdk_client.is_video_running:
+                self.sdk_client.stop_cv_camera()
+                self.sdk_client.stop_video_stream()
+                QTimer.singleShot(250, self._auto_start_stream)
+            else:
+                self._update_scan_button_state()
 
     def _probe_devices(self):
         # Prevent wiping combo box if camera is actively streaming or already probing
@@ -1627,91 +1811,96 @@ class MainWindow(QMainWindow):
             self.device_combo.blockSignals(True)
             self.device_combo.clear()
 
-            czur_cam_idx = None
-            other_devices = []
-
-            # 1. Fast DirectShow enumeration via pygrabber (avoids 60s DLL KsProperty hangs)
-            dshow_names: List[str] = []
-            if sys.platform == "win32":
-                try:
-                    pygrabber_dshow = importlib.import_module("pygrabber.dshow_graph")
-                    FilterGraph = getattr(pygrabber_dshow, "FilterGraph", None)
-                    if FilterGraph:
-                        dshow_names = FilterGraph().get_input_devices()
-                except Exception as e:
-                    logger.debug(f"pygrabber device enum fallback: {e}")
-
-            if dshow_names:
-                for idx, name in enumerate(dshow_names):
-                    uname = name.upper()
-                    if any(k in uname for k in ("CZUR", "ET18", "ET16", "ET24", "AURA", "SHINE")):
-                        if czur_cam_idx is None:
-                            czur_cam_idx = idx
-                    else:
-                        other_devices.append((f"{name} (Camera {idx})", {"type": "direct_cv", "index": idx, "width": 1280, "height": 720}))
-            elif cv2 is not None:
-                # Fallback OpenCV index probe if pygrabber enumeration wasn't available
-                detected_cams = []
-                for idx in range(4):
-                    try:
-                        cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
-                        if cap.isOpened():
-                            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 4000)
-                            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 3000)
-                            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                            detected_cams.append((idx, w, h))
-                            cap.release()
-                    except Exception:
-                        pass
-                for idx, w, h in detected_cams:
-                    if w >= 3000 or h >= 2000:
-                        czur_cam_idx = idx
-                        break
-                if czur_cam_idx is None and detected_cams:
-                    czur_cam_idx = detected_cams[-1][0]
-                for idx, w, h in detected_cams:
-                    if idx != czur_cam_idx:
-                        other_devices.append((f"Webcam / Auxiliary Camera (Index {idx} - {w}x{h})", {"type": "direct_cv", "index": idx, "width": 1280, "height": 720}))
+            dev_info = classify_camera_devices()
+            czur_devices = dev_info["czur_devices"]
+            physical_webcams = dev_info["physical_webcams"]
+            virtual_cameras = dev_info["virtual_cameras"]
+            has_physical = dev_info["has_physical_camera"]
 
             cam_icon_primary = get_svg_icon(SVG_CAMERA, "#0f766e", 16)
             cam_icon_sec = get_svg_icon(SVG_CAMERA, "#64748b", 16)
+            cam_icon_offline = get_svg_icon(SVG_CAMERA, "#94a3b8", 16)
 
-            if czur_cam_idx is not None:
-                dev_label = dshow_names[czur_cam_idx] if czur_cam_idx < len(dshow_names) else "CZUR Scanner"
-                self.device_combo.addItem(
-                    cam_icon_primary,
-                    f"{dev_label} - Camera {czur_cam_idx} (1080p HD)",
-                    {"type": "direct_cv", "index": czur_cam_idx, "width": 1920, "height": 1080}
-                )
-
-            for text, data in other_devices:
-                self.device_combo.addItem(cam_icon_sec, text, data)
+            if has_physical:
+                # Add CZUR hardware scanners first (Primary)
+                for dev in czur_devices:
+                    name = dev["name"]
+                    idx = dev["index"]
+                    self.device_combo.addItem(
+                        cam_icon_primary,
+                        f"{name} - Camera {idx} (CZUR Scanner)",
+                        {"type": "direct_cv", "index": idx, "width": 1920, "height": 1080, "is_czur": True, "is_virtual": False}
+                    )
+                # Add real physical webcams (Secondary)
+                for dev in physical_webcams:
+                    name = dev["name"]
+                    idx = dev["index"]
+                    self.device_combo.addItem(
+                        cam_icon_sec,
+                        f"{name} (Camera {idx})",
+                        {"type": "direct_cv", "index": idx, "width": 1280, "height": 720, "is_czur": False, "is_virtual": False}
+                    )
+                # Add virtual cameras if any as auxiliary options at the end
+                for dev in virtual_cameras:
+                    name = dev["name"]
+                    idx = dev["index"]
+                    self.device_combo.addItem(
+                        cam_icon_offline,
+                        f"[Virtual] {name} (Camera {idx})",
+                        {"type": "direct_cv", "index": idx, "width": 1280, "height": 720, "is_czur": False, "is_virtual": True}
+                    )
+                self.device_combo.setCurrentIndex(0)
+                selected_text = self.device_combo.currentText()
+                self._set_conn_status("Ready (USB)", "#22c55e")
+                self.status_bar.showMessage(f"Scanner ready: {selected_text}")
+                QTimer.singleShot(200, self._auto_start_stream)
+            else:
+                # No physical camera or CZUR scanner detected on this computer!
+                self.device_combo.addItem(cam_icon_offline, "No Camera Detected", None)
+                for dev in virtual_cameras:
+                    name = dev["name"]
+                    idx = dev["index"]
+                    self.device_combo.addItem(
+                        cam_icon_offline,
+                        f"[Virtual - Standby] {name} (Camera {idx})",
+                        {"type": "direct_cv", "index": idx, "width": 1280, "height": 720, "is_czur": False, "is_virtual": True}
+                    )
+                self.device_combo.setCurrentIndex(0)
+                self._set_conn_status("Offline", "#ef4444")
+                self.status_bar.showMessage("No camera detected on this PC. Please connect a CZUR scanner or webcam.")
+                if hasattr(self, "camera_view"):
+                    self.camera_view.set_camera_offline(True, "No Camera Connected\nPlease connect a CZUR scanner or webcam to enable scanning.")
+                self._update_scan_button_state()
 
             self.device_combo.blockSignals(False)
-
-            if self.device_combo.count() == 0:
-                self.device_combo.addItem("No Camera Detected", None)
-                self._set_conn_status("Offline", "#ef4444")
-                self.status_bar.showMessage("No scanner or camera detected. Check USB connection.")
-                return
-
-            self.device_combo.setCurrentIndex(0)
             self.device_combo.setToolTip(self.device_combo.currentText())
-            self._set_conn_status("Ready (USB)", "#22c55e")
-            self.status_bar.showMessage(f"CZUR Scanner detected on Camera {czur_cam_idx} (Ready)!")
-
-            QTimer.singleShot(200, self._auto_start_stream)
         finally:
             self._is_probing = False
 
     def _auto_start_stream(self):
+        data = self.device_combo.currentData() if hasattr(self, "device_combo") else None
+        if not data or data.get("is_virtual"):
+            # Do NOT auto-start streaming if no camera or only virtual camera (e.g. DroidCam standby)
+            if hasattr(self, "camera_view"):
+                self.camera_view.set_camera_offline(True, "No Camera Connected\nPlease connect a CZUR scanner or webcam to enable scanning.")
+            self._update_scan_button_state()
+            return
         if not (self.sdk_client.is_video_running or self.sdk_client._cv_running):
             self._toggle_device_connection()
 
     def _toggle_device_connection(self):
         data = self.device_combo.currentData()
         if not data:
+            if self.sdk_client.is_video_running or self.sdk_client._cv_running:
+                self.sdk_client.stop_video_stream()
+                self.sdk_client.stop_cv_camera()
+            self.last_frame_raw = None
+            if hasattr(self, "btn_toggle_device"):
+                self.btn_toggle_device.setText("Open Device")
+            self._set_conn_status("Offline", "#ef4444")
+            if hasattr(self, "camera_view"):
+                self.camera_view.set_camera_offline(True, "No Camera Connected\nPlease connect a CZUR scanner or webcam.")
+            self._update_scan_button_state()
             return
 
         if self.sdk_client.is_video_running or self.sdk_client._cv_running:
@@ -1719,9 +1908,13 @@ class MainWindow(QMainWindow):
             self.sdk_client.stop_cv_camera()
             if self.sdk_client.opened_device_id:
                 self.sdk_client.close_device()
-            self.btn_toggle_device.setText("Open Camera")
+            if hasattr(self, "btn_toggle_device"):
+                self.btn_toggle_device.setText("Open Camera")
             self._set_conn_status("Ready (USB)", "#22c55e")
             self.status_bar.showMessage("Camera stream stopped.")
+            if hasattr(self, "camera_view"):
+                self.camera_view.set_camera_offline(True, "Camera Standby\nClick 'Open Device' to start stream.")
+            self._update_scan_button_state()
             return
 
         dev_type = data.get("type")
@@ -1757,6 +1950,19 @@ class MainWindow(QMainWindow):
                 self.last_frame_raw = img
                 self.last_frame_time = time.time()
 
+        # Check for dummy / standby frame (e.g. DroidCam standby screen or flat uniform pattern)
+        is_dummy = bool(meta.get("is_dummy", False)) if meta else False
+        if not is_dummy and self.last_frame_raw is not None:
+            is_dummy = is_dummy_or_standby_frame(self.last_frame_raw)
+        self._is_last_frame_dummy = is_dummy
+
+        if is_dummy:
+            self.camera_view.set_camera_offline(
+                True, "Camera Standby (No Video Feed)\nSelected device is in standby or disconnected."
+            )
+            self._update_scan_button_state()
+            return
+
         # Real-time frame illumination & optical glare telemetry
         if self.last_frame_raw is not None:
             telemetry = CZURImageProcessor.detect_glare_and_telemetry(self.last_frame_raw[::4, ::4])
@@ -1780,6 +1986,37 @@ class MainWindow(QMainWindow):
         # Ensure status is marked online when receiving active video frames
         if hasattr(self, "conn_label") and self.conn_label and self.conn_label.text() != "Online":
             self._set_conn_status("Online", "#22c55e")
+        self._update_scan_button_state()
+
+    def has_active_camera(self) -> bool:
+        """
+        Returns True only if a genuine camera is connected, actively streaming,
+        and producing valid non-dummy video frames.
+        """
+        if not (self.sdk_client.is_video_running or self.sdk_client._cv_running):
+            return False
+        if self.last_frame_raw is None:
+            return False
+        if getattr(self, "_is_last_frame_dummy", False):
+            return False
+        if hasattr(self, "device_combo"):
+            data = self.device_combo.currentData()
+            if not data:
+                return False
+        return True
+
+    def _update_scan_button_state(self):
+        """Updates the enabled state and tooltip of the SCAN button based on camera presence and permissions."""
+        if not hasattr(self, "btn_scan"):
+            return
+        can_scan_perm = auth_manager.has_permission("SCANNER_CONTROL")
+        cam_active = self.has_active_camera()
+        is_enabled = can_scan_perm and cam_active
+        self.btn_scan.setEnabled(is_enabled)
+        if not cam_active:
+            self.btn_scan.setToolTip("No camera connected or camera is offline. Connect a camera to scan.")
+        else:
+            self.btn_scan.setToolTip("Capture document scan (Space)")
 
     def _toggle_adv_enh_drawer(self):
         is_vis = not self.adv_drawer.isVisible()
@@ -2085,7 +2322,7 @@ class MainWindow(QMainWindow):
 
     def _check_page_turn(self):
         """Monitors camera feed and triggers scan ONLY after page has finished turning and settled steady & clear."""
-        if not self.auto_page_turn_enabled or self.last_frame_raw is None or self.is_capturing:
+        if not self.auto_page_turn_enabled or not self.has_active_camera() or self.last_frame_raw is None or self.is_capturing:
             if hasattr(self, "camera_view"):
                 self.camera_view.set_hand_detected(False)
             return
@@ -2111,6 +2348,16 @@ class MainWindow(QMainWindow):
     def trigger_capture(self):
         """Execute capture of current document frame with illumination checking and template auto-rotation."""
         if self.is_capturing:
+            return
+
+        if not self.has_active_camera():
+            self.status_bar.showMessage("[!] Cannot scan: No active camera or CZUR scanner connected to this PC.")
+            QMessageBox.warning(
+                self,
+                "No Camera Detected",
+                "Cannot scan or capture images because no camera is currently connected or turned on.\n\n"
+                "Please connect a CZUR scanner or webcam to this PC and ensure the camera is active before scanning."
+            )
             return
 
         if self.last_frame_raw is None:
@@ -2225,8 +2472,8 @@ class MainWindow(QMainWindow):
         Used by the Answer Booklet Page Correction Workflow.
         Returns (saved_processed_image_path, raw_frame_ndarray, status_message).
         """
-        if self.last_frame_raw is None:
-            return None, None, "No active camera frame received from scanner device."
+        if not self.has_active_camera() or self.last_frame_raw is None:
+            return None, None, "No active camera or CZUR scanner is connected to this PC."
 
         self.open_sidebar()
         capture_frame = self.last_frame_raw.copy()
@@ -2280,6 +2527,10 @@ class MainWindow(QMainWindow):
 
     def _on_usb_button_triggered(self, payload: Dict[str, Any]):
         """Unified handler for configured USB press-and-scan button, foot pedal, or CZUR hardware button."""
+        if not self.has_active_camera():
+            self.status_bar.showMessage("[!] Scan trigger ignored: No active camera connected to this PC.")
+            return
+
         if (
             payload.get("output_path")
             or payload.get("original_path")
@@ -2294,6 +2545,10 @@ class MainWindow(QMainWindow):
 
     def _on_hardware_button_pressed(self, payload: Dict[str, Any]):
         """Handler for physical manual button / foot pedal / Still-Pin events with lighting validation."""
+        if not self.has_active_camera():
+            self.status_bar.showMessage("[!] Hardware scan button ignored: No active camera connected to this PC.")
+            return
+
         if hasattr(self, "usb_button_manager") and self.usb_button_manager:
             if not self.usb_button_manager.enabled:
                 return
@@ -2740,6 +2995,7 @@ class MainWindow(QMainWindow):
         show_scan_ctrls = (cur_w in cam_widgets) and can_scan
 
         self.btn_scan.setVisible(show_scan_ctrls)
+        self._update_scan_button_state()
         if hasattr(self, "combo_orientation_header"):
             self.combo_orientation_header.setVisible(show_scan_ctrls)
         if hasattr(self, "lbl_orient_hdr"):
@@ -2805,64 +3061,36 @@ class MainWindow(QMainWindow):
             self.osm_view.apply_permissions()
 
     def _on_hamburger_clicked(self):
-        """Toggles the navigation drawer in OSMScannerView or sidebar."""
-        cur_w = self.tabs.currentWidget() if hasattr(self, "tabs") else None
-        if hasattr(self, "osm_view") and cur_w == self.osm_view:
+        """Toggles the navigation drawer in OSMScannerView (main OSM Navigation)."""
+        if hasattr(self, "osm_view") and hasattr(self.osm_view, "toggle_navigation_drawer"):
             self.osm_view.toggle_navigation_drawer()
-        elif hasattr(self, "osm_view") and hasattr(self.osm_view, "toggle_navigation_drawer"):
-            self.osm_view.toggle_navigation_drawer()
-        else:
-            self._toggle_sidebar()
 
     def open_sidebar(self):
-        """Expands and displays the left control sidebar or navigation drawer."""
+        """Expands and displays the camera controls sidebar."""
         self._sidebar_user_expanded = True
         self._update_sidebar_visibility()
-        if hasattr(self, "sidebar_scroll"):
-            self.sidebar_scroll.setVisible(True)
-            if hasattr(self, "body_splitter"):
-                self.body_splitter.setSizes([200, max(800, self.width() - 200)])
-        if hasattr(self, "btn_sidebar_toggle"):
-            self.btn_sidebar_toggle.setVisible(True)
-            self.btn_sidebar_toggle.setIcon(_make_svg_icon(SVG_SIDEBAR_TOGGLE_LEFT, size=20))
-            self.btn_sidebar_toggle.setToolTip("Collapse Left Sidebar (Ctrl+B)")
-        if hasattr(self, "osm_view") and hasattr(self.osm_view, "nav_sidebar"):
-            self.osm_view.nav_sidebar.setVisible(True)
 
     def close_sidebar(self):
-        """Collapses the left control sidebar or navigation drawer."""
+        """Collapses the camera controls sidebar."""
         self._sidebar_user_expanded = False
         self._update_sidebar_visibility()
-        if hasattr(self, "sidebar_scroll"):
-            self.sidebar_scroll.setVisible(False)
-            if hasattr(self, "body_splitter"):
-                self.body_splitter.setSizes([0, 1200])
-        if hasattr(self, "btn_sidebar_toggle"):
-            self.btn_sidebar_toggle.setIcon(_make_svg_icon(SVG_SIDEBAR_TOGGLE_RIGHT, size=20))
-            self.btn_sidebar_toggle.setToolTip("Expand Left Sidebar (Ctrl+B)")
-        if hasattr(self, "osm_view") and hasattr(self.osm_view, "nav_sidebar"):
-            self.osm_view.nav_sidebar.setVisible(False)
 
     def _toggle_sidebar(self):
-        """Toggle left hardware control sidebar between expanded and collapsed state."""
-        self._sidebar_user_expanded = not self._sidebar_user_expanded
+        """Toggle camera controls sidebar between expanded and collapsed state."""
+        self._sidebar_user_expanded = not getattr(self, "_sidebar_user_expanded", True)
         self._update_sidebar_visibility()
 
     def _update_sidebar_visibility(self):
-        """Updates sidebar scroll area and toggle button state based on active tab and user preference."""
-        cur_w = self.tabs.currentWidget() if hasattr(self, "tabs") else None
-        cam_widgets = (getattr(self, "camera_tab_wrapper", None), self.camera_view, self.gallery_view)
-        is_camera_or_gallery = (cur_w in cam_widgets) if hasattr(self, "camera_view") else True
-        show_sidebar = is_camera_or_gallery and self._sidebar_user_expanded
-
+        """Updates camera controls sidebar visibility and panels based on user preference."""
+        expanded = getattr(self, "_sidebar_user_expanded", True)
+        if hasattr(self, "sidebar_expanded_panel"):
+            self.sidebar_expanded_panel.setVisible(expanded)
+        if hasattr(self, "sidebar_collapsed_panel"):
+            self.sidebar_collapsed_panel.setVisible(not expanded)
         if hasattr(self, "sidebar_scroll"):
-            self.sidebar_scroll.setVisible(show_sidebar)
-
+            self.sidebar_scroll.setVisible(expanded)
         if hasattr(self, "btn_sidebar_toggle"):
-            icon_svg = SVG_SIDEBAR_TOGGLE_LEFT if self._sidebar_user_expanded else SVG_SIDEBAR_TOGGLE_RIGHT
-            self.btn_sidebar_toggle.setIcon(_make_svg_icon(icon_svg, size=20))
-            self.btn_sidebar_toggle.setToolTip("Collapse Left Sidebar (Ctrl+B)" if self._sidebar_user_expanded else "Expand Left Sidebar (Ctrl+B)")
-            self.btn_sidebar_toggle.setVisible(is_camera_or_gallery)
+            self.btn_sidebar_toggle.setVisible(False)
 
     def switch_main_tab_widget(self, target_widget):
         """Switches to the requested view inside the unified OSM stacked pages."""
@@ -2890,6 +3118,7 @@ class MainWindow(QMainWindow):
         show_scan_ctrls = is_camera and can_scan
         if hasattr(self, "btn_scan"):
             self.btn_scan.setVisible(show_scan_ctrls)
+        self._update_scan_button_state()
         if hasattr(self, "combo_orientation_header"):
             self.combo_orientation_header.setVisible(show_scan_ctrls)
         if hasattr(self, "lbl_orient_hdr"):

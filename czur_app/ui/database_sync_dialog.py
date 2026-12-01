@@ -46,11 +46,6 @@ SVG_REFRESH = """<svg viewBox="0 0 24 24" fill="none" stroke="#0f766e" stroke-wi
   <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
 </svg>"""
 
-SVG_DISCOVER = """<svg viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-  <circle cx="11" cy="11" r="8"></circle>
-  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-</svg>"""
-
 SVG_SAVE = """<svg viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
   <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
   <polyline points="17 21 17 13 7 13 7 21"></polyline>
@@ -414,8 +409,7 @@ class DatabaseSyncWidget(QWidget):
 
         self.ic_text = QLabel(
             "<b>Multi-Database Management:</b> Switch seamlessly between examination session databases, university schemas, "
-            "or test environments. Click <b>'Discover Databases'</b> to automatically scan available databases on the MySQL server, "
-            "or enter a custom database name to automatically initialize and verify it."
+            "or test environments. Enter or select a target database name to automatically initialize and verify it."
         )
         self.ic_text.setWordWrap(True)
         self.ic_text.setObjectName("dbInfoText")
@@ -537,14 +531,6 @@ class DatabaseSyncWidget(QWidget):
         self.btn_test_form.setFixedHeight(38)
         self.btn_test_form.clicked.connect(self._test_form_connection)
         btn_box.addWidget(self.btn_test_form)
-
-        self.btn_discover_dbs = QPushButton("Discover Databases")
-        self.btn_discover_dbs.setIcon(_svg_icon(SVG_DISCOVER, 16))
-        self.btn_discover_dbs.setObjectName("btnDiscover")
-        self.btn_discover_dbs.setFixedHeight(38)
-        self.btn_discover_dbs.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_discover_dbs.clicked.connect(self._discover_databases)
-        btn_box.addWidget(self.btn_discover_dbs)
 
         self.btn_apply_connection = QPushButton("Save && Switch Database")
         self.btn_apply_connection.setIcon(_svg_icon(SVG_SAVE, 16))
@@ -1011,7 +997,6 @@ class DatabaseSyncWidget(QWidget):
             }
         """
 
-        self.btn_discover_dbs.setStyleSheet(btn_primary_action_qss)
         self.btn_apply_connection.setStyleSheet(btn_primary_action_qss)
 
         self.btn_reset.setStyleSheet(f"""
@@ -1322,57 +1307,6 @@ class DatabaseSyncWidget(QWidget):
             self.txt_password.setEchoMode(QLineEdit.EchoMode.Password)
             self.btn_toggle_pw.setIcon(_svg_icon(SVG_EYE_ON, 16))
 
-    def _discover_databases(self):
-        host = self.txt_host.text().strip()
-        port = self.spin_port.value()
-        user = self.txt_user.text().strip()
-        pw = self.txt_password.text()
-
-        self.btn_discover_dbs.setEnabled(False)
-        self.btn_discover_dbs.setText("Scanning...")
-        self.lbl_feedback.setVisible(True)
-        self.lbl_feedback.setText("Connecting to MySQL server to discover databases...")
-        is_dark = theme_manager.is_dark
-        if is_dark:
-            self.lbl_feedback.setStyleSheet("background-color: #1e293b; color: #94a3b8; padding: 10px; border-radius: 6px; border: 1px solid #334155;")
-        else:
-            self.lbl_feedback.setStyleSheet("background-color: #f1f5f9; color: #475569; padding: 10px; border-radius: 6px; border: 1px solid #cbd5e1;")
-
-        def _do_discover():
-            ok, msg, dbs = self.sync_service.test_connection(host, port, user, pw)
-            self.btn_discover_dbs.setEnabled(True)
-            self.btn_discover_dbs.setText("Discover Databases")
-
-            if ok and dbs:
-                self._discovered_databases = dbs
-                cur_text = self.combo_database.currentText()
-                self.combo_database.blockSignals(True)
-                self.combo_database.clear()
-                for db in dbs:
-                    self.combo_database.addItem(db)
-                idx = self.combo_database.findText(cur_text)
-                if idx != -1:
-                    self.combo_database.setCurrentIndex(idx)
-                else:
-                    self.combo_database.setCurrentText(cur_text)
-                self.combo_database.blockSignals(False)
-
-                self.lbl_feedback.setText(f"✓ Found {len(dbs)} database(s) on {host}:{port}. Select one from the dropdown or type a custom name.")
-                if is_dark:
-                    self.lbl_feedback.setStyleSheet("background-color: #064e3b; color: #34d399; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #059669;")
-                else:
-                    self.lbl_feedback.setStyleSheet("background-color: #ecfdf5; color: #047857; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #86efac;")
-                self._log(f"Discovered {len(dbs)} database(s) on {host}:{port}")
-            else:
-                self.lbl_feedback.setText(f"[FAIL] Could not discover databases: {msg}")
-                if is_dark:
-                    self.lbl_feedback.setStyleSheet("background-color: #7f1d1d; color: #fca5a5; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #dc2626;")
-                else:
-                    self.lbl_feedback.setStyleSheet("background-color: #fef2f2; color: #b91c1c; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #fca5a5;")
-                self._log(f"Discover databases failed: {msg}")
-
-        QTimer.singleShot(100, _do_discover)
-
     def _test_form_connection(self):
         host = self.txt_host.text().strip()
         port = self.spin_port.value()
@@ -1391,6 +1325,20 @@ class DatabaseSyncWidget(QWidget):
             self.lbl_feedback.setVisible(True)
 
             if ok:
+                if dbs:
+                    self._discovered_databases = dbs
+                    cur_text = self.combo_database.currentText()
+                    self.combo_database.blockSignals(True)
+                    self.combo_database.clear()
+                    for d in dbs:
+                        self.combo_database.addItem(d)
+                    idx = self.combo_database.findText(cur_text)
+                    if idx != -1:
+                        self.combo_database.setCurrentIndex(idx)
+                    else:
+                        self.combo_database.setCurrentText(cur_text)
+                    self.combo_database.blockSignals(False)
+
                 self.lbl_feedback.setText(f"✓ {msg}")
                 if is_dark:
                     self.lbl_feedback.setStyleSheet("background-color: #064e3b; color: #34d399; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #059669;")
