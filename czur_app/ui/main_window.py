@@ -20,7 +20,8 @@ from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QLineEdit, QComboBox, QTabWidget, QGroupBox, QRadioButton, QCheckBox, QButtonGroup,
     QStatusBar, QFileDialog, QMessageBox, QSplitter, QProgressBar, QScrollArea, QFrame,
-    QMenu, QSlider, QSizePolicy, QListWidget, QListWidgetItem, QDialog
+    QMenu, QSlider, QSizePolicy, QListWidget, QListWidgetItem, QDialog,
+    QStackedWidget
 )
 
 try:
@@ -41,7 +42,7 @@ from ..czur_dll_bridge import CZURDLLBridge
 from ..czur_image_processor import CZURImageProcessor, ColorMode, PageTurnDetector
 from ..document_manager import DocumentManager
 from .camera_view import CameraPreviewWidget
-from .gallery_view import GalleryReviewWidget
+from .gallery_view import GalleryReviewWidget, PageViewerWidget
 from .ocr_view import OCRInspectorWidget
 from .rpc_console import RPCConsoleWidget
 from .settings_dialog import SettingsDialog, SettingsWidget
@@ -727,22 +728,6 @@ class MainWindow(QMainWindow):
         self.lbl_sidebar_pages_title.setStyleSheet("color: #0f766e; font-size: 12px; font-weight: bold; background: transparent;")
         header_row.addWidget(self.lbl_sidebar_pages_title)
         header_row.addStretch()
-
-        self.btn_sidebar_view_all = QPushButton("Gallery ↗")
-        self.btn_sidebar_view_all.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_sidebar_view_all.setStyleSheet("""
-            QPushButton {
-                background: transparent;
-                color: #0f766e;
-                font-size: 11px;
-                font-weight: 600;
-                border: none;
-                padding: 1px 4px;
-            }
-            QPushButton:hover { color: #065f46; text-decoration: underline; }
-        """)
-        self.btn_sidebar_view_all.clicked.connect(lambda: self.switch_main_tab_widget(self.gallery_view) if hasattr(self, "gallery_view") else None)
-        header_row.addWidget(self.btn_sidebar_view_all)
         pages_card_layout.addLayout(header_row)
 
         self.sidebar_page_list = QListWidget()
@@ -950,10 +935,21 @@ class MainWindow(QMainWindow):
         self._setup_project_scan_banner()
         cam_main_layout.addWidget(self.project_scan_banner)
 
+        self.camera_preview_stack = QStackedWidget()
+        self.camera_preview_stack.setObjectName("cameraPreviewStack")
+
         self.camera_view = CameraPreviewWidget()
         self.camera_view.set_orientation(self.scan_orientation)
         self.camera_view.set_brightness_adjustment(self.image_brightness)
-        cam_main_layout.addWidget(self.camera_view, 1)
+        self.camera_preview_stack.addWidget(self.camera_view)
+
+        # Inline scanned page preview overlay/view on the same Live Camera Preview page
+        self._inline_preview_idx: int = -1
+        self.inline_page_preview_panel = self._build_inline_page_preview_panel()
+        self.camera_preview_stack.addWidget(self.inline_page_preview_panel)
+        self.camera_preview_stack.setCurrentWidget(self.camera_view)
+
+        cam_main_layout.addWidget(self.camera_preview_stack, 1)
 
         cam_tab_layout.addWidget(self.sidebar_expanded_panel)
         cam_tab_layout.addWidget(self.sidebar_collapsed_panel)
@@ -966,9 +962,9 @@ class MainWindow(QMainWindow):
         self.osm_view = OSMScannerView(self.doc_manager, parent=self)
         self.rpc_view = RPCConsoleWidget(self.sdk_client)
 
-        # Register studio views into OSM navigation sidebar & stacked pages
+        # Register studio views into OSM navigation sidebar & stacked pages (Gallery page omitted; inline preview used instead)
         cam_widget = getattr(self, "camera_tab_wrapper", None) or self.camera_view
-        self.osm_view.register_studio_pages(cam_widget, self.gallery_view, self.ocr_view, self.rpc_view)
+        self.osm_view.register_studio_pages(cam_widget, None, self.ocr_view, self.rpc_view)
 
         # Register system views (Roles, Settings, DB Sync, User Profile) as dedicated standalone pages
         self.roles_view = RolesPermissionsWidget(parent=self)
@@ -1703,6 +1699,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "btn_banner_correct"):
             self.btn_banner_correct.setVisible(False)
         # Ensure gallery, sidebar page list, and OCR preview reflect cleared post-PDF state
+        self._close_inline_page_preview()
         if hasattr(self, "doc_manager") and self.doc_manager and len(self.doc_manager.pages) > 0:
             self.doc_manager.clear_project()
         if hasattr(self, "gallery_view") and self.gallery_view:
@@ -1731,6 +1728,14 @@ class MainWindow(QMainWindow):
         shortcut_side.activated.connect(self._toggle_sidebar)
 
     def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            if (
+                hasattr(self, "camera_preview_stack")
+                and hasattr(self, "inline_page_preview_panel")
+                and self.camera_preview_stack.currentWidget() is self.inline_page_preview_panel
+            ):
+                self._close_inline_page_preview()
+                return
         if event.key() == Qt.Key.Key_Space:
             if not self.has_active_camera():
                 self.status_bar.showMessage("[!] Cannot scan: No active camera connected to this PC.")
@@ -2149,11 +2154,197 @@ class MainWindow(QMainWindow):
         if mode == "book":
             self.chk_flatten.setChecked(True)
 
+    def _build_inline_page_preview_panel(self) -> QFrame:
+        """Builds the inline scanned-page viewer panel displayed on the Live Camera Preview page."""
+        panel = QFrame()
+        panel.setObjectName("inlinePagePreviewPanel")
+        panel.setStyleSheet("""
+            QFrame#inlinePagePreviewPanel {
+                background-color: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: 10px;
+            }
+        """)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(10, 8, 10, 10)
+        layout.setSpacing(8)
+
+        # Toolbar header with page title, prev/next, zoom controls, and prominent Close button
+        toolbar = QFrame()
+        toolbar.setObjectName("inlinePreviewToolbar")
+        toolbar.setStyleSheet("""
+            QFrame#inlinePreviewToolbar {
+                background-color: #f8fafc;
+                border: 1px solid #e2e8f0;
+                border-radius: 8px;
+            }
+        """)
+        tb_layout = QHBoxLayout(toolbar)
+        tb_layout.setContentsMargins(12, 6, 10, 6)
+        tb_layout.setSpacing(8)
+
+        self.lbl_inline_preview_title = QLabel("Page 1")
+        self.lbl_inline_preview_title.setStyleSheet(
+            "color: #0f172a; font-size: 13px; font-weight: 700; background: transparent;"
+        )
+        tb_layout.addWidget(self.lbl_inline_preview_title)
+
+        self.lbl_inline_preview_meta = QLabel("")
+        self.lbl_inline_preview_meta.setStyleSheet(
+            "color: #64748b; font-size: 11.5px; background: transparent;"
+        )
+        tb_layout.addWidget(self.lbl_inline_preview_meta)
+        tb_layout.addStretch()
+
+        nav_btn_style = """
+            QPushButton {
+                background-color: #ffffff;
+                color: #0f172a;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 4px 10px;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background-color: #f1f5f9;
+                border-color: #94a3b8;
+            }
+            QPushButton:disabled {
+                color: #94a3b8;
+                background-color: #f8fafc;
+            }
+        """
+
+        self.btn_inline_prev = QPushButton("‹ Prev")
+        self.btn_inline_prev.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_inline_prev.setStyleSheet(nav_btn_style)
+        self.btn_inline_prev.clicked.connect(
+            lambda: self._show_sidebar_page_inline(self._inline_preview_idx - 1)
+        )
+        tb_layout.addWidget(self.btn_inline_prev)
+
+        self.btn_inline_next = QPushButton("Next ›")
+        self.btn_inline_next.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_inline_next.setStyleSheet(nav_btn_style)
+        self.btn_inline_next.clicked.connect(
+            lambda: self._show_sidebar_page_inline(self._inline_preview_idx + 1)
+        )
+        tb_layout.addWidget(self.btn_inline_next)
+
+        self.btn_inline_zoom_out = QPushButton("-")
+        self.btn_inline_zoom_out.setToolTip("Zoom Out")
+        self.btn_inline_zoom_out.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_inline_zoom_out.setStyleSheet(nav_btn_style)
+        tb_layout.addWidget(self.btn_inline_zoom_out)
+
+        self.btn_inline_zoom_fit = QPushButton("Fit")
+        self.btn_inline_zoom_fit.setToolTip("Reset Zoom (Fit Page)")
+        self.btn_inline_zoom_fit.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_inline_zoom_fit.setStyleSheet(nav_btn_style)
+        tb_layout.addWidget(self.btn_inline_zoom_fit)
+
+        self.btn_inline_zoom_in = QPushButton("+")
+        self.btn_inline_zoom_in.setToolTip("Zoom In")
+        self.btn_inline_zoom_in.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_inline_zoom_in.setStyleSheet(nav_btn_style)
+        tb_layout.addWidget(self.btn_inline_zoom_in)
+
+        self.btn_close_inline_preview = QPushButton("✕ Close Preview")
+        self.btn_close_inline_preview.setObjectName("btnCloseInlinePreview")
+        self.btn_close_inline_preview.setToolTip("Close image preview and return to live camera (Esc)")
+        self.btn_close_inline_preview.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_close_inline_preview.setStyleSheet("""
+            QPushButton#btnCloseInlinePreview {
+                background-color: #ef4444;
+                color: #ffffff;
+                border: none;
+                border-radius: 6px;
+                padding: 5px 14px;
+                font-size: 12px;
+                font-weight: 700;
+            }
+            QPushButton#btnCloseInlinePreview:hover {
+                background-color: #dc2626;
+            }
+            QPushButton#btnCloseInlinePreview:pressed {
+                background-color: #b91c1c;
+            }
+        """)
+        self.btn_close_inline_preview.clicked.connect(self._close_inline_page_preview)
+        tb_layout.addWidget(self.btn_close_inline_preview)
+
+        layout.addWidget(toolbar)
+
+        self.inline_page_viewer = PageViewerWidget()
+        layout.addWidget(self.inline_page_viewer, 1)
+
+        self.btn_inline_zoom_out.clicked.connect(lambda: self.inline_page_viewer.zoom_out())
+        self.btn_inline_zoom_fit.clicked.connect(lambda: self.inline_page_viewer.reset_zoom())
+        self.btn_inline_zoom_in.clicked.connect(lambda: self.inline_page_viewer.zoom_in())
+
+        return panel
+
+    def _show_sidebar_page_inline(self, idx: int):
+        """Displays the clicked sidebar scanned image on the same Live Camera Preview page with a Close option."""
+        pages = self.doc_manager.pages if hasattr(self, "doc_manager") and self.doc_manager else []
+        if not (0 <= idx < len(pages)):
+            return
+
+        page = pages[idx]
+        self._inline_preview_idx = idx
+        img_bgr = page.get_display_image()
+        if img_bgr is not None:
+            h, w, ch = img_bgr.shape
+            qimg = QImage(img_bgr.data, w, h, ch * w, QImage.Format.Format_BGR888).copy()
+            self.inline_page_viewer.reset_zoom()
+            self.inline_page_viewer.set_image(QPixmap.fromImage(qimg))
+            dim_txt = f"{w} × {h} px"
+        else:
+            self.inline_page_viewer.set_image(None)
+            dim_txt = ""
+
+        fname = os.path.basename(page.processed_path or page.raw_path or "")
+        self.lbl_inline_preview_title.setText(f"Page {page.page_num} of {len(pages)}")
+        self.lbl_inline_preview_meta.setText(f"•  {fname}  {f'({dim_txt})' if dim_txt else ''}".strip())
+
+        if hasattr(self, "btn_inline_prev"):
+            self.btn_inline_prev.setEnabled(idx > 0)
+        if hasattr(self, "btn_inline_next"):
+            self.btn_inline_next.setEnabled(idx < len(pages) - 1)
+
+        if hasattr(self, "sidebar_page_list") and 0 <= idx < self.sidebar_page_list.count():
+            self.sidebar_page_list.setCurrentRow(idx)
+
+        if hasattr(self, "camera_preview_stack") and hasattr(self, "inline_page_preview_panel"):
+            self.camera_preview_stack.setCurrentWidget(self.inline_page_preview_panel)
+
+    def _close_inline_page_preview(self):
+        """Closes the inline scanned-page preview and restores the live camera feed on the same page."""
+        self._inline_preview_idx = -1
+        if hasattr(self, "inline_page_viewer"):
+            self.inline_page_viewer.set_image(None)
+        if hasattr(self, "camera_preview_stack") and hasattr(self, "camera_view"):
+            self.camera_preview_stack.setCurrentWidget(self.camera_view)
+
+    def _sync_inline_preview_after_pages_changed(self):
+        """Updates or closes the inline page preview if underlying pages changed."""
+        if (
+            hasattr(self, "camera_preview_stack")
+            and hasattr(self, "inline_page_preview_panel")
+            and self.camera_preview_stack.currentWidget() is self.inline_page_preview_panel
+        ):
+            if len(self.doc_manager.pages) == 0:
+                self._close_inline_page_preview()
+            else:
+                next_idx = min(max(0, getattr(self, "_inline_preview_idx", 0)), len(self.doc_manager.pages) - 1)
+                self._show_sidebar_page_inline(next_idx)
+
     def _on_sidebar_page_clicked(self, item: QListWidgetItem):
         self.open_sidebar()
         idx = item.data(Qt.ItemDataRole.UserRole)
         if idx is not None:
-            self._view_sidebar_page_in_gallery(idx)
+            self._show_sidebar_page_inline(idx)
 
     def _on_sidebar_context_menu(self, pos: QPoint):
         """Displays right-click context menu on sidebar page thumbnail to delete or view."""
@@ -2193,9 +2384,9 @@ class MainWindow(QMainWindow):
             }
         """)
 
-        act_view = menu.addAction(f"View Page {page_num} in Gallery")
-        act_view.setIcon(get_svg_icon(SVG_GALLERY, "#0f766e", 14))
-        act_view.triggered.connect(lambda: self._view_sidebar_page_in_gallery(idx))
+        act_view = menu.addAction(f"Preview Page {page_num}")
+        act_view.setIcon(get_svg_icon(SVG_CAMERA, "#0f766e", 14))
+        act_view.triggered.connect(lambda: self._show_sidebar_page_inline(idx))
 
         menu.addSeparator()
 
@@ -2216,13 +2407,8 @@ class MainWindow(QMainWindow):
         menu.exec(self.sidebar_page_list.mapToGlobal(pos))
 
     def _view_sidebar_page_in_gallery(self, idx: int):
-        if hasattr(self, "gallery_view") and self.gallery_view:
-            self.switch_main_tab_widget(self.gallery_view)
-            if hasattr(self.gallery_view, "thumb_list"):
-                if 0 <= idx < self.gallery_view.thumb_list.count():
-                    self.gallery_view.thumb_list.setCurrentRow(idx)
-                    if hasattr(self.gallery_view, "_on_thumb_selected"):
-                        self.gallery_view._on_thumb_selected(idx)
+        """Compatibility wrapper that shows the page inline on the Live Camera Preview page."""
+        self._show_sidebar_page_inline(idx)
 
     def _rotate_sidebar_page(self, idx: int, delta: int):
         if 0 <= idx < len(self.doc_manager.pages):
@@ -2230,6 +2416,13 @@ class MainWindow(QMainWindow):
             self.refresh_sidebar_pages(select_last=False)
             if hasattr(self, "gallery_view") and self.gallery_view:
                 self.gallery_view.refresh_gallery(select_last=False)
+            if (
+                hasattr(self, "camera_preview_stack")
+                and hasattr(self, "inline_page_preview_panel")
+                and self.camera_preview_stack.currentWidget() is self.inline_page_preview_panel
+                and getattr(self, "_inline_preview_idx", -1) == idx
+            ):
+                self._show_sidebar_page_inline(idx)
 
     def delete_sidebar_page(self, page_idx: int):
         """Deletes a page selected from the sidebar with confirmation."""
@@ -2264,6 +2457,7 @@ class MainWindow(QMainWindow):
                 self.gallery_view.refresh_gallery(select_last=False)
             if hasattr(self, "ocr_view") and self.ocr_view:
                 self.ocr_view.load_page(min(page_idx, max(0, len(self.doc_manager.pages) - 1)))
+            self._sync_inline_preview_after_pages_changed()
             self._clear_last_scan_fingerprint()
             self.status_bar.showMessage(f"Page {page_num} deleted.", 4000)
 
@@ -2275,11 +2469,13 @@ class MainWindow(QMainWindow):
         self.refresh_sidebar_pages(select_last=False)
         if hasattr(self, "ocr_view") and self.ocr_view:
             self.ocr_view.load_page(min(page_idx, max(0, len(self.doc_manager.pages) - 1)))
+        self._sync_inline_preview_after_pages_changed()
         self._clear_last_scan_fingerprint()
         self.status_bar.showMessage(f"Page {page_idx + 1} deleted.", 4000)
 
     def _on_gallery_pages_cleared(self):
         """Clears all scanned pages and resets booklet/sequence/OCR/banner state across the entire app."""
+        self._close_inline_page_preview()
         self._clear_last_scan_fingerprint()
         self.refresh_sidebar_pages(select_last=False)
         if hasattr(self, "ocr_view") and self.ocr_view:
@@ -3325,8 +3521,6 @@ class MainWindow(QMainWindow):
                 can_camera = can_preview or can_scan
                 if hasattr(self.osm_view, "btn_nav_camera"):
                     self.osm_view.btn_nav_camera.setVisible(can_camera)
-                if hasattr(self.osm_view, "btn_nav_gallery"):
-                    self.osm_view.btn_nav_gallery.setVisible(can_gallery)
                 if hasattr(self.osm_view, "btn_nav_ocr"):
                     self.osm_view.btn_nav_ocr.setVisible(can_ocr)
                 if hasattr(self.osm_view, "btn_nav_console"):
@@ -3408,7 +3602,7 @@ class MainWindow(QMainWindow):
         if target_widget in (self.camera_tab_wrapper, getattr(self, "camera_view", None)):
             self.osm_view.switch_to_page(cam_widget)
         elif target_widget == getattr(self, "gallery_view", None):
-            self.osm_view.switch_to_page(self.gallery_view)
+            self.osm_view.switch_to_page(cam_widget)
         elif target_widget == getattr(self, "ocr_view", None):
             self.osm_view.switch_to_page(self.ocr_view)
         elif target_widget == getattr(self, "rpc_view", None):

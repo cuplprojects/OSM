@@ -41,6 +41,13 @@ from PyQt6.QtWidgets import (
     QGraphicsDropShadowEffect, QApplication, QStyle, QSizePolicy
 )
 
+try:
+    from PyQt6.QtPdf import QPdfDocument
+    from PyQt6.QtPdfWidgets import QPdfView
+except ImportError:
+    QPdfDocument = None
+    QPdfView = None
+
 from database.connection import get_db_connection
 from services.file_loader import FileLoader
 from services.barcode_reader import BarcodeReader
@@ -1556,14 +1563,6 @@ class OSMScannerView(QWidget):
         self.btn_nav_camera.clicked.connect(lambda: self.switch_to_page(getattr(self, "tab_camera", None)))
         self.sec_studio.addWidget(self.btn_nav_camera)
 
-        self.btn_nav_gallery = QPushButton("  Scanned Pages Gallery")
-        self.btn_nav_gallery.setIcon(get_svg_icon(SVG_GALLERY, "#0f766e", 16))
-        self.btn_nav_gallery.setObjectName("osmNavBtn")
-        self.btn_nav_gallery.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
-        self.btn_nav_gallery.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_nav_gallery.clicked.connect(lambda: self.switch_to_page(getattr(self, "tab_gallery", None)))
-        self.sec_studio.addWidget(self.btn_nav_gallery)
-
         self.btn_nav_ocr = QPushButton("  OCR Text Extractor")
         self.btn_nav_ocr.setIcon(get_svg_icon(SVG_OCR, "#0f766e", 16))
         self.btn_nav_ocr.setObjectName("osmNavBtn")
@@ -1695,7 +1694,6 @@ class OSMScannerView(QWidget):
             self.btn_nav_tpl: SVG_LAYOUT,
             self.btn_nav_qp: SVG_KEY,
             self.btn_nav_camera: SVG_CAMERA,
-            self.btn_nav_gallery: SVG_GALLERY,
             self.btn_nav_ocr: SVG_OCR,
             self.btn_nav_console: SVG_CONSOLE,
             self.btn_nav_roles: SVG_SHIELD_CHECK,
@@ -1712,20 +1710,18 @@ class OSMScannerView(QWidget):
     def register_studio_pages(self, camera_widget=None, gallery_widget=None, ocr_widget=None, rpc_widget=None):
         """Registers external studio views into the OSM stacked pages and navigation sidebar."""
         self.tab_camera = camera_widget
-        self.tab_gallery = gallery_widget
+        self.tab_gallery = None
         self.tab_ocr = ocr_widget
         self.tab_rpc = rpc_widget
 
         if hasattr(self, "stack_pages"):
-            for w in (camera_widget, gallery_widget, ocr_widget, rpc_widget):
+            for w in (camera_widget, ocr_widget, rpc_widget):
                 if w and self.stack_pages.indexOf(w) == -1:
                     self.stack_pages.addWidget(w)
 
         if hasattr(self, "_nav_btn_map"):
             if hasattr(self, "btn_nav_camera") and camera_widget:
                 self._nav_btn_map[self.btn_nav_camera] = camera_widget
-            if hasattr(self, "btn_nav_gallery") and gallery_widget:
-                self._nav_btn_map[self.btn_nav_gallery] = gallery_widget
             if hasattr(self, "btn_nav_ocr") and ocr_widget:
                 self._nav_btn_map[self.btn_nav_ocr] = ocr_widget
             if hasattr(self, "btn_nav_console") and rpc_widget:
@@ -1734,8 +1730,6 @@ class OSMScannerView(QWidget):
         if hasattr(self, "_nav_btn_icons"):
             if hasattr(self, "btn_nav_camera"):
                 self._nav_btn_icons[self.btn_nav_camera] = SVG_CAMERA
-            if hasattr(self, "btn_nav_gallery"):
-                self._nav_btn_icons[self.btn_nav_gallery] = SVG_GALLERY
             if hasattr(self, "btn_nav_ocr"):
                 self._nav_btn_icons[self.btn_nav_ocr] = SVG_OCR
             if hasattr(self, "btn_nav_console"):
@@ -1862,7 +1856,6 @@ class OSMScannerView(QWidget):
         candidates = [
             getattr(self, "tab_config", None),
             getattr(self, "tab_camera", None),
-            getattr(self, "tab_gallery", None),
             getattr(self, "tab_records", None),
         ]
         for page in candidates:
@@ -2974,8 +2967,8 @@ class OSMScannerView(QWidget):
     # -------------------------------------------------------------
     def _setup_records_tab(self):
         layout = QVBoxLayout(self.tab_records)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(10)
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(8)
 
         # Standardized Web Page Header with Project Dropdown matching Paper Codes page
         self.header_records = WebPageHeaderWidget(
@@ -2994,15 +2987,16 @@ class OSMScannerView(QWidget):
 
         # Compact Search & Action Bar Row
         search_widget = QWidget()
-        search_widget.setFixedHeight(42)
+        search_widget.setFixedHeight(38)
         search_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         search_row = QHBoxLayout(search_widget)
-        search_row.setContentsMargins(0, 4, 0, 4)
+        search_row.setContentsMargins(0, 2, 0, 2)
         search_row.setSpacing(8)
 
         self.txt_search_records = QLineEdit()
         self.txt_search_records.setPlaceholderText("Search by Generated Barcode, PDF Name, or Inbuilt Barcode...")
-        self.txt_search_records.setFixedWidth(340)
+        self.txt_search_records.setMinimumWidth(220)
+        self.txt_search_records.setMaximumWidth(360)
         self.txt_search_records.setFixedHeight(34)
         self.txt_search_records.setStyleSheet("""
             QLineEdit {
@@ -3018,7 +3012,7 @@ class OSMScannerView(QWidget):
             }
         """)
         self.txt_search_records.textChanged.connect(self._search_records)
-        search_row.addWidget(self.txt_search_records)
+        search_row.addWidget(self.txt_search_records, 1)
 
         search_row.addStretch(1)
 
@@ -3030,7 +3024,7 @@ class OSMScannerView(QWidget):
         btn_sync.clicked.connect(self._open_sync_dialog)
         search_row.addWidget(btn_sync)
 
-        btn_open = QPushButton("Open PDF File")
+        btn_open = QPushButton("Preview PDF")
         btn_open.setIcon(get_svg_icon(SVG_AUDIT, "#ffffff", 14))
         btn_open.setObjectName("primaryButton")
         btn_open.setFixedHeight(34)
@@ -3039,17 +3033,38 @@ class OSMScannerView(QWidget):
         search_row.addWidget(btn_open)
 
         layout.addWidget(search_widget)
-        layout.addSpacing(14)
 
-        # Table
+        # Windows Explorer-style Horizontal Split: Table (Left) + Inline PDF Preview Pane (Right Half)
+        self.records_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.records_splitter.setChildrenCollapsible(False)
+        self.records_splitter.setHandleWidth(6)
+        self.records_splitter.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.records_splitter.setStyleSheet("""
+            QSplitter::handle {
+                background-color: #e2e8f0;
+                border-radius: 3px;
+            }
+            QSplitter::handle:hover {
+                background-color: #0f766e;
+            }
+        """)
+
+        # Table (Left) wrapped so table stays top-aligned while right preview pane fills full height
+        left_pane = QWidget()
+        left_layout = QVBoxLayout(left_pane)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(0)
+
         self.table_records = QTableWidget()
         self.table_records.setColumnCount(6)
         self.table_records.setHorizontalHeaderLabels([
             "S.No.", "PDF Name", "Generated Barcode", "Inbuilt Barcode", "Pages", "Server Sync"
         ])
         self.table_records.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.table_records.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        self.table_records.setColumnWidth(0, 65)
+        self.table_records.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self.table_records.setColumnWidth(0, 48)
+        self.table_records.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        self.table_records.setColumnWidth(3, 110)
         self.table_records.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self.table_records.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         self.table_records.verticalHeader().setVisible(False)
@@ -3057,10 +3072,21 @@ class OSMScannerView(QWidget):
         self.table_records.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table_records.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table_records.verticalHeader().setDefaultSectionSize(40)
+        self.table_records.clicked.connect(lambda _index: self._open_selected_pdf(from_double_click=True))
         self.table_records.doubleClicked.connect(lambda _index: self._open_selected_pdf(from_double_click=True))
         self.container_records = PaginatedTableContainer(self.table_records, self.service_records)
-        layout.addWidget(self.container_records)
-        layout.addStretch(1)
+        left_layout.addWidget(self.container_records)
+        left_layout.addStretch(1)
+        self.records_splitter.addWidget(left_pane)
+
+        # Inline PDF Preview Pane (Right Half — hidden until a PDF row is clicked)
+        self.records_pdf_preview_panel = self._build_records_pdf_preview_panel()
+        self.records_pdf_preview_panel.setVisible(False)
+        self.records_splitter.addWidget(self.records_pdf_preview_panel)
+        self.records_splitter.setStretchFactor(0, 1)
+        self.records_splitter.setStretchFactor(1, 1)
+
+        layout.addWidget(self.records_splitter, 1)
 
     # -------------------------------------------------------------
     # Master Data Pages (Subjects, Paper Codes, Barcodes, Templates)
@@ -4236,12 +4262,13 @@ class OSMScannerView(QWidget):
             QMessageBox.warning(self, "File Not Found", f"File does not exist on disk:\n{file_path}")
             return
         try:
+            abs_file = os.path.abspath(file_path)
             if sys.platform == "win32":
-                os.startfile(file_path)
+                os.startfile(abs_file)
             elif sys.platform == "darwin":
-                subprocess.call(["open", file_path])
+                subprocess.call(["open", abs_file])
             else:
-                subprocess.call(["xdg-open", file_path])
+                subprocess.call(["xdg-open", abs_file])
         except Exception as e:
             QMessageBox.critical(self, "Error Opening File", f"Could not launch file:\n{e}")
 
@@ -8357,6 +8384,272 @@ class OSMScannerView(QWidget):
             return
         self._open_db_sync_dialog()
 
+    def _build_records_pdf_preview_panel(self) -> QFrame:
+        """Builds the Windows Explorer-style right-half PDF preview pane inside Audit Records."""
+        panel = QFrame()
+        panel.setObjectName("recordsPdfPreviewPanel")
+        panel.setMinimumWidth(360)
+        panel.setStyleSheet("""
+            QFrame#recordsPdfPreviewPanel {
+                background-color: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: 8px;
+            }
+        """)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
+
+        # Toolbar
+        header = QFrame()
+        header.setObjectName("recPdfToolbar")
+        header.setStyleSheet("""
+            QFrame#recPdfToolbar {
+                background-color: #f8fafc;
+                border: 1px solid #e2e8f0;
+                border-radius: 6px;
+            }
+        """)
+        tb = QHBoxLayout(header)
+        tb.setContentsMargins(10, 5, 8, 5)
+        tb.setSpacing(6)
+
+        self.lbl_rec_pdf_title = QLabel("PDF Preview")
+        self.lbl_rec_pdf_title.setStyleSheet("color: #0f172a; font-size: 12.5px; font-weight: 700; background: transparent;")
+        tb.addWidget(self.lbl_rec_pdf_title)
+
+        self.lbl_rec_pdf_meta = QLabel("")
+        self.lbl_rec_pdf_meta.setStyleSheet("color: #64748b; font-size: 11px; background: transparent;")
+        tb.addWidget(self.lbl_rec_pdf_meta)
+        tb.addStretch()
+
+        ctrl_style = """
+            QPushButton {
+                background-color: #ffffff;
+                color: #0f172a;
+                border: 1px solid #cbd5e1;
+                border-radius: 5px;
+                padding: 3px 8px;
+                font-size: 11.5px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background-color: #f1f5f9;
+                border-color: #94a3b8;
+            }
+            QPushButton:disabled {
+                color: #94a3b8;
+                background-color: #f8fafc;
+            }
+        """
+
+        self.btn_rec_pdf_prev = QPushButton("‹")
+        self.btn_rec_pdf_prev.setToolTip("Previous Page")
+        self.btn_rec_pdf_prev.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_rec_pdf_prev.setStyleSheet(ctrl_style)
+        self.btn_rec_pdf_prev.clicked.connect(lambda: self._step_records_pdf_page(-1))
+        tb.addWidget(self.btn_rec_pdf_prev)
+
+        self.lbl_rec_pdf_page_info = QLabel("0 / 0")
+        self.lbl_rec_pdf_page_info.setStyleSheet("color: #334155; font-size: 11px; font-weight: 600; background: transparent;")
+        tb.addWidget(self.lbl_rec_pdf_page_info)
+
+        self.btn_rec_pdf_next = QPushButton("›")
+        self.btn_rec_pdf_next.setToolTip("Next Page")
+        self.btn_rec_pdf_next.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_rec_pdf_next.setStyleSheet(ctrl_style)
+        self.btn_rec_pdf_next.clicked.connect(lambda: self._step_records_pdf_page(1))
+        tb.addWidget(self.btn_rec_pdf_next)
+
+        self.btn_rec_pdf_zoom_out = QPushButton("-")
+        self.btn_rec_pdf_zoom_out.setToolTip("Zoom Out")
+        self.btn_rec_pdf_zoom_out.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_rec_pdf_zoom_out.setStyleSheet(ctrl_style)
+        self.btn_rec_pdf_zoom_out.clicked.connect(lambda: self._zoom_records_pdf(0.85))
+        tb.addWidget(self.btn_rec_pdf_zoom_out)
+
+        self.btn_rec_pdf_zoom_fit = QPushButton("Fit")
+        self.btn_rec_pdf_zoom_fit.setToolTip("Fit to Width")
+        self.btn_rec_pdf_zoom_fit.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_rec_pdf_zoom_fit.setStyleSheet(ctrl_style)
+        self.btn_rec_pdf_zoom_fit.clicked.connect(self._fit_records_pdf)
+        tb.addWidget(self.btn_rec_pdf_zoom_fit)
+
+        self.btn_rec_pdf_zoom_in = QPushButton("+")
+        self.btn_rec_pdf_zoom_in.setToolTip("Zoom In")
+        self.btn_rec_pdf_zoom_in.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_rec_pdf_zoom_in.setStyleSheet(ctrl_style)
+        self.btn_rec_pdf_zoom_in.clicked.connect(lambda: self._zoom_records_pdf(1.18))
+        tb.addWidget(self.btn_rec_pdf_zoom_in)
+
+        self.btn_close_rec_pdf_preview = QPushButton("✕ Close")
+        self.btn_close_rec_pdf_preview.setObjectName("btnCloseRecPdfPreview")
+        self.btn_close_rec_pdf_preview.setToolTip("Close preview pane")
+        self.btn_close_rec_pdf_preview.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_close_rec_pdf_preview.setStyleSheet("""
+            QPushButton#btnCloseRecPdfPreview {
+                background-color: #ef4444;
+                color: #ffffff;
+                border: none;
+                border-radius: 5px;
+                padding: 4px 10px;
+                font-size: 11.5px;
+                font-weight: 700;
+            }
+            QPushButton#btnCloseRecPdfPreview:hover {
+                background-color: #dc2626;
+            }
+        """)
+        self.btn_close_rec_pdf_preview.clicked.connect(self._close_records_pdf_preview)
+        tb.addWidget(self.btn_close_rec_pdf_preview)
+
+        layout.addWidget(header)
+
+        self.lbl_rec_pdf_path = QLabel("")
+        self.lbl_rec_pdf_path.setStyleSheet("color: #64748b; font-size: 10.5px; padding: 0 4px; background: transparent;")
+        self.lbl_rec_pdf_path.setWordWrap(False)
+        layout.addWidget(self.lbl_rec_pdf_path)
+
+        self._records_pdf_path_loaded: Optional[str] = None
+        if QPdfDocument is not None and QPdfView is not None:
+            self._records_pdf_doc = QPdfDocument(panel)
+            self.records_pdf_view = QPdfView(panel)
+            self.records_pdf_view.setDocument(self._records_pdf_doc)
+            self.records_pdf_view.setPageMode(QPdfView.PageMode.MultiPage)
+            self.records_pdf_view.setZoomMode(QPdfView.ZoomMode.FitToWidth)
+            try:
+                nav = self.records_pdf_view.pageNavigator()
+                nav.currentPageChanged.connect(lambda _p: self._update_records_pdf_page_label())
+            except Exception:
+                pass
+            layout.addWidget(self.records_pdf_view, 1)
+        else:
+            self._records_pdf_doc = None
+            self.records_pdf_view = None
+            self.lbl_rec_pdf_fallback = QLabel("Select a PDF row to preview.")
+            self.lbl_rec_pdf_fallback.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(self.lbl_rec_pdf_fallback, 1)
+
+        return panel
+
+    def _update_records_pdf_page_label(self):
+        if not getattr(self, "_records_pdf_doc", None) or not getattr(self, "records_pdf_view", None):
+            return
+        total = max(0, self._records_pdf_doc.pageCount())
+        curr = 0
+        try:
+            curr = self.records_pdf_view.pageNavigator().currentPage()
+        except Exception:
+            pass
+        if total > 0:
+            self.lbl_rec_pdf_page_info.setText(f"{curr + 1} / {total}")
+            self.btn_rec_pdf_prev.setEnabled(curr > 0)
+            self.btn_rec_pdf_next.setEnabled(curr < total - 1)
+        else:
+            self.lbl_rec_pdf_page_info.setText("0 / 0")
+            self.btn_rec_pdf_prev.setEnabled(False)
+            self.btn_rec_pdf_next.setEnabled(False)
+
+    def _step_records_pdf_page(self, delta: int):
+        if not getattr(self, "_records_pdf_doc", None) or not getattr(self, "records_pdf_view", None):
+            return
+        total = self._records_pdf_doc.pageCount()
+        if total <= 0:
+            return
+        nav = self.records_pdf_view.pageNavigator()
+        target = max(0, min(total - 1, nav.currentPage() + delta))
+        from PyQt6.QtCore import QPointF
+        nav.jump(target, QPointF(0, 0))
+        self._update_records_pdf_page_label()
+
+    def _zoom_records_pdf(self, factor: float):
+        if not getattr(self, "records_pdf_view", None) or QPdfView is None:
+            return
+        curr_zoom = self.records_pdf_view.zoomFactor() or 1.0
+        self.records_pdf_view.setZoomMode(QPdfView.ZoomMode.Custom)
+        self.records_pdf_view.setZoomFactor(max(0.25, min(4.0, curr_zoom * factor)))
+
+    def _fit_records_pdf(self):
+        if not getattr(self, "records_pdf_view", None) or QPdfView is None:
+            return
+        self.records_pdf_view.setZoomMode(QPdfView.ZoomMode.FitToWidth)
+
+    def _preview_record_pdf_inline(self, abs_target: str):
+        """Loads the PDF into the half-right preview pane inside the application (Windows Explorer style)."""
+        if not hasattr(self, "records_pdf_preview_panel"):
+            return
+
+        if getattr(self, "_records_pdf_doc", None) is not None and self.records_pdf_view is not None:
+            try:
+                self._records_pdf_doc.close()
+            except Exception:
+                pass
+            old_buf = getattr(self, "_records_pdf_buffer", None)
+            if old_buf is not None:
+                try:
+                    old_buf.close()
+                except Exception:
+                    pass
+                self._records_pdf_buffer = None
+
+            # Load via in-memory QBuffer so disk/UNC files are never locked by the viewer on Windows
+            from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QPointF
+            with open(abs_target, "rb") as f_pdf:
+                pdf_bytes = f_pdf.read()
+            buf = QBuffer(self.records_pdf_preview_panel)
+            buf.setData(QByteArray(pdf_bytes))
+            buf.open(QIODevice.OpenModeFlag.ReadOnly)
+            self._records_pdf_buffer = buf
+            self._records_pdf_doc.load(buf)
+
+            self._records_pdf_path_loaded = abs_target
+            self.records_pdf_view.setZoomMode(QPdfView.ZoomMode.FitToWidth)
+            total_pages = max(0, self._records_pdf_doc.pageCount())
+            try:
+                self.records_pdf_view.pageNavigator().jump(0, QPointF(0, 0))
+            except Exception:
+                pass
+            self.lbl_rec_pdf_title.setText(os.path.basename(abs_target))
+            self.lbl_rec_pdf_meta.setText(f"•  {total_pages} page(s)")
+            self.lbl_rec_pdf_path.setText(abs_target)
+            self.lbl_rec_pdf_path.setToolTip(abs_target)
+            self._update_records_pdf_page_label()
+        elif hasattr(self, "lbl_rec_pdf_fallback"):
+            self._records_pdf_path_loaded = abs_target
+            self.lbl_rec_pdf_title.setText(os.path.basename(abs_target))
+            self.lbl_rec_pdf_path.setText(abs_target)
+            self.lbl_rec_pdf_fallback.setText(f"Loaded: {abs_target}")
+
+        was_hidden = not self.records_pdf_preview_panel.isVisible()
+        self.records_pdf_preview_panel.setVisible(True)
+        if hasattr(self, "table_records"):
+            # Compact columns during split mode so PDF Name & Barcode remain readable
+            self.table_records.setColumnHidden(3, True)
+        if was_hidden and hasattr(self, "records_splitter"):
+            total_w = max(self.records_splitter.width(), 960)
+            left_w = int(total_w * 0.46)
+            self.records_splitter.setSizes([left_w, total_w - left_w])
+
+    def _close_records_pdf_preview(self):
+        """Closes the right-half PDF preview pane and releases any open buffers."""
+        self._records_pdf_path_loaded = None
+        if getattr(self, "_records_pdf_doc", None) is not None:
+            try:
+                self._records_pdf_doc.close()
+            except Exception:
+                pass
+        old_buf = getattr(self, "_records_pdf_buffer", None)
+        if old_buf is not None:
+            try:
+                old_buf.close()
+            except Exception:
+                pass
+            self._records_pdf_buffer = None
+        if hasattr(self, "table_records"):
+            self.table_records.setColumnHidden(3, False)
+        if hasattr(self, "records_pdf_preview_panel"):
+            self.records_pdf_preview_panel.setVisible(False)
+
     def _open_selected_pdf(self, from_double_click: bool = False):
         row = self.table_records.currentRow()
         if row >= 0:
@@ -8402,12 +8695,19 @@ class OSMScannerView(QWidget):
                             break
 
             if target_path and os.path.exists(target_path):
-                if sys.platform == "win32":
-                    os.startfile(target_path)
-                elif sys.platform == "darwin":
-                    subprocess.call(["open", target_path])
-                else:
-                    subprocess.call(["xdg-open", target_path])
+                abs_target = os.path.abspath(target_path)
+                try:
+                    self._preview_record_pdf_inline(abs_target)
+                except Exception as e:
+                    msg = f"Failed to preview PDF ({abs_target}): {e}"
+                    if from_double_click:
+                        win = self.window()
+                        if hasattr(win, "status_bar") and win.status_bar:
+                            win.status_bar.showMessage(msg, 4000)
+                        elif hasattr(self, "status_bar") and self.status_bar:
+                            self.status_bar.showMessage(msg, 4000)
+                    else:
+                        QMessageBox.warning(self, "Error Opening PDF", msg)
             else:
                 msg = f"PDF file not found on disk: {pdf_path or 'No path specified'}"
                 if from_double_click:

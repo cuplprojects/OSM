@@ -8,7 +8,8 @@ from PyQt6.QtCore import Qt, pyqtSignal, QSize
 from PyQt6.QtGui import QColor, QFont, QCursor
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QLineEdit, QComboBox, QFrame, QProgressBar, QMenu, QToolButton
+    QLineEdit, QComboBox, QFrame, QProgressBar, QMenu, QToolButton,
+    QSizePolicy
 )
 
 from czur_app.ui.icons import (
@@ -81,6 +82,7 @@ class WebPageHeaderWidget(QFrame):
 
     def _setup_ui(self):
         self.setObjectName("webPageHeaderCard")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setStyleSheet("""
             #webPageHeaderCard {
                 background-color: #ffffff;
@@ -90,7 +92,7 @@ class WebPageHeaderWidget(QFrame):
         """)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setContentsMargins(14, 10, 14, 10)
         layout.setSpacing(16)
 
         # -------------------------------------------------------------

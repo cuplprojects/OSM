@@ -139,6 +139,63 @@ class TestOutputFolderResolution(unittest.TestCase):
             f"pdf_location must point to {custom_osm_root}, got {ins_kwargs['pdf_location']}",
         )
 
+    def test_open_selected_pdf_shows_inline_in_right_half_pane_without_browser(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtWidgets import QTableWidgetItem
+        from reportlab.pdfgen import canvas
+
+        os.makedirs("scratch", exist_ok=True)
+        with tempfile.TemporaryDirectory(dir="scratch") as rel_root:
+            rel_dir = os.path.join(rel_root, "OSM", "1", "1", "copies")
+            os.makedirs(rel_dir, exist_ok=True)
+            pdf_file = os.path.join(rel_dir, "SAMPLE.pdf")
+            c = canvas.Canvas(pdf_file)
+            for pnum in range(1, 7):
+                c.drawString(72, 720, f"Page {pnum}")
+                c.showPage()
+            c.save()
+
+            self.osm_view.table_records.setRowCount(1)
+            item = QTableWidgetItem("SAMPLE.pdf")
+            rel_fwd = os.path.relpath(pdf_file, os.getcwd()).replace("\\", "/")
+            item.setData(Qt.ItemDataRole.UserRole, rel_fwd)
+            self.osm_view.table_records.setItem(0, 1, item)
+            self.osm_view.table_records.selectRow(0)
+
+            self.osm_view.stack_pages.setCurrentWidget(self.osm_view.tab_records)
+            self.osm_view.resize(1280, 800)
+            self.osm_view.show()
+            self.app.processEvents()
+
+            self.assertTrue(self.osm_view.records_pdf_preview_panel.isHidden())
+            with patch("os.startfile") as mock_start:
+                self.osm_view._open_selected_pdf(from_double_click=True)
+            mock_start.assert_not_called()
+            self.app.processEvents()
+
+            self.assertFalse(self.osm_view.records_pdf_preview_panel.isHidden())
+            self.assertTrue(self.osm_view.table_records.isColumnHidden(3))
+            self.assertLessEqual(
+                self.osm_view.header_records.height(),
+                85,
+                f"Audit Records header should remain compact, got height={self.osm_view.header_records.height()}",
+            )
+            self.assertEqual(
+                os.path.normpath(self.osm_view._records_pdf_path_loaded),
+                os.path.abspath(pdf_file),
+            )
+            if self.osm_view._records_pdf_doc is not None:
+                self.assertEqual(self.osm_view._records_pdf_doc.pageCount(), 6)
+                self.assertEqual(self.osm_view.lbl_rec_pdf_page_info.text(), "1 / 6")
+                self.osm_view._step_records_pdf_page(1)
+                self.app.processEvents()
+                self.assertEqual(self.osm_view.lbl_rec_pdf_page_info.text(), "2 / 6")
+
+            self.osm_view.btn_close_rec_pdf_preview.click()
+            self.assertTrue(self.osm_view.records_pdf_preview_panel.isHidden())
+            self.assertFalse(self.osm_view.table_records.isColumnHidden(3))
+            self.assertIsNone(self.osm_view._records_pdf_path_loaded)
+
 
 if __name__ == "__main__":
     unittest.main()

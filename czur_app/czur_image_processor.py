@@ -1003,6 +1003,8 @@ class CZURImageProcessor:
         num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(closed)
         max_hand_blob = 0
         margin_x = int(0.14 * sw)  # 45 px outer margin
+        edges = None
+        lap_map = None
 
         for i in range(1, num_labels):
             area = stats[i, cv2.CC_STAT_AREA]
@@ -1029,6 +1031,24 @@ class CZURImageProcessor:
             overlap_px = np.count_nonzero(blob_mask & (doc_mask > 0))
             if overlap_px < 600 or (overlap_px / float(area)) < 0.40:
                 continue
+
+            # Rule D: Reject high-frequency printed form/OMR bubble grids whose pink/red ink
+            # sits in skin chroma range (e.g. VKSU OMR sheets) but lacks smooth skin interior.
+            cot_overlap = np.count_nonzero(blob_mask & (m_cot > 0))
+            if cot_overlap < (0.30 * area):
+                if edges is None:
+                    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+                    edges = cv2.Canny(gray, 50, 150)
+                    lap_map = cv2.Laplacian(gray, cv2.CV_64F)
+                blob_u8 = blob_mask.astype(np.uint8) * 255
+                interior = cv2.erode(blob_u8, np.ones((5, 5), dtype=np.uint8)) > 0
+                if np.count_nonzero(interior) < 40:
+                    interior = cv2.erode(blob_u8, np.ones((3, 3), dtype=np.uint8)) > 0
+                if np.any(interior):
+                    int_edge_dens = float(np.mean(edges[interior] > 0))
+                    int_lap_var = float(np.var(lap_map[interior]))
+                    if int_edge_dens >= 0.20 or (int_edge_dens >= 0.15 and int_lap_var >= 3500.0):
+                        continue
 
             if area > max_hand_blob:
                 max_hand_blob = area
@@ -1063,21 +1083,27 @@ class CZURImageProcessor:
         cx1, cx2 = int(0.15 * sw), int(0.85 * sw)
         cy1, cy2 = int(0.12 * sh), int(0.88 * sh)
 
-        # 2. Large hand/arm covering most of the scan bed (even if < 30% paper remains visible)
-        Cr = ycrcb[:, :, 1].astype(np.int16)
-        Cb = ycrcb[:, :, 2].astype(np.int16)
-        skin_ycrcb = ((Cr - Cb) >= 20) & (Cr >= 138) & (Cr <= 178) & (Cb >= 80) & (Cb <= 122)
-        m_hsv1 = cv2.inRange(hsv, np.array([0, 48, 48], dtype=np.uint8), np.array([24, 245, 245], dtype=np.uint8))
-        m_hsv2 = cv2.inRange(hsv, np.array([172, 48, 48], dtype=np.uint8), np.array([180, 245, 245], dtype=np.uint8))
-        skin = (skin_ycrcb.astype(np.uint8) * 255) & cv2.bitwise_or(m_hsv1, m_hsv2)
-        skin_opened = cv2.morphologyEx(skin, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
-        center_skin = int(np.count_nonzero(skin_opened[cy1:cy2, cx1:cx2]))
-        if center_skin >= 1200:
-            return True, "hand", f"Hand/object detected over scan area ({center_skin} px)", center_skin
-
-        # 3. Solid foreign object resting inside document area (phones, pens, erasers, cards, etc.)
+        # 2. Large hand/arm covering most of the scan bed (only when < 30% paper remains visible)
         paper_mask = (hsv[:, :, 2] >= 105) & (hsv[:, :, 1] <= 85)
         center_paper_ratio = np.count_nonzero(paper_mask[cy1:cy2, cx1:cx2]) / float((cy2 - cy1) * (cx2 - cx1))
+
+        if center_paper_ratio < 0.30:
+            Cr = ycrcb[:, :, 1].astype(np.int16)
+            Cb = ycrcb[:, :, 2].astype(np.int16)
+            skin_ycrcb = ((Cr - Cb) >= 20) & (Cr >= 138) & (Cr <= 178) & (Cb >= 80) & (Cb <= 122)
+            m_hsv1 = cv2.inRange(hsv, np.array([0, 48, 48], dtype=np.uint8), np.array([24, 245, 245], dtype=np.uint8))
+            m_hsv2 = cv2.inRange(hsv, np.array([172, 48, 48], dtype=np.uint8), np.array([180, 245, 245], dtype=np.uint8))
+            skin = (skin_ycrcb.astype(np.uint8) * 255) & cv2.bitwise_or(m_hsv1, m_hsv2)
+            skin_opened = cv2.morphologyEx(skin, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+            center_skin_mask = skin_opened[cy1:cy2, cx1:cx2] > 0
+            center_skin = int(np.count_nonzero(center_skin_mask))
+            if center_skin >= 1200:
+                gray_c = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)[cy1:cy2, cx1:cx2]
+                edges_c = cv2.Canny(gray_c, 50, 150)
+                if float(np.mean(edges_c[center_skin_mask] > 0)) < 0.22:
+                    return True, "hand", f"Hand/object detected over scan area ({center_skin} px)", center_skin
+
+        # 3. Solid foreign object resting inside document area (phones, pens, erasers, cards, etc.)
         if center_paper_ratio < 0.25:
             return False, "none", "No document on scanning bed", 0
 
