@@ -956,15 +956,14 @@ class MainWindow(QMainWindow):
         cam_tab_layout.addWidget(cam_main_area, 1)
 
         self.gallery_view = GalleryReviewWidget(self.doc_manager)
-        self.gallery_view.ocr_requested.connect(self._open_ocr_for_page)
         self.gallery_view.export_requested.connect(self._export_pdf)
-        self.ocr_view = OCRInspectorWidget(self.doc_manager)
+        self.ocr_view = None
         self.osm_view = OSMScannerView(self.doc_manager, parent=self)
         self.rpc_view = RPCConsoleWidget(self.sdk_client)
 
-        # Register studio views into OSM navigation sidebar & stacked pages (Gallery page omitted; inline preview used instead)
+        # Register studio views into OSM navigation sidebar & stacked pages (Gallery & OCR pages omitted)
         cam_widget = getattr(self, "camera_tab_wrapper", None) or self.camera_view
-        self.osm_view.register_studio_pages(cam_widget, None, self.ocr_view, self.rpc_view)
+        self.osm_view.register_studio_pages(cam_widget, None, None, self.rpc_view)
 
         # Register system views (Roles, Settings, DB Sync, User Profile) as dedicated standalone pages
         self.roles_view = RolesPermissionsWidget(parent=self)
@@ -3521,8 +3520,6 @@ class MainWindow(QMainWindow):
                 can_camera = can_preview or can_scan
                 if hasattr(self.osm_view, "btn_nav_camera"):
                     self.osm_view.btn_nav_camera.setVisible(can_camera)
-                if hasattr(self.osm_view, "btn_nav_ocr"):
-                    self.osm_view.btn_nav_ocr.setVisible(can_ocr)
                 if hasattr(self.osm_view, "btn_nav_console"):
                     self.osm_view.btn_nav_console.setVisible(can_console)
                 can_manage_roles = auth_manager.has_any_permission("READ_ROLE", "READ_USER", "CREATE_USER") or is_admin_user

@@ -279,7 +279,7 @@ class GalleryReviewWidget(QWidget):
 
         top_bar.addStretch()
 
-        # OCR & Export Shortcuts
+        # Export Shortcut
         self.btn_open_folder = QPushButton("Open Scan Folder")
         self.btn_open_folder.setIcon(get_svg_icon(SVG_FOLDER, "#0f766e", 15))
         self.btn_open_folder.setIconSize(QSize(15, 15))
@@ -288,14 +288,6 @@ class GalleryReviewWidget(QWidget):
         self.btn_open_folder.setToolTip("Open the scanned images directory in File Explorer")
         self.btn_open_folder.clicked.connect(self._open_scan_folder)
         top_bar.addWidget(self.btn_open_folder)
-
-        self.btn_ocr = QPushButton("Extract OCR Text")
-        self.btn_ocr.setIcon(get_svg_icon(SVG_OCR, "#ffffff", 15))
-        self.btn_ocr.setIconSize(QSize(15, 15))
-        self.btn_ocr.setFixedHeight(32)
-        self.btn_ocr.setStyleSheet(style_primary_btn)
-        self.btn_ocr.clicked.connect(self._on_ocr_clicked)
-        top_bar.addWidget(self.btn_ocr)
 
         self.btn_export = QPushButton("Export Document")
         self.btn_export.setIcon(get_svg_icon(SVG_AUDIT, "#ffffff", 15))
