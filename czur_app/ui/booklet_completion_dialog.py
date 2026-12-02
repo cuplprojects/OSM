@@ -89,10 +89,24 @@ class CorrectionImageCanvas(QGraphicsView):
                         QBrush(QColor(15, 118, 110, 45))
                     )
             self.fitInView(self.scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+            QTimer.singleShot(0, self._fit_image)
         else:
             self._pixmap_item = None
             empty_lbl = self.scene.addText("No Preview Available", QFont("Segoe UI", 12))
             empty_lbl.setDefaultTextColor(QColor("#64748b"))
+
+    def _fit_image(self):
+        """Fits the loaded document image to the canvas viewport when not manually zoomed."""
+        if self._pixmap_item is not None and abs(self._current_zoom - 1.0) < 1e-3:
+            self.fitInView(self.scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._fit_image()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_image()
 
     def clear_image(self):
         self.scene.clear()
@@ -158,17 +172,19 @@ class PostScanningCorrectionDialog(QDialog):
         self.staged_preview_path: Optional[str] = None
         self.staged_preview_pixmap: Optional[QPixmap] = None
         self.corrections_count = 0
+        self._record_sides: Dict[int, Optional[str]] = {}
 
+        self.setObjectName("postCorrectionDialog")
         self.setWindowTitle("Answer Booklet OCR Review & Page Correction")
         self.resize(1180, 760)
         self.setModal(True)
         self.setStyleSheet("""
-            QDialog {
+            QDialog#postCorrectionDialog {
                 background-color: #f8fafc;
                 color: #0f172a;
                 font-family: "Outfit", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
             }
-            QLabel {
+            QDialog#postCorrectionDialog QLabel {
                 color: #0f172a;
             }
             QMessageBox {
@@ -178,7 +194,7 @@ class PostScanningCorrectionDialog(QDialog):
             QMessageBox QLabel {
                 background-color: transparent;
                 color: #0f172a;
-                font-size: 13px;
+                padding: 4px 2px;
             }
             QMessageBox QPushButton {
                 background-color: #ffffff;
@@ -271,6 +287,16 @@ class PostScanningCorrectionDialog(QDialog):
             if det_p is not None and not is_cover:
                 seen_pages[det_p] = scan_idx
 
+            lower_path = str(img_path or "").lower()
+            if "_left" in lower_path or "_pl." in lower_path or "_pl_" in lower_path:
+                inferred_side: Optional[str] = "left"
+            elif "_right" in lower_path or "_pr." in lower_path or "_pr_" in lower_path:
+                inferred_side = "right"
+            else:
+                inferred_side = self._record_sides.get(scan_idx)
+            if inferred_side:
+                self._record_sides[scan_idx] = inferred_side
+
             self.page_records.append({
                 "scan_idx": scan_idx,
                 "row": i,
@@ -281,7 +307,8 @@ class PostScanningCorrectionDialog(QDialog):
                 "raw_text": raw_txt,
                 "category": category,
                 "desc": desc,
-                "is_cover": is_cover
+                "is_cover": is_cover,
+                "page_side": inferred_side,
             })
 
     def _setup_ui(self):
@@ -626,6 +653,47 @@ class PostScanningCorrectionDialog(QDialog):
         self.btn_recapture.clicked.connect(self._on_recapture_clicked)
         ab_layout.addWidget(self.btn_recapture)
 
+        # 1a. Recapture Side / Format Selector (Auto matches Book Left/Right or Flat)
+        self.combo_recapture_side = QComboBox()
+        self.combo_recapture_side.addItem("Side: Auto", "auto")
+        self.combo_recapture_side.addItem("Left Half (Book)", "left")
+        self.combo_recapture_side.addItem("Right Half (Book)", "right")
+        self.combo_recapture_side.addItem("Flat (Single Page)", "flat")
+        self.combo_recapture_side.setToolTip("Choose which half of an open booklet spread to crop on recapture (Auto matches the original scan side)")
+        self.combo_recapture_side.setStyleSheet(f"""
+            QComboBox {{
+                background-color: #ffffff;
+                color: #334155;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 4px 24px 4px 10px;
+                font-size: 11.5px;
+                font-weight: 600;
+                min-height: 24px;
+            }}
+            QComboBox:hover {{
+                border-color: #0f766e;
+            }}
+            QComboBox::drop-down {{
+                border: none;
+                width: 20px;
+                background: transparent;
+            }}
+            QComboBox::down-arrow {{
+                image: url({CHEVRON_DOWN_LIGHT});
+                width: 11px;
+                height: 11px;
+            }}
+            QComboBox QAbstractItemView {{
+                background-color: #ffffff;
+                color: #1e293b;
+                selection-background-color: #f0fdfa;
+                selection-color: #0f766e;
+                border: 1px solid #cbd5e1;
+            }}
+        """)
+        ab_layout.addWidget(self.combo_recapture_side)
+
         # 1b. Browse Image
         self.btn_browse = QPushButton("Browse Image...")
         self.btn_browse.setIcon(get_svg_icon(SVG_SEARCH, "#0f766e", 14))
@@ -901,6 +969,17 @@ class PostScanningCorrectionDialog(QDialog):
         # Clear staged preview
         self._clear_staged_preview()
 
+        # Sync Auto label in recapture side dropdown to selected scan's side
+        if hasattr(self, "combo_recapture_side"):
+            rec_side = rec.get("page_side")
+            if rec_side == "right":
+                self.combo_recapture_side.setItemText(0, "Auto (Right Half)")
+            elif rec_side == "left":
+                self.combo_recapture_side.setItemText(0, "Auto (Left Half)")
+            else:
+                self.combo_recapture_side.setItemText(0, "Side: Auto")
+            self.combo_recapture_side.setCurrentIndex(0)
+
         # Update Banner
         det_str = f"Page {rec['detected_page']}" if rec['detected_page'] is not None else "None"
         exp_str = f"Page {rec['expected_page']}" if not rec['is_cover'] else "Cover"
@@ -925,10 +1004,12 @@ class PostScanningCorrectionDialog(QDialog):
             self.lbl_selected_badge.setStyleSheet("font-size: 11px; font-weight: 700; color: #991b1b; background-color: #fef2f2; border: 1px solid #fecaca; padding: 2px 8px; border-radius: 9999px;")
 
         # Render Left Canvas
-        if os.path.exists(rec["image_path"]):
+        if rec["image_path"] and os.path.exists(rec["image_path"]):
             pix = QPixmap(rec["image_path"])
             roi = self.template_config.get("page_no_position")
             self.canvas_current.set_image(pix, highlight_box=roi)
+        else:
+            self.canvas_current.set_image(QPixmap())
 
     def _clear_staged_preview(self):
         """Clears right canvas and disables retake/replace."""
@@ -953,13 +1034,36 @@ class PostScanningCorrectionDialog(QDialog):
         self.btn_replace.setEnabled(True)
         self.btn_retake.setEnabled(True)
 
+    def _get_effective_recapture_side(self, target_page: int) -> Optional[str]:
+        """Resolves whether scanner recapture should capture Left Half, Right Half, or Flat single frame."""
+        sel_mode = self.combo_recapture_side.currentData() if hasattr(self, "combo_recapture_side") else "auto"
+        if sel_mode in ("left", "right", "flat"):
+            return sel_mode
+        rec = next((x for x in self.page_records if x["scan_idx"] == target_page), None)
+        if rec and rec.get("page_side") in ("left", "right"):
+            return rec["page_side"]
+        if rec and rec.get("image_path") and os.path.exists(rec["image_path"]) and cv2 is not None:
+            try:
+                pix = QPixmap(rec["image_path"])
+                if not pix.isNull() and pix.height() > pix.width():
+                    # Portrait page recorded from facing spread -> infer side by scan order if template is facing spread
+                    if self.template_config.get("pages_per_image") == 2 or self.template_config.get("page_layout") == "facing_spread" or self.template_config.get("auto_split_facing"):
+                        return "left" if (target_page % 2 == 1) else "right"
+            except Exception:
+                pass
+        return None
+
     def _on_recapture_clicked(self):
         """Captures that particular page again using the connected scanner."""
         target_page = self.current_selected_idx
+        eff_side = self._get_effective_recapture_side(target_page)
 
         # Use MainWindow camera frame capture helper if available
         if self.main_window and hasattr(self.main_window, "capture_frame_for_correction"):
-            proc_path, _raw, err_msg = self.main_window.capture_frame_for_correction(target_page_num=target_page)
+            proc_path, _raw, err_msg = self.main_window.capture_frame_for_correction(
+                target_page_num=target_page,
+                target_side=eff_side,
+            )
             if proc_path and os.path.exists(proc_path):
                 self._display_staged_preview(proc_path)
                 return
@@ -977,16 +1081,24 @@ class PostScanningCorrectionDialog(QDialog):
                 base_dir = os.path.dirname(self.live_booklet_images[row]) if (0 <= row < len(self.live_booklet_images)) else "scratch"
                 os.makedirs(base_dir, exist_ok=True)
                 ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
-                out_path = os.path.join(base_dir, f"corrected_p{target_page}_{ts}.jpg").replace("\\", "/")
+                side_suffix = f"_{eff_side}" if eff_side in ("left", "right") else ""
+                out_path = os.path.join(base_dir, f"corrected_p{target_page}{side_suffix}_{ts}.jpg").replace("\\", "/")
+
+                page_src = raw_frame.copy()
+                if eff_side in ("left", "right") and page_src.shape[1] > 1.15 * page_src.shape[0]:
+                    l_raw, r_raw = CZURImageProcessor.split_facing_pages(page_src)
+                    page_src = r_raw if eff_side == "right" else l_raw
 
                 processed = CZURImageProcessor.process_document_image(
-                    raw_frame.copy(),
+                    page_src,
                     color_mode=ColorMode.COLOR_ENHANCED,
-                    remove_fingers=True,
+                    remove_fingers=False,
                     auto_deskew=True,
-                    auto_crop=True
+                    auto_crop=True,
+                    template_config=self.template_config,
                 )
-                cv2.imwrite(out_path, processed if processed is not None else raw_frame)
+                _, buf = cv2.imencode(".jpg", processed if processed is not None else page_src)
+                buf.tofile(out_path)
                 self._display_staged_preview(out_path)
                 return
             except Exception as e:
@@ -1026,14 +1138,20 @@ class PostScanningCorrectionDialog(QDialog):
         page_idx = self.current_selected_idx
         row = page_idx - 1
 
-        reply = QMessageBox.question(
-            self,
-            "Confirm Page Replacement",
-            f"Are you sure you want to replace Page {page_idx} with the newly captured scan?\n\n"
-            "This will update the page in the booklet and re-run OCR validation.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        from .osm_scanner_view import StyledConfirmDialog
+        confirm_dlg = StyledConfirmDialog(
+            title="Confirm Page Replacement",
+            headline=f"Replace Scan #{page_idx} with New Capture?",
+            description=(
+                f"Are you sure you want to replace Page {page_idx} with the newly captured scan?<br>"
+                "This will update the page in the booklet and re-run OCR validation."
+            ),
+            confirm_text="Replace Page",
+            cancel_text="Cancel",
+            is_danger=False,
+            parent=self,
         )
-        if reply != QMessageBox.StandardButton.Yes:
+        if confirm_dlg.exec() != QDialog.DialogCode.Accepted:
             return
 
         new_img_path = self.staged_preview_path
@@ -1104,13 +1222,19 @@ class PostScanningCorrectionDialog(QDialog):
                 self.table_pages.selectRow(r)
                 break
 
-        QMessageBox.information(
-            self, "Page Replaced",
-            f"[OK] Page {page_idx} has been replaced and re-validated!\n\n"
-            f"Detected Page Number: {det_page if det_page is not None else 'None'}\n"
-            f"Status: {seq_res.get('status', 'OK')}\n\n"
-            "You may review other pages, or click 'Confirm & Generate PDF' when finished."
+        from .osm_scanner_view import StyledInfoDialog
+        info_dlg = StyledInfoDialog(
+            title="Page Replaced",
+            headline=f"Page {page_idx} Replaced & Re-Validated",
+            details_html=(
+                f"<b>Detected Page Number:</b> {det_page if det_page is not None else 'None'}<br>"
+                f"<b>Status:</b> {seq_res.get('status', 'OK')}<br><br>"
+                "You may review other pages, or click <b>Confirm &amp; Generate PDF</b> when finished."
+            ),
+            ok_text="OK",
+            parent=self,
         )
+        info_dlg.exec()
 
     def _on_confirm_generate_clicked(self):
         """Displays final confirmation dialog offering Confirm & Generate PDF or Back to Correction."""

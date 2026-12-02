@@ -169,17 +169,81 @@ class PageNumberValidator:
         return None
 
     @classmethod
+    def _extract_boxed_digit_crops(cls, resized_gray: "np.ndarray") -> List["np.ndarray"]:
+        """
+        Extracts clean grayscale digit crops from inside printed rectangular boxes (e.g. '[ 1 ]' or boxed page numbers).
+        Uses 3-level contour hierarchy (outer box ink -> white interior -> digit ink inside) so
+        the enclosing box border is completely stripped without eroding thin digits like '1'.
+        """
+        if resized_gray is None or resized_gray.size == 0 or cv2 is None or np is None:
+            return []
+        try:
+            _, th = cv2.threshold(resized_gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            if cv2.countNonZero(th) < th.size * 0.5:
+                th = cv2.bitwise_not(th)
+            inv = cv2.bitwise_not(th)
+            # Bridge tiny 1-2px gaps in printed box borders on a temporary copy for hierarchy detection only
+            inv_closed = cv2.morphologyEx(inv, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+
+            contours, hier = cv2.findContours(inv_closed, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+            if hier is None:
+                return []
+
+            h_arr = hier[0]
+            hole_to_children: Dict[int, List[Tuple[int, int, int, int]]] = {}
+            for idx, c in enumerate(contours):
+                p1 = int(h_arr[idx][3])
+                if p1 != -1:
+                    p2 = int(h_arr[p1][3])
+                    # Outer enclosing box must be top-level (not nested inside an 8/0/6/9 digit stroke)
+                    if p2 != -1 and int(h_arr[p2][3]) == -1:
+                        cx, cy, cw, ch = cv2.boundingRect(c)
+                        _, _, bw, bh = cv2.boundingRect(contours[p2])
+                        _, _, hw, hh = cv2.boundingRect(contours[p1])
+                        if bw >= 18 and bh >= 14 and hw >= 12 and hh >= 10 and ch >= 6 and cw >= 2:
+                            hole_to_children.setdefault(p1, []).append((cx, cy, cw, ch))
+
+            crops: List["np.ndarray"] = []
+            rh, rw = resized_gray.shape[:2]
+            for hole_idx, child_boxes in hole_to_children.items():
+                hx, hy, hw, hh = cv2.boundingRect(contours[hole_idx])
+                # Clamp strictly inside the white hole interior so outer box border pixels are excluded
+                in_x0 = max(0, hx + 2)
+                in_y0 = max(0, hy + 2)
+                in_x1 = min(rw, hx + hw - 2)
+                in_y1 = min(rh, hy + hh - 2)
+                if in_x1 - in_x0 < 6 or in_y1 - in_y0 < 6:
+                    continue
+
+                min_cx = max(in_x0, min(b[0] for b in child_boxes) - 4)
+                min_cy = max(in_y0, min(b[1] for b in child_boxes) - 4)
+                max_cx = min(in_x1, max(b[0] + b[2] for b in child_boxes) + 4)
+                max_cy = min(in_y1, max(b[1] + b[3] for b in child_boxes) + 4)
+
+                if max_cx - min_cx < 4 or max_cy - min_cy < 6:
+                    continue
+
+                crop = resized_gray[min_cy:max_cy, min_cx:max_cx]
+                scale_d = 48.0 / max(float(crop.shape[0]), 1.0)
+                crop_s = cv2.resize(crop, (0, 0), fx=scale_d, fy=scale_d, interpolation=cv2.INTER_CUBIC)
+                padded = cv2.copyMakeBorder(crop_s, 12, 12, 18, 18, cv2.BORDER_CONSTANT, value=255)
+                crops.append(padded)
+                if len(crops) >= 2:
+                    break
+            return crops
+        except Exception as e:
+            logger.debug(f"Boxed digit extraction error: {e}")
+            return []
+
+    @classmethod
     def preprocess_roi_for_ocr(cls, roi_img: "np.ndarray") -> List["np.ndarray"]:
         """
         Produces high-accuracy preprocessed variants optimized for page number recognition:
         1. Resolution normalization (target digit height ~100-160px with Lanczos/Cubic interpolation)
-        2. Contrast enhancement via CLAHE and Bilateral noise reduction
-        3. Background polarity normalization (ensures dark text on pure white background)
-        4. Otsu binarization and Adaptive Gaussian thresholding
-        5. Frame / box / border morphological suppression (removes [ ], borders, table cell lines)
-        6. Morphological stroke closing (heals faint / dot-matrix broken strokes)
-        7. Connected component isolation of digit contours with generous whitespace padding
-        8. Unsharp mask sharpening
+        2. Inner-box isolated grayscale extraction (removes rectangular frames around boxed digits like [ 1 ])
+        3. Contrast enhancement via CLAHE and Bilateral noise reduction
+        4. Otsu binarization + border/line suppression
+        5. Adaptive Gaussian thresholding
         """
         if roi_img is None or roi_img.size == 0 or cv2 is None or np is None:
             return []
@@ -207,6 +271,10 @@ class PageNumberValidator:
         # Helper: add clean white padding around variant (EasyOCR CRAFT detector needs margin)
         def add_white_pad(img, pad=25):
             return cv2.copyMakeBorder(img, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255)
+
+        # 0. Inner-Box Digit Extraction (prioritize clean borderless digits from printed boxes like [ 1 ])
+        boxed_crops = cls._extract_boxed_digit_crops(resized)
+        variants.extend(boxed_crops)
 
         # 1. CLAHE Contrast Enhanced & Bilateral Noise Reduced (eliminates paper grain while preserving sharp digit edges)
         clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(6, 6))
@@ -657,20 +725,29 @@ class PageNumberValidator:
 
                     for v_idx, variant in enumerate(preprocessed_variants):
                         try:
-                            # Clean allowlist with batching for high-speed parallel character classification
-                            # Include alphabet on primary variants so labels like "Page 5" or "Pg 5" are not distorted into fake digits
-                            results = reader.readtext(
-                                variant,
-                                allowlist='0123456789[]()-/: abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ' if v_idx < 2 else '0123456789[]()-/: ',
-                                text_threshold=0.20,
-                                low_text=0.10,
-                                link_threshold=0.15,
-                                batch_size=8,
-                                canvas_size=600,
-                                mag_ratio=1.0,
-                                paragraph=False,
-                                detail=1
-                            )
+                            # Pre-isolated boxed-digit crops (height ~72px) run direct CRNN recognition
+                            # so narrow strokes like '1' aren't dropped by CRAFT region proposals.
+                            is_pure_digit_crop = (variant.shape[0] <= 85 and variant.shape[1] <= 220)
+                            if is_pure_digit_crop and hasattr(reader, "recognize"):
+                                results = reader.recognize(
+                                    variant,
+                                    allowlist='0123456789',
+                                    detail=1,
+                                )
+                            else:
+                                allow_chars = '0123456789[]()-/: abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ' if v_idx < 2 else '0123456789[]()-/: '
+                                results = reader.readtext(
+                                    variant,
+                                    allowlist=allow_chars,
+                                    text_threshold=0.20,
+                                    low_text=0.10,
+                                    link_threshold=0.15,
+                                    batch_size=8,
+                                    canvas_size=1280,
+                                    mag_ratio=1.5,
+                                    paragraph=False,
+                                    detail=1
+                                )
 
                             for item in results:
                                 bbox, text, conf = item
@@ -862,6 +939,23 @@ class PageNumberValidator:
                         det_page = r_det if (r_det == exp_r) else (l_det or expected_page)
                         raw_text = spread_info.get("raw_text", raw_text)
                         conf = max(conf, float(spread_info.get("confidence", 0.0)))
+                        prev_pages_chk = previous_detected_pages or []
+                        dup_pages = [p for p in (l_det, r_det) if p is not None and p in prev_pages_chk]
+                        if dup_pages:
+                            dup_p = dup_pages[0]
+                            return {
+                                "scan_idx": scan_idx,
+                                "is_skipped": False,
+                                "expected_page": exp_r,
+                                "detected_page": dup_p,
+                                "raw_text": raw_text,
+                                "confidence": conf,
+                                "is_seq_valid": False,
+                                "status": f"✖ Duplicate Page {dup_p}! (Already scanned)",
+                                "seq_error_type": "DUPLICATE",
+                                "details": f"Spread contains Page {dup_p}, which was already captured earlier in this booklet.",
+                                "zone": "spread"
+                            }
                         if pages_per_image == 2:
                             return {
                                 "scan_idx": scan_idx,

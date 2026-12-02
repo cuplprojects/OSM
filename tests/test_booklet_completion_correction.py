@@ -178,6 +178,206 @@ class TestBookletCompletionAndCorrection(unittest.TestCase):
         self.assertIsNotNone(st_item)
         self.assertIn("Replaced", st_item.text())
 
+    def test_auto_rotate_for_template_and_recapture_helper(self):
+        """Verifies CZURImageProcessor.auto_rotate_for_template and capture_frame_for_correction with auto_rotate enabled."""
+        from types import SimpleNamespace
+        from czur_app.czur_image_processor import CZURImageProcessor
+        from czur_app.ui.main_window import MainWindow
+
+        img = np.ones((800, 600, 3), dtype=np.uint8) * 245
+        tpl = {"template_name": "T", "has_barcode": True, "barcode_position": "top-right"}
+        rotated = CZURImageProcessor.auto_rotate_for_template(img, tpl, target_page_num=2)
+        self.assertIsNotNone(rotated)
+        self.assertEqual(rotated.shape[2], 3)
+
+        # Call MainWindow.capture_frame_for_correction via a lightweight dummy self
+        dummy_win = SimpleNamespace(
+            has_active_camera=lambda: True,
+            last_frame_raw=img,
+            osm_view=self.osm_view,
+            auto_rotate_template=True,
+            doc_manager=self.dm,
+            default_color_mode="color_enhanced",
+            scan_orientation="auto",
+            play_scan_beep=lambda: None,
+            open_sidebar=lambda: None,
+        )
+        proc_path, raw_out, status = MainWindow.capture_frame_for_correction(dummy_win, target_page_num=2)
+        self.assertEqual(status, "OK")
+        self.assertIsNotNone(proc_path)
+        self.assertTrue(os.path.exists(proc_path))
+        self.assertIsNotNone(raw_out)
+
+    def test_book_mode_recapture_splits_right_half_and_preserves_side(self):
+        """Verifies Book Mode recapture splits landscape spread into Left or Right half matching _right.jpg."""
+        from types import SimpleNamespace
+        from czur_app.ui.main_window import MainWindow
+
+        # Create synthetic 1600x900 2-page spread: left half white, right half has dark content box
+        spread = np.full((900, 1600, 3), 245, dtype=np.uint8)
+        cv2.putText(spread, "LEFT", (250, 450), cv2.FONT_HERSHEY_SIMPLEX, 3.0, (180, 180, 180), 4)
+        cv2.rectangle(spread, (900, 120), (1500, 800), (20, 20, 20), 4)
+        cv2.putText(spread, "RIGHT PAGE 1", (960, 450), cv2.FONT_HERSHEY_SIMPLEX, 2.0, (10, 10, 10), 4)
+
+        right_file = os.path.join(self.test_dir, "proc_20261202_121548_994_right.jpg").replace("\\", "/")
+        cv2.imwrite(right_file, spread[:, 800:])
+
+        dlg = PostScanningCorrectionDialog(
+            live_booklet_images=[self.page_paths[0], right_file],
+            live_detected_pages=[None, 3],
+            live_sequence_errors=[{"scan_idx": 2, "exp_page": 1, "det_page": 3, "status": "Mismatch"}],
+            template_config={"skip_pages": 1, "total_pages": 4, "pages_per_image": 2, "page_layout": "facing_spread"},
+            barcode_config={},
+            candidate_barcode="BOOKLET_TEST",
+            parent=self.osm_view,
+        )
+        self.assertEqual(dlg._get_effective_recapture_side(2), "right")
+        dlg.close()
+
+        dummy_win = SimpleNamespace(
+            has_active_camera=lambda: True,
+            last_frame_raw=spread,
+            osm_view=self.osm_view,
+            auto_rotate_template=False,
+            doc_manager=self.dm,
+            default_color_mode="color_enhanced",
+            scan_orientation="auto",
+            combo_scan_mode=SimpleNamespace(currentData=lambda: "book"),
+            play_scan_beep=lambda: None,
+            open_sidebar=lambda: None,
+        )
+        proc_path, raw_out, status = MainWindow.capture_frame_for_correction(
+            dummy_win, target_page_num=2, target_side="right"
+        )
+        self.assertEqual(status, "OK")
+        self.assertIsNotNone(raw_out)
+        self.assertEqual(raw_out.shape[1], 800)  # Split strictly to right half width (1600 // 2)
+        self.assertIn("_right_", proc_path)
+
+    def test_boxed_page_number_one_detected_accurately(self):
+        """Verifies boxed '[ 1 ]' page number inside horizontal lines is read as 1 (not None or 3)."""
+        img = np.full((1080, 760, 3), 248, dtype=np.uint8)
+        for y in range(100, 1020, 36):
+            cv2.line(img, (30, y), (730, y), (190, 170, 140), 1)
+        cv2.rectangle(img, (362, 1002), (398, 1028), (20, 20, 20), 2)
+        cv2.putText(img, "1", (373, 1022), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (15, 15, 15), 2)
+
+        res = PageNumberValidator.read_page_number_from_image(img, expected_page=None)
+        self.assertTrue(res["success"])
+        self.assertEqual(res["page_number"], 1)
+
+    def test_cover_skip_keeps_live_detected_pages_index_aligned(self):
+        """
+        Regression test: Skipped cover pages (Scan #1, #2) must NOT shift subsequent detected
+        page numbers (Page 1, 2, 3) into wrong scan slots in PostScanningCorrectionDialog.
+        """
+        self.osm_view._reset_live_booklet(keep_session_active=True)
+        self.osm_view._live_session_active = True
+        self.osm_view.validate_active_configuration = lambda: (True, "")
+        self.osm_view._get_active_template_config = lambda: {
+            "template_name": "Cover 2 + 3 Pages",
+            "total_pages": 5,
+            "skip_pages": 2,
+            "has_barcode": False,
+            "has_page_number": True,
+        }
+        self.osm_view._append_page_to_live_pdf = lambda *args, **kwargs: None
+
+        # Simulate 5 scans added (2 covers + pages 1, 2, 3)
+        paths = [self.page_paths[0], self.page_paths[1], self.page_paths[2], self.page_paths[3], self.replacement_path]
+        for idx, p in enumerate(paths):
+            self.osm_view.live_booklet_images.append(p)
+            self.osm_view.live_detected_pages.append(None)
+            self.osm_view.table_live_pages.insertRow(idx)
+
+        # Simulated OCR results arriving (2 skipped covers + valid pages 1, 2, 3)
+        self.osm_view._on_live_page_analyzed({"row": 0, "scan_idx": 1, "det_page": None, "exp_page": None, "raw_text": "[Cover Page 1]", "conf": 1.0, "status": "COVER_PAGE", "is_seq_valid": True, "seq_error_type": None, "is_skipped": True, "total_exp": 5, "image_path": paths[0]})
+        self.osm_view._on_live_page_analyzed({"row": 1, "scan_idx": 2, "det_page": None, "exp_page": None, "raw_text": "[Cover Page 2]", "conf": 1.0, "status": "COVER_PAGE", "is_seq_valid": True, "seq_error_type": None, "is_skipped": True, "total_exp": 5, "image_path": paths[1]})
+        self.osm_view._on_live_page_analyzed({"row": 2, "scan_idx": 3, "det_page": 1, "exp_page": 1, "raw_text": "1", "conf": 0.99, "status": "OK", "is_seq_valid": True, "seq_error_type": None, "is_skipped": False, "total_exp": 5, "image_path": paths[2]})
+        self.osm_view._on_live_page_analyzed({"row": 3, "scan_idx": 4, "det_page": 2, "exp_page": 2, "raw_text": "2", "conf": 0.99, "status": "OK", "is_seq_valid": True, "seq_error_type": None, "is_skipped": False, "total_exp": 5, "image_path": paths[3]})
+        self.osm_view._on_live_page_analyzed({"row": 4, "scan_idx": 5, "det_page": 3, "exp_page": 3, "raw_text": "3", "conf": 0.99, "status": "OK", "is_seq_valid": True, "seq_error_type": None, "is_skipped": False, "total_exp": 5, "image_path": paths[4]})
+
+        self.assertEqual(self.osm_view.live_detected_pages, [None, None, 1, 2, 3])
+
+        dlg = PostScanningCorrectionDialog(
+            live_booklet_images=self.osm_view.live_booklet_images,
+            live_detected_pages=self.osm_view.live_detected_pages,
+            live_sequence_errors=self.osm_view.live_sequence_errors,
+            template_config={"skip_pages": 2, "total_pages": 5},
+            barcode_config={},
+            candidate_barcode="TEST_ALIGN",
+            parent=self.osm_view,
+        )
+        try:
+            cats = [r["category"] for r in dlg.page_records]
+            dets = [r["detected_page"] for r in dlg.page_records]
+            self.assertEqual(cats, ["VALID", "VALID", "VALID", "VALID", "VALID"])
+            self.assertEqual(dets, [None, None, 1, 2, 3])
+        finally:
+            dlg.close()
+
+    def test_gallery_and_sidebar_cleared_when_booklet_pdf_created(self):
+        """Verifies finalizing a booklet PDF clears doc_manager.pages, gallery, sidebar list, and renders StyledInfoDialog cleanly."""
+        from czur_app.ui.main_window import MainWindow
+        from czur_app.ui.osm_scanner_view import StyledInfoDialog
+
+        win = MainWindow()
+        try:
+            win.doc_manager = self.dm
+            win.osm_view.doc_manager = self.dm
+            win.gallery_view.doc_manager = self.dm
+            win.osm_view._suppress_dialogs = True
+            win.osm_view._live_session_active = True
+            win.osm_view._live_session_pdf_path = os.path.join(self.test_dir, "draft_clear_test.pdf").replace("\\", "/")
+            win.osm_view._live_session_pdf_dir = self.test_dir
+            win.osm_view.validate_active_configuration = lambda: (True, "")
+            win.osm_view._get_active_template_config = lambda: {
+                "template_name": "Clear Test",
+                "total_pages": 2,
+                "skip_pages": 0,
+                "has_barcode": False,
+                "has_page_number": False,
+            }
+            win.osm_view._get_ocr_validation_mode = lambda: "off"
+            win.osm_view._append_page_to_live_pdf = lambda *args, **kwargs: None
+
+            # Add 2 scanned pages into doc_manager + sidebar + gallery + live booklet
+            img = np.full((600, 400, 3), 245, dtype=np.uint8)
+            pages = win.doc_manager.add_scanned_image(img.copy(), auto_deskew=False, auto_crop=False)
+            pages += win.doc_manager.add_scanned_image(img.copy(), auto_deskew=False, auto_crop=False)
+            for p in pages:
+                win.osm_view.on_live_scan_page_added(p.processed_path or p.raw_path)
+            win.gallery_view.refresh_gallery()
+            win.refresh_sidebar_pages()
+            win._last_scanned_frame_fingerprint = np.zeros((240, 320), dtype=np.uint8)
+
+            self.assertEqual(len(win.doc_manager.pages), 2)
+            self.assertEqual(win.sidebar_page_list.count(), 2)
+            self.assertEqual(win.gallery_view.thumb_list.count(), 2)
+
+            # Finalize booklet PDF
+            win.osm_view._compile_live_booklet(show_dialog=False)
+
+            # Gallery, sidebar, doc_manager, and duplicate fingerprint must all be cleared for the next booklet
+            self.assertEqual(len(win.osm_view.live_booklet_images), 0)
+            self.assertEqual(len(win.doc_manager.pages), 0)
+            self.assertEqual(win.sidebar_page_list.count(), 0)
+            self.assertEqual(win.gallery_view.thumb_list.count(), 0)
+            self.assertIsNone(win._last_scanned_frame_fingerprint)
+            self.assertTrue(win.osm_view._live_session_active)
+
+            # Verify StyledInfoDialog expands cleanly for multi-line PDF summary without clipping
+            info = StyledInfoDialog(
+                "PDF Created",
+                "Booklet PDF Successfully Finalized!",
+                "<b>File:</b> OSM/1/1/copies/TEST.pdf<br><b>Pages:</b> 34<br><b>Barcode:</b> TEST<br>Line 4<br>Line 5",
+                parent=win,
+            )
+            self.assertGreaterEqual(info.height(), 230)
+            info.close()
+        finally:
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

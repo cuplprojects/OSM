@@ -365,7 +365,7 @@ class SettingsWidget(QWidget):
         trig_layout = QVBoxLayout(grp_trigger)
 
         self.chk_auto_page_turn = QCheckBox("Enable Automatic Page-Turn Detection (Hands-Free)")
-        self.chk_auto_page_turn.setChecked(True)
+        self.chk_auto_page_turn.setChecked(False)
         trig_layout.addWidget(self.chk_auto_page_turn)
 
         h_timer = QHBoxLayout()

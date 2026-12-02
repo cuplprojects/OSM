@@ -43,6 +43,68 @@ class CZURImageProcessor:
     Image enhancement and book scanning processor with brightness measurement
     and template-driven automatic orientation correction.
     """
+    _enhance_lut_cache: Dict[Tuple[bool, bool], Tuple[Any, Any, Any]] = {}
+    _flatten_map_cache: Dict[Tuple[int, int, float], Tuple[Any, Any]] = {}
+    _cache_lock = threading.Lock()
+
+    @classmethod
+    def _get_enhance_luts(cls, gentle_mode: bool, boost_color: bool):
+        """Returns cached uint8 LUTs for fast SIMD HSV tone mapping."""
+        key = (bool(gentle_mode), bool(boost_color))
+        with cls._cache_lock:
+            cached = cls._enhance_lut_cache.get(key)
+            if cached is not None:
+                return cached
+
+            v_hi = 200.0 if not gentle_mode else 212.0
+            v_lo = 155.0 if not gentle_mode else 170.0
+            power = 1.30 if not gentle_mode else 1.18
+            v_arr = np.arange(256, dtype=np.float32)
+
+            v_lut = v_arr.copy()
+            v_lut[int(v_hi):] = 255.0
+            t = np.clip((v_arr - v_lo) / max(1.0, (v_hi - v_lo)), 0.0, 1.0)
+            ts = t * t * (3.0 - 2.0 * t)
+            trans_idx = (v_arr >= v_lo) & (v_arr < v_hi)
+            v_lut[trans_idx] = v_arr[trans_idx] + ts[trans_idx] * (255.0 - v_arr[trans_idx])
+            v_lut[:135] = np.clip((v_arr[:135] / 135.0) ** power * 120.0, 0, 255)
+
+            s_scale_lut = np.full(256, 255, dtype=np.uint8)
+            s_scale_lut[trans_idx] = np.clip((1.0 - ts[trans_idx] * 0.90) * 255.0, 0, 255).astype(np.uint8)
+
+            s_ink_lut = np.clip(
+                np.arange(256, dtype=np.float32) * (1.10 if boost_color else 1.0), 0, 255
+            ).astype(np.uint8)
+
+            res = (np.clip(v_lut, 0, 255).astype(np.uint8), s_scale_lut, s_ink_lut)
+            cls._enhance_lut_cache[key] = res
+            return res
+
+    @classmethod
+    def _get_flatten_maps(cls, h: int, w: int, curve_factor: float = 0.08):
+        """Returns cached fixed-point (CV_16SC2) cylindrical dewarping remap tables."""
+        key = (h, w, float(curve_factor))
+        with cls._cache_lock:
+            cached = cls._flatten_map_cache.get(key)
+            if cached is not None:
+                return cached
+
+        mid_x = float(w) / 2.0
+        x_indices = np.arange(w, dtype=np.float32)
+        norm_x = (x_indices - mid_x) / mid_x
+        dy_row = (curve_factor * (1.0 - norm_x * norm_x) * (float(h) * 0.08) * 0.5).astype(np.float32)
+        y_indices = np.arange(h, dtype=np.float32)
+        direction_col = np.where(y_indices < float(h) / 2.0, 1.0, -1.0).astype(np.float32)
+
+        map_x = np.broadcast_to(x_indices[None, :], (h, w))
+        map_y = np.clip(y_indices[:, None] + direction_col[:, None] * dy_row[None, :], 0.0, float(h - 1)).astype(np.float32)
+        map1, map2 = cv2.convertMaps(map_x, map_y, cv2.CV_16SC2)
+
+        with cls._cache_lock:
+            if len(cls._flatten_map_cache) >= 12:
+                cls._flatten_map_cache.pop(next(iter(cls._flatten_map_cache)))
+            cls._flatten_map_cache[key] = (map1, map2)
+        return map1, map2
 
     @staticmethod
     def calculate_brightness(img: "np.ndarray") -> float:
@@ -298,6 +360,21 @@ class CZURImageProcessor:
         return img, 0
 
     @staticmethod
+    def auto_rotate_for_template(
+        img: "np.ndarray",
+        template_config: Optional[Dict[str, Any]] = None,
+        target_page_num: Optional[int] = None,
+        default_canvas_size: Tuple[int, int] = (2400, 3200),
+    ) -> "np.ndarray":
+        """Convenience wrapper aligning image orientation to the template and returning the image."""
+        oriented, _ = CZURImageProcessor.auto_rotate_by_template(
+            img,
+            template_config=template_config,
+            default_canvas_size=default_canvas_size,
+        )
+        return oriented
+
+    @staticmethod
     def enforce_orientation(img: "np.ndarray", orientation: str = "auto") -> "np.ndarray":
         """
         Adjusts image orientation to match target orientation ('portrait', 'landscape', or 'auto').
@@ -433,88 +510,97 @@ class CZURImageProcessor:
 
         h, w = img.shape[:2]
 
-        # Multi-scale acceleration: compute background on downsampled proxy (<30ms)
-        scale = 640.0 / max(h, w) if max(h, w) > 640 else 1.0
-        if scale < 1.0:
-            small = cv2.resize(img, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        # Multi-scale acceleration: stride + 400px proxy keeps low-frequency illumination estimation <5ms
+        max_dim = max(h, w)
+        if max_dim > 800:
+            step = max(1, max_dim // 800)
+            img_sub = img[::step, ::step]
         else:
-            small = img.copy()
+            img_sub = img
+
+        sh_s, sw_s = img_sub.shape[:2]
+        scale = 400.0 / max(sh_s, sw_s) if max(sh_s, sw_s) > 400 else 1.0
+        if scale < 1.0:
+            small = cv2.resize(img_sub, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        else:
+            small = img_sub.copy()
 
         # Protect flat synthetic frames / uniform calibration textures
         if float(np.std(small)) < 4.0:
             return img
 
         sh, sw = small.shape[:2]
-        # 1. Multi-channel illumination estimation (cancels chromatic lighting gradients like amber/yellow desk reflection)
-        k_size = max(25, (min(sh, sw) // 16) | 1)
+        min_sm = max(3, min(sh, sw))
+        # 1. Multi-channel illumination estimation in one 3-channel SIMD pass
+        k_size = max(15, (min_sm // 16) | 1)
+        if k_size >= min_sm:
+            k_size = max(3, (min_sm - 1) | 1)
         kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (k_size, k_size))
-        
-        bg_channels = []
-        for ch in cv2.split(small):
-            dilated = cv2.dilate(ch, kernel)
-            bg_sm = cv2.medianBlur(dilated, 21)
-            bg_sm = cv2.GaussianBlur(bg_sm, (25, 25), 0)
-            bg_f = cv2.resize(bg_sm, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32)
-            bg_channels.append(np.maximum(bg_f, 25.0))
+        k_med = min(13, max(3, (min_sm - 1) | 1))
+        k_blur = min(15, max(3, (min_sm - 1) | 1))
 
-        # Divide per channel to completely eliminate warm/yellow ambient lighting casts & shadows
-        norm_channels = []
-        channels = cv2.split(img)
-        for i in range(3):
-            norm_ch = cv2.divide(channels[i].astype(np.float32), bg_channels[i], scale=255.0)
-            norm_channels.append(np.clip(norm_ch, 0, 255).astype(np.uint8))
-        norm = cv2.merge(norm_channels)
+        bg_sm = cv2.dilate(small, kernel)
+        bg_sm = cv2.medianBlur(bg_sm, k_med)
+        bg_sm = cv2.GaussianBlur(bg_sm, (k_blur, k_blur), 0)
+        np.maximum(bg_sm, 25, out=bg_sm)
+        bg_full = cv2.resize(bg_sm, (w, h), interpolation=cv2.INTER_LINEAR)
 
-        # 2. Dynamic tone mapping in HSV: whiten paper & neutralize any residual warm/orange paper stain
-        hsv = cv2.cvtColor(norm, cv2.COLOR_BGR2HSV).astype(np.float32)
+        # Divide directly in uint8 3-channel SIMD to neutralize ambient casts & shadows
+        norm = cv2.divide(img, bg_full, scale=255.0, dtype=cv2.CV_8U)
+
+        # 2. Fast SIMD LUT tone mapping in uint8 HSV (avoids 4x float32 conversion & boolean scatter)
+        v_lut, s_scale_lut, s_ink_lut = CZURImageProcessor._get_enhance_luts(gentle_mode, boost_color)
+        hsv = cv2.cvtColor(norm, cv2.COLOR_BGR2HSV)
         h_c, s_c, v_c = cv2.split(hsv)
 
-        # Neutralize warm ambient tint/shadows (Hue 8 to 38: orange/yellow/amber) on paper
-        # Real exam booklet ink is Pink/Red (H < 8 or H > 145), Blue (H 90-135), or Stamp Purple.
-        # Light orange/yellow (H 8-38, V >= 135) is 100% paper discoloration / warm lamp reflection.
-        warm_paper = (h_c >= 8) & (h_c <= 38) & (v_c >= 135)
-        s_c[warm_paper] = 0.0
-        v_c[warm_paper] = 255.0
+        v_hi = 200 if not gentle_mode else 212
+        v_lo = 155 if not gentle_mode else 170
+        s_th = 60 if not gentle_mode else 45
 
-        # Clean paper background whitening:
-        # High-luminance paper background is mapped to pure 255 white
-        v_thresh_high = 200.0 if not gentle_mode else 212.0
-        v_thresh_low = 155.0 if not gentle_mode else 170.0
-        s_thresh = 60.0 if not gentle_mode else 45.0
+        # Identify warm amber/yellow paper discoloration, pure paper, transition zone, and dark text
+        mask_warm = cv2.inRange(hsv, (8, 0, 135), (38, 255, 255))
+        mask_low_s = cv2.compare(s_c, s_th, cv2.CMP_LT)
+        mask_pure = cv2.bitwise_and(mask_low_s, cv2.compare(v_c, v_hi, cv2.CMP_GE))
+        mask_trans = cv2.bitwise_and(mask_low_s, cv2.inRange(v_c, v_lo, v_hi - 1))
+        mask_dark_mid_s = cv2.inRange(hsv, (0, s_th, 0), (180, 74, 134))
+        mask_v_map = cv2.bitwise_or(mask_low_s, mask_dark_mid_s)
 
-        paper_pure = (v_c >= v_thresh_high) & (s_c < s_thresh)
-        v_c[paper_pure] = 255.0
-        s_c[paper_pure] = 0.0
+        v_mapped = cv2.LUT(v_c, v_lut)
+        s_scale = cv2.LUT(v_c, s_scale_lut)
 
-        # Smooth transition zone for shaded paper
-        paper_trans = (v_c >= v_thresh_low) & (v_c < v_thresh_high) & (s_c < s_thresh)
-        t = (v_c[paper_trans] - v_thresh_low) / max(1.0, (v_thresh_high - v_thresh_low))
-        t_smooth = t * t * (3.0 - 2.0 * t)
-        v_c[paper_trans] = v_c[paper_trans] + t_smooth * (255.0 - v_c[paper_trans])
-        s_c[paper_trans] = s_c[paper_trans] * (1.0 - t_smooth * 0.90)
-
-        # Text & Line contrast deepening:
-        dark_text = (v_c < 135) & (s_c < 75)
-        power = 1.30 if not gentle_mode else 1.18
-        v_c[dark_text] = np.clip((v_c[dark_text] / 135.0) ** power * 120.0, 0, 255)
-
-        # Authentic ink protection: Pink/Red (H < 8 or H > 145), Blue (H 90-135), Purple (H 135-160), Green (H 40-85)
-        is_ink_hue = (h_c < 8) | (h_c >= 40)
-        colored_ink = is_ink_hue & ((s_c >= 45) | ((s_c >= 25) & (v_c < 195)))
+        # Authentic ink saturation boost (only when boost_color=True)
         if boost_color:
-            s_c[colored_ink] = np.clip(s_c[colored_ink] * 1.10, 0, 255)
+            s_ink = cv2.LUT(s_c, s_ink_lut)
+            mask_ink_h = cv2.bitwise_or(cv2.compare(h_c, 8, cv2.CMP_LT), cv2.compare(h_c, 40, cv2.CMP_GE))
+            mask_ink_s = cv2.bitwise_or(
+                cv2.compare(s_c, 45, cv2.CMP_GE),
+                cv2.bitwise_and(cv2.compare(s_c, 25, cv2.CMP_GE), cv2.compare(v_c, 195, cv2.CMP_LT))
+            )
+            mask_ink = cv2.bitwise_and(mask_ink_h, mask_ink_s)
+            cv2.copyTo(s_ink, mask_ink, s_c)
 
-        clean_hsv = cv2.merge([h_c, s_c, v_c])
-        clean = cv2.cvtColor(np.clip(clean_hsv, 0, 255).astype(np.uint8), cv2.COLOR_HSV2BGR)
+        # Smooth transition saturation attenuation on near-white shaded paper
+        s_att = cv2.multiply(s_c, s_scale, scale=1.0 / 255.0)
+        cv2.copyTo(s_att, mask_trans, s_c)
 
-        # 3. High-clarity unsharp masking: crisp edges, bold readable text, sharp OMR bubbles
+        # Apply dark-stroke deepening + paper transition + pure paper V mapping
+        cv2.copyTo(v_mapped, mask_v_map, v_c)
+
+        # Force pure paper and warm amber stains to pristine 255 white / 0 saturation
+        mask_pure_or_warm = cv2.bitwise_or(mask_pure, mask_warm)
+        cv2.bitwise_or(v_c, mask_pure_or_warm, dst=v_c)
+        cv2.bitwise_and(s_c, cv2.bitwise_not(mask_pure_or_warm), dst=s_c)
+
+        clean = cv2.cvtColor(cv2.merge([h_c, s_c, v_c]), cv2.COLOR_HSV2BGR)
+
+        # 3. High-clarity unsharp masking (cv2.addWeighted saturates uint8 natively)
         if sharpen:
             amount = 1.40 if not gentle_mode else 1.25
             sigma = 1.3 if not gentle_mode else 1.0
             blurred = cv2.GaussianBlur(clean, (0, 0), sigmaX=sigma)
             clean = cv2.addWeighted(clean, amount, blurred, 1.0 - amount, 0)
 
-        return np.clip(clean, 0, 255).astype(np.uint8)
+        return clean
 
     @staticmethod
     def apply_color_filter(img: "np.ndarray", mode: str) -> "np.ndarray":
@@ -669,27 +755,16 @@ class CZURImageProcessor:
     @staticmethod
     def flatten_book_curve(img: "np.ndarray") -> "np.ndarray":
         """
-        Cylindrical book dewarping using vectorized surface curve estimation.
+        Cylindrical book dewarping using cached fixed-point remap tables.
         """
+        if img is None or img.size == 0 or cv2 is None or np is None:
+            return img
         h, w = img.shape[:2]
-        mid_x = float(w) / 2.0
-        curve_factor = 0.08
+        if h < 2 or w < 2:
+            return img
 
-        # Vectorized coordinate grid calculation (1000x faster than pure Python loops)
-        x_indices = np.arange(w, dtype=np.float32)
-        y_indices = np.arange(h, dtype=np.float32)
-        grid_x, grid_y = np.meshgrid(x_indices, y_indices)
-
-        norm_x = (grid_x - mid_x) / mid_x
-        dy = curve_factor * (1.0 - norm_x * norm_x) * (float(h) * 0.08)
-        direction = np.where(grid_y < float(h) / 2.0, 1.0, -1.0).astype(np.float32)
-        src_y = grid_y + dy * direction * 0.5
-
-        map_x = grid_x.astype(np.float32)
-        map_y = np.clip(src_y, 0, float(h - 1)).astype(np.float32)
-
-        dewarped = cv2.remap(img, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-        return dewarped
+        map1, map2 = CZURImageProcessor._get_flatten_maps(h, w, curve_factor=0.08)
+        return cv2.remap(img, map1, map2, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
     # -------------------------------------------------------------
     # Auto Deskew
@@ -1052,6 +1127,44 @@ class CZURImageProcessor:
         diff = cv2.absdiff(gray1, gray2)
         non_zero_ratio = np.count_nonzero(diff > 30) / float(gray1.size)
         return non_zero_ratio > threshold
+
+
+    @staticmethod
+    def compute_frame_fingerprint(frame: "np.ndarray") -> Optional["np.ndarray"]:
+        """Computes a lightweight blurred grayscale fingerprint for duplicate-scan detection."""
+        if frame is None or cv2 is None or np is None:
+            return None
+        try:
+            small = cv2.resize(frame, (320, 240))
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            return cv2.GaussianBlur(gray, (3, 3), 0)
+        except Exception:
+            return None
+
+    @staticmethod
+    def is_duplicate_scan_frame(
+        curr_frame: "np.ndarray",
+        prev_fingerprint: Optional["np.ndarray"],
+        change_threshold: float = 0.02,
+        diff_threshold: int = 25,
+    ) -> Tuple[bool, float]:
+        """
+        Detects whether curr_frame depicts the same untouched page as prev_fingerprint.
+        Returns (is_duplicate, change_ratio).
+        """
+        if curr_frame is None or prev_fingerprint is None or cv2 is None or np is None:
+            return False, 1.0
+        curr_fp = CZURImageProcessor.compute_frame_fingerprint(curr_frame)
+        if curr_fp is None or curr_fp.shape != prev_fingerprint.shape:
+            return False, 1.0
+
+        mean_delta = float(np.mean(curr_fp)) - float(np.mean(prev_fingerprint))
+        clamped_delta = max(-20.0, min(20.0, mean_delta))
+        adj_curr = np.clip(curr_fp.astype(np.int16) - int(round(clamped_delta)), 0, 255).astype(np.uint8)
+
+        page_diff = cv2.absdiff(adj_curr, prev_fingerprint)
+        change_ratio = float(np.count_nonzero(page_diff > diff_threshold)) / float(curr_fp.size)
+        return (change_ratio < change_threshold), change_ratio
 
 
 class PageTurnDetector:

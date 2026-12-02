@@ -1432,8 +1432,11 @@ class DatabaseManager:
 
             proj_paper_id = data.get("project_paper_id") or data.get("ProjectPaperId") or data.get("paper_id") or data.get("PaperId")
             
-            raw_out = (data.get("output_folder") or "").strip()
-            db_output_folder = self.format_relative_db_path(raw_out) if raw_out else f"OSM/{project_id}/{proj_paper_id}/copies"
+            raw_out = (data.get("output_folder") or "").strip().replace("\\", "/").rstrip("/")
+            if raw_out.startswith("//"):
+                import re as _re
+                raw_out = "//" + _re.sub(r"/+", "/", raw_out[2:])
+            db_output_folder = raw_out if raw_out else f"OSM/{project_id}/{proj_paper_id}/copies"
             ocr_mode = data.get("ocr_validation_mode")
             if not ocr_mode:
                 ocr_mode = "on_scan" if data.get("enable_ocr_validation", True) else "off"
@@ -1498,7 +1501,9 @@ class DatabaseManager:
             return "OSM"
         if lower_norm.startswith("osm/"):
             return "OSM/" + norm[4:].lstrip("/")
-        return norm.lstrip("/")
+        if norm.startswith("//") or norm.startswith("/"):
+            return norm
+        return norm
 
     def _resolve_project_paper_id(self, candidate_id: Any = None, project_id: Any = None) -> int:
         """

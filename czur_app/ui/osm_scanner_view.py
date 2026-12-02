@@ -272,14 +272,9 @@ class DirectPDFWorker(QThread):
                 else:
                     error_messages.append(f"{b_name}: {msg}")
 
-            norm_out = self.output_folder.replace("\\", "/").rstrip("/")
-            expected_suffix = f"/{self.project_id}/{self.paper_id}/copies"
-            if norm_out.endswith(expected_suffix) or norm_out.endswith("/copies"):
-                target_out = norm_out
-            else:
-                target_out = os.path.join(
-                    self.output_folder, str(self.project_id), str(self.paper_id or 1), "copies"
-                ).replace("\\", "/")
+            target_out = OSMScannerView._resolve_pdf_output_dir(
+                self.output_folder, self.project_id, self.paper_id or 1
+            )
 
             self.finished.emit(success_count, error_messages, target_out, self.template_config)
         except Exception as e:
@@ -303,7 +298,7 @@ class StyledConfirmDialog(QDialog):
     ):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.setFixedSize(480, 195)
+        self.setMinimumSize(480, 195)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
         self.setStyleSheet("""
             QDialog {
@@ -395,6 +390,104 @@ class StyledConfirmDialog(QDialog):
         btn_row.addWidget(btn_confirm)
 
         layout.addLayout(btn_row)
+        self.adjustSize()
+        self.resize(480, max(195, self.sizeHint().height()))
+
+
+class StyledInfoDialog(QDialog):
+    """
+    Modern styled information/summary dialog with crisp SVG header and full-height
+    word-wrapped details that never clip multi-line paths or metadata.
+    """
+    def __init__(
+        self,
+        title: str,
+        headline: str,
+        details_html: str,
+        ok_text: str = "OK",
+        is_error: bool = False,
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self.setObjectName("styledInfoDialog")
+        self.setWindowTitle(title)
+        self.setMinimumWidth(540)
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+        self.setStyleSheet("""
+            QDialog#styledInfoDialog {
+                background-color: #ffffff;
+                border: 1px solid #e2e8f0;
+                border-radius: 8px;
+            }
+            QDialog#styledInfoDialog QLabel {
+                background: transparent;
+            }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 20)
+        layout.setSpacing(14)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(14)
+
+        icon_lbl = QLabel()
+        icon_svg = SVG_AUDIT if is_error else SVG_SHIELD_CHECK
+        icon_color = "#dc2626" if is_error else "#0f766e"
+        icon_lbl.setPixmap(get_svg_icon(icon_svg, icon_color, 34).pixmap(34, 34))
+        icon_lbl.setFixedSize(38, 38)
+        icon_lbl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+        hdr.addWidget(icon_lbl)
+
+        lbl_head = QLabel(headline)
+        lbl_head.setWordWrap(True)
+        lbl_head.setStyleSheet("color: #0f172a; font-size: 16px; font-weight: 700;")
+        hdr.addWidget(lbl_head, 1)
+        layout.addLayout(hdr)
+
+        details_frame = QFrame()
+        details_frame.setStyleSheet(
+            "QFrame { background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; }"
+        )
+        df_layout = QVBoxLayout(details_frame)
+        df_layout.setContentsMargins(14, 12, 14, 12)
+
+        lbl_details = QLabel(details_html)
+        lbl_details.setWordWrap(True)
+        lbl_details.setTextFormat(Qt.TextFormat.RichText)
+        lbl_details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        lbl_details.setStyleSheet("color: #334155; font-size: 12.5px; line-height: 1.5; border: none;")
+        df_layout.addWidget(lbl_details)
+        layout.addWidget(details_frame)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        btn_ok = QPushButton(ok_text)
+        btn_ok.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_ok.setDefault(True)
+        btn_bg = "#dc2626" if is_error else "#0f766e"
+        btn_hover = "#b91c1c" if is_error else "#065f46"
+        btn_ok.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {btn_bg};
+                color: #ffffff;
+                font-weight: 700;
+                font-size: 12.5px;
+                padding: 8px 26px;
+                border-radius: 6px;
+                border: none;
+                min-width: 110px;
+            }}
+            QPushButton:hover {{
+                background-color: {btn_hover};
+            }}
+        """)
+        btn_ok.clicked.connect(self.accept)
+        btn_row.addWidget(btn_ok)
+        layout.addLayout(btn_row)
+
+        self.adjustSize()
+        self.resize(max(540, self.sizeHint().width()), max(230, self.sizeHint().height()))
 
 
 class PDFProcessingLoaderDialog(QDialog):
@@ -4950,11 +5043,11 @@ class OSMScannerView(QWidget):
             # Col 5: Output Directory
             curr_pp = p.get("ProjectPaperId") or p.get("PaperId") or 1
             default_p_out = f"OSM/{p_id}/{curr_pp}/copies"
-            raw_out = str(p.get("output_folder") or "")
+            raw_out = self._normalize_output_folder(p.get("output_folder") or "")
             if not raw_out or "server/osm" in raw_out.lower():
                 out_folder = default_p_out
             else:
-                out_folder = self.db.format_relative_db_path(raw_out)
+                out_folder = raw_out
             item_out = QTableWidgetItem(out_folder)
             item_out.setToolTip(out_folder)
             self.table_projects.setItem(row, 5, item_out)
@@ -5114,27 +5207,46 @@ class OSMScannerView(QWidget):
         if hasattr(self, "project_stack"):
             self.project_stack.setCurrentIndex(0)
 
+    @staticmethod
+    def _normalize_output_folder(path_str: str) -> str:
+        """Normalizes directory slashes while preserving UNC (//server/share), drive, and root prefixes."""
+        if not path_str:
+            return ""
+        norm = str(path_str).strip().replace("\\", "/").rstrip("/")
+        if norm.startswith("//"):
+            return "//" + re.sub(r"/+", "/", norm[2:])
+        return re.sub(r"/+", "/", norm)
+
+    @classmethod
+    def _resolve_pdf_output_dir(cls, out_dir: str, proj_id: Any, p_paper_id: Any) -> str:
+        """Resolves final directory where booklet PDFs are saved without stripping UNC or drive prefixes."""
+        norm_out = cls._normalize_output_folder(out_dir) or "OSM"
+        if "server/osm" in norm_out.lower():
+            norm_out = "OSM"
+        expected_suffix = f"/{proj_id}/{p_paper_id}/copies"
+        if norm_out.endswith(expected_suffix) or norm_out.lower().endswith("/copies"):
+            return norm_out
+        return f"{norm_out}/{proj_id}/{p_paper_id}/copies"
+
     def _compute_default_output_folder(self, project_id: Any = None, paper_id: Any = None, current_text: Optional[str] = None) -> str:
         """
-        Computes dynamic standard output folder: OSM/{project_id}/{paper_id}/copies.
-        Ensures folder structure follows the standard relative format.
+        Computes dynamic standard output folder: {base}/{project_id}/{paper_id}/copies.
+        Preserves full UNC (//server/share), drive (D:/...), and relative (OSM/...) base paths.
         """
         p_id = str(project_id or (self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else 1) or 1)
         pp_id = str(paper_id or (self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else 1) or 1)
-        
+
         raw_text = current_text if current_text is not None else (self.txt_config_output_folder.text().strip() if hasattr(self, "txt_config_output_folder") else "")
-        raw_norm = (raw_text or "OSM").replace("\\", "/").rstrip("/")
-        
-        # Strip existing /{pid}/{paperid}/copies, /test, /copies, etc. from base
+        raw_norm = self._normalize_output_folder(raw_text) or "OSM"
+
+        # Strip existing /{pid}/{paperid}/copies, /test, /copies from base while keeping root/UNC prefix intact
         base = re.sub(r"/test$", "", raw_norm, flags=re.IGNORECASE)
         base = re.sub(r"/\d+/\d+/copies$", "", base, flags=re.IGNORECASE)
         base = re.sub(r"/copies$", "", base, flags=re.IGNORECASE)
-        base = self.db.format_relative_db_path(base) if hasattr(self, "db") else "OSM"
-        if not base or base.strip() == "" or "server/osm" in base.lower():
+        base = self._normalize_output_folder(base)
+        if not base or "server/osm" in base.lower():
             base = "OSM"
-            
-        if base == "OSM" or base.startswith("OSM"):
-            return f"OSM/{p_id}/{pp_id}/copies"
+
         return f"{base}/{p_id}/{pp_id}/copies"
 
     def _on_paper_code_selection_changed(self, idx: int):
@@ -5225,14 +5337,14 @@ class OSMScannerView(QWidget):
             if hasattr(self, "txt_batch_input_folder"):
                 self.txt_batch_input_folder.setText(str(cfg["input_folder"]))
 
-        saved_out = (cfg.get("output_folder") or "").strip()
+        saved_out = self._normalize_output_folder(cfg.get("output_folder") or "")
         curr_paper_id = self.combo_paper_code.currentData() or 1
         if not saved_out or "server/osm" in saved_out.lower():
             resolved_out = self._compute_default_output_folder(project_id=curr_p_id, paper_id=curr_paper_id)
-        elif not saved_out.endswith("/copies"):
+        elif not saved_out.lower().endswith("/copies"):
             resolved_out = self._compute_default_output_folder(project_id=curr_p_id, paper_id=curr_paper_id, current_text=saved_out)
         else:
-            resolved_out = self.db.format_relative_db_path(saved_out)
+            resolved_out = saved_out
 
         if hasattr(self, "txt_config_output_folder"):
             self.txt_config_output_folder.setText(str(resolved_out))
@@ -5592,7 +5704,7 @@ class OSMScannerView(QWidget):
             QMessageBox.warning(self, "Validation", "Input and Output folders are required.")
             return
 
-        norm_out = self.db.format_relative_db_path(out_dir) if out_dir else f"OSM/{curr_p_id}/{proj_paper_id}/copies"
+        norm_out = self._normalize_output_folder(out_dir) if out_dir else f"OSM/{curr_p_id}/{proj_paper_id}/copies"
 
         is_facing = (self.combo_page_layout.currentData() == "facing_spread") if hasattr(self, "combo_page_layout") else False
         ocr_mode = self._get_ocr_validation_mode()
@@ -6361,12 +6473,7 @@ class OSMScannerView(QWidget):
         session_ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         session_filename = f"{pfx}_LIVE_{session_ts}.pdf"
 
-        norm_out = out_dir.replace("\\", "/").rstrip("/")
-        expected_suffix = f"/{proj_id}/{p_paper_id}/copies"
-        if norm_out.endswith(expected_suffix) or norm_out.endswith("/copies"):
-            proj_dir = norm_out
-        else:
-            proj_dir = os.path.join(out_dir, str(proj_id), str(p_paper_id), "copies").replace("\\", "/")
+        proj_dir = self._resolve_pdf_output_dir(out_dir, proj_id, p_paper_id)
 
         try:
             os.makedirs(proj_dir, exist_ok=True)
@@ -6467,7 +6574,14 @@ class OSMScannerView(QWidget):
         self._update_live_config_banner()
         self.live_session_stopped.emit()
 
-    def on_live_scan_page_added(self, image_path: str):
+    def on_live_scan_page_added(
+        self,
+        image_path: str,
+        is_visual_duplicate: bool = False,
+        suppress_popup: bool = False,
+        defer_pdf: bool = False,
+        skip_auto_split: bool = False,
+    ):
         """
         Called by the camera/scanner integration every time a new page image
         is captured.
@@ -6490,7 +6604,7 @@ class OSMScannerView(QWidget):
             return
 
         # Automatic 2-page facing spread detection & splitting
-        if getattr(self, "chk_auto_split_facing", None) and self.chk_auto_split_facing.isChecked():
+        if not skip_auto_split and getattr(self, "chk_auto_split_facing", None) and self.chk_auto_split_facing.isChecked():
             if os.path.exists(image_path):
                 try:
                     # Fast aspect-ratio check without decoding entire 20MP image into memory
@@ -6515,14 +6629,30 @@ class OSMScannerView(QWidget):
                             right_path = f"{base}_pR{ext}"
                             cv2.imwrite(left_path, left_img)
                             cv2.imwrite(right_path, right_img)
-                            # Ingest Left Page then Right Page sequentially
-                            self.on_live_scan_page_added(left_path)
-                            self.on_live_scan_page_added(right_path)
+                            # Ingest Left Page then Right Page, coalescing PDF write to once per spread
+                            self.on_live_scan_page_added(
+                                left_path,
+                                is_visual_duplicate=is_visual_duplicate,
+                                suppress_popup=suppress_popup,
+                                defer_pdf=True,
+                                skip_auto_split=True,
+                            )
+                            self.on_live_scan_page_added(
+                                right_path,
+                                is_visual_duplicate=is_visual_duplicate,
+                                suppress_popup=True,
+                                defer_pdf=defer_pdf,
+                                skip_auto_split=True,
+                            )
                             return
                 except Exception as e:
                     logger.warning(f"Auto-split facing spread check error: {e}")
 
         self.live_booklet_images.append(image_path)
+        if not hasattr(self, "live_detected_pages"):
+            self.live_detected_pages = []
+        while len(self.live_detected_pages) < len(self.live_booklet_images):
+            self.live_detected_pages.append(None)
         if hasattr(self, "btn_correct_page_live"):
             self.btn_correct_page_live.setEnabled(True)
         scan_idx = len(self.live_booklet_images)
@@ -6550,8 +6680,8 @@ class OSMScannerView(QWidget):
         # Update banner progress
         self._update_live_config_banner()
 
-        # Build PDF on the go asynchronously in background (zero UI freeze)
-        self._append_page_to_live_pdf(image_path, row, scan_idx)
+        # Build PDF on the go asynchronously in background (zero UI freeze), coalesced across spread halves
+        self._append_page_to_live_pdf(image_path, row, scan_idx, defer=defer_pdf)
 
         # Notify listeners
         self.live_session_page_added.emit({
@@ -6560,6 +6690,56 @@ class OSMScannerView(QWidget):
             "image_path": image_path,
             "pdf_path": getattr(self, "_live_session_pdf_path", "")
         })
+
+        # Visual Same-Page Duplicate Detection (always catch identical scans regardless of OCR mode or cover page)
+        if is_visual_duplicate:
+            exp_p = None if scan_idx <= skip_count else (scan_idx - skip_count)
+            dup_status = "✖ Duplicate Scan: Same page scanned twice! (Identical to previous scan)"
+            data = {
+                "row": row,
+                "scan_idx": scan_idx,
+                "det_page": None,
+                "exp_page": exp_p,
+                "raw_text": "[Visual Duplicate Detected]",
+                "conf": 1.0,
+                "status": dup_status,
+                "is_seq_valid": False,
+                "seq_error_type": "DUPLICATE",
+                "details": "This scan appears visually identical to the previous scan. Discard, recapture, or confirm.",
+                "is_skipped": False,
+                "candidate_bc": None,
+                "total_exp": total_exp,
+                "image_path": image_path,
+                "suppress_popup": suppress_popup,
+                "force_popup": not suppress_popup,
+            }
+            if not hasattr(self, "live_sequence_errors"):
+                self.live_sequence_errors = []
+            self.live_sequence_errors.append(data)
+            if row < self.table_live_pages.rowCount():
+                self.table_live_pages.setItem(row, 1, QTableWidgetItem("-"))
+                self.table_live_pages.setItem(row, 2, QTableWidgetItem("[Duplicate Scan]"))
+                self.table_live_pages.setItem(row, 3, QTableWidgetItem("-"))
+                st_item = QTableWidgetItem(dup_status)
+                st_item.setForeground(QColor("#ef4444"))
+                f = st_item.font()
+                f.setBold(True)
+                st_item.setFont(f)
+                self.table_live_pages.setItem(row, 4, st_item)
+
+            self.lbl_live_status.setText(
+                f"<span style='color: #ef4444; font-weight: bold;'>[!] Page {scan_idx} Duplicate Error:</span> {dup_status}"
+            )
+            if not hasattr(self, "_live_page_data"):
+                self._live_page_data = {}
+            self._live_page_data[scan_idx] = data
+            self.live_session_page_analyzed.emit(data)
+
+            win = self.window()
+            has_mw_handler = bool(win and hasattr(win, "_on_osm_page_analyzed"))
+            if not suppress_popup and not has_mw_handler and not getattr(self, "_suppress_dialogs", False):
+                QTimer.singleShot(100, lambda d=data: self.show_sequence_correction_dialog(d))
+            return
 
         # Check active Sequence OCR system mode ('on_scan' vs 'after_booklet' vs 'off')
         ocr_mode = self._get_ocr_validation_mode()
@@ -6666,7 +6846,7 @@ class OSMScannerView(QWidget):
             return
 
         # Launch non-blocking background analysis thread with sequence history
-        prev_pages = list(getattr(self, "live_detected_pages", []))
+        prev_pages = [p for p in getattr(self, "live_detected_pages", []) if p is not None]
         worker = LiveScanPageWorker(
             row=row,
             scan_idx=scan_idx,
@@ -6703,11 +6883,28 @@ class OSMScannerView(QWidget):
             self.live_candidate_barcode = candidate_bc
             self.lbl_live_status.setText(f"<b>Active Booklet:</b> {self.live_candidate_barcode}")
 
-        # Track detected page numbers and sequence warnings
+        # Track detected page numbers aligned 1-to-1 with live_booklet_images (None for covers/undetected)
+        if not hasattr(self, "live_detected_pages"):
+            self.live_detected_pages = []
+        while len(self.live_detected_pages) <= row:
+            self.live_detected_pages.append(None)
+
         if det_page is not None and not is_skipped:
-            if not hasattr(self, "live_detected_pages"):
-                self.live_detected_pages = []
-            self.live_detected_pages.append(det_page)
+            prior_pages = [
+                p for idx_p, p in enumerate(self.live_detected_pages)
+                if p is not None and idx_p != row
+            ]
+            if det_page in prior_pages and seq_error_type != "DUPLICATE":
+                is_seq_valid = False
+                seq_error_type = "DUPLICATE"
+                status = f"✖ Duplicate Page {det_page}! (Already scanned)"
+                data["is_seq_valid"] = False
+                data["seq_error_type"] = "DUPLICATE"
+                data["status"] = status
+                data["details"] = f"Page {det_page} was already captured earlier in this booklet."
+            self.live_detected_pages[row] = det_page
+        else:
+            self.live_detected_pages[row] = None
 
         if not is_seq_valid and seq_error_type:
             if not hasattr(self, "live_sequence_errors"):
@@ -6827,7 +7024,8 @@ class OSMScannerView(QWidget):
                 self.live_candidate_barcode = cand_bc
                 self.lbl_live_status.setText(f"<b>Active Booklet:</b> {self.live_candidate_barcode}")
 
-            self.live_detected_pages = [p for p in detected if p is not None]
+            # Preserve 1-to-1 index alignment (None for cover/undetected scans)
+            self.live_detected_pages = list(detected)
             self.live_sequence_errors = list(errors)
 
             if errors:
@@ -7386,17 +7584,16 @@ class OSMScannerView(QWidget):
                 new_page_data[new_k] = v
             self._live_page_data = new_page_data
 
-        if hasattr(self, "_live_page_data") and any(
-            isinstance(v, dict) and "det_page" in v for v in self._live_page_data.values()
-        ):
-            self.live_detected_pages = [
-                self._live_page_data[k].get("det_page")
-                for k in sorted(k for k in self._live_page_data if isinstance(k, int))
-                if self._live_page_data[k].get("det_page") is not None
-                and not self._live_page_data[k].get("is_skipped", False)
-            ]
-        elif hasattr(self, "live_detected_pages") and 0 <= row < len(self.live_detected_pages):
+        if hasattr(self, "live_detected_pages") and 0 <= row < len(self.live_detected_pages):
             self.live_detected_pages.pop(row)
+        if hasattr(self, "_live_page_data") and isinstance(self._live_page_data, dict):
+            if not hasattr(self, "live_detected_pages"):
+                self.live_detected_pages = []
+            while len(self.live_detected_pages) < len(self.live_booklet_images):
+                self.live_detected_pages.append(None)
+            for k, v in self._live_page_data.items():
+                if isinstance(k, int) and 1 <= k <= len(self.live_detected_pages) and isinstance(v, dict) and "det_page" in v:
+                    self.live_detected_pages[k - 1] = None if v.get("is_skipped", False) else v.get("det_page")
 
         # Remove row from live table and re-index remaining rows if any
         if row < self.table_live_pages.rowCount():
@@ -7459,6 +7656,8 @@ class OSMScannerView(QWidget):
 
         # Notify MainWindow
         win = self.window()
+        if win and hasattr(win, "_clear_last_scan_fingerprint"):
+            win._clear_last_scan_fingerprint()
         if hasattr(win, "lbl_banner_detail"):
             if for_rescan:
                 win.lbl_banner_detail.setText(
@@ -7504,7 +7703,7 @@ class OSMScannerView(QWidget):
                 win.btn_banner_correct.setVisible(False)
             win.status_bar.showMessage(f"Page {scan_idx} warning accepted. Ready for next scan.", 4000)
 
-    def _append_page_to_live_pdf(self, image_path: str, row: int, scan_idx: int, sync: bool = False):
+    def _append_page_to_live_pdf(self, image_path: str, row: int, scan_idx: int, sync: bool = False, defer: bool = False):
         """
         Appends the newly scanned image to the accumulated image list and
         asynchronously regenerates the in-progress draft PDF in a background thread.
@@ -7527,6 +7726,9 @@ class OSMScannerView(QWidget):
             writing_item = QTableWidgetItem("[Writing] Writing...")
             writing_item.setForeground(QColor("#f59e0b"))
             self.table_live_pages.setItem(row, 5, writing_item)
+
+        if defer:
+            return
 
         # Update status bar
         self.lbl_live_pdf_status.setText(
@@ -7607,9 +7809,12 @@ class OSMScannerView(QWidget):
 
         if row < self.table_live_pages.rowCount():
             if success:
-                ok_item = QTableWidgetItem(f"Written (p{scan_idx})")
-                ok_item.setForeground(QColor("#22c55e"))
-                self.table_live_pages.setItem(row, 5, ok_item)
+                for r_idx in range(0, row + 1):
+                    existing = self.table_live_pages.item(r_idx, 5)
+                    if r_idx == row or (existing is not None and "[Writing]" in existing.text()):
+                        ok_item = QTableWidgetItem(f"Written (p{r_idx + 1})")
+                        ok_item.setForeground(QColor("#22c55e"))
+                        self.table_live_pages.setItem(r_idx, 5, ok_item)
                 self.lbl_live_pdf_status.setText(
                     f"PDF updated — {pages_so_far} page(s) written to draft PDF"
                 )
@@ -7671,12 +7876,7 @@ class OSMScannerView(QWidget):
         booklet_id = self.live_candidate_barcode or f"BOOKLET_{len(self.live_booklet_images)}P"
         final_bc = BarcodeReader.format_tracking_barcode(pfx, booklet_id)
         p_paper_id = self.db._resolve_project_paper_id(paper_id, project_id=proj_id)
-        norm_out = out_dir.replace("\\", "/").rstrip("/")
-        expected_suffix = f"/{proj_id}/{p_paper_id}/copies"
-        if norm_out.endswith(expected_suffix) or norm_out.endswith("/copies"):
-            proj_dir = norm_out
-        else:
-            proj_dir = os.path.join(out_dir, str(proj_id), str(p_paper_id), "copies").replace("\\", "/")
+        proj_dir = self._resolve_pdf_output_dir(out_dir, proj_id, p_paper_id)
         try:
             os.makedirs(proj_dir, exist_ok=True)
         except Exception as e:
@@ -7686,6 +7886,7 @@ class OSMScannerView(QWidget):
         # Use the session's draft PDF path if available, otherwise generate final path
         session_path = getattr(self, "_live_session_pdf_path", None)
         out_pdf_path = os.path.join(proj_dir, f"{final_bc}.pdf")
+        disp_pdf_path = os.path.abspath(out_pdf_path)
 
         # If on-the-go images list is populated use it; otherwise use the booklet images directly
         images_to_finalize = getattr(self, "_live_session_pdf_images", None) or self.live_booklet_images
@@ -7772,27 +7973,36 @@ class OSMScannerView(QWidget):
                     pass
 
             self._refresh_records()
-            self.lbl_live_pdf_status.setText(f"PDF finalized and saved: {out_pdf_path}")
+            self.lbl_live_pdf_status.setText(f"PDF finalized and saved: {disp_pdf_path}")
+            finalized_pages_count = len(images_to_finalize)
             self.live_session_finalized.emit({
-                "pdf_path": os.path.abspath(out_pdf_path),
+                "pdf_path": disp_pdf_path,
                 "barcode": final_bc,
-                "pages": len(images_to_finalize)
+                "pages": finalized_pages_count
             })
-            if show_dialog:
+            # Clear gallery, sidebar thumbnails, and live booklet buffer immediately once PDF is created
+            self._reset_live_booklet(keep_session_active=True, sync_doc_manager=True)
+            if show_dialog and not getattr(self, "_suppress_dialogs", False):
                 hash_disp = f"{sha256_hash[:16]}...{sha256_hash[-8:]}" if sha256_hash else "SHA-256 Generated"
                 roster_disp = f"Matched ({cand_info.get('candidate_name', 'Student')})" if cand_info else "Unregistered / Standalone Script"
-                QMessageBox.information(
-                    self, "PDF Created",
-                    f"Booklet PDF successfully finalized!\n\n"
-                    f"File: {out_pdf_path}\n"
-                    f"Pages: {len(images_to_finalize)}\n"
-                    f"Barcode: {final_bc}\n"
-                    f"SHA-256 Binding: {hash_disp}\n"
-                    f"Roster Reconciliation: {roster_disp}\n"
-                    f"Sequence Status: {seq_remarks}\n\n"
-                    "The record has been logged to PDF Audit Records & Triangulation Ledger."
+                details_html = (
+                    f"<b>File:</b> {disp_pdf_path}<br>"
+                    f"<b>Pages:</b> {finalized_pages_count}<br>"
+                    f"<b>Barcode:</b> {final_bc}<br>"
+                    f"<b>SHA-256 Binding:</b> {hash_disp}<br>"
+                    f"<b>Roster Reconciliation:</b> {roster_disp}<br>"
+                    f"<b>Sequence Status:</b> {seq_remarks}<br><br>"
+                    "<span style='color: #64748b;'>The record has been logged to PDF Audit Records &amp; Triangulation Ledger. "
+                    "Gallery cleared and ready for the next booklet.</span>"
                 )
-            self._reset_live_booklet(keep_session_active=True)
+                info_dlg = StyledInfoDialog(
+                    title="PDF Created",
+                    headline="Booklet PDF Successfully Finalized!",
+                    details_html=details_html,
+                    ok_text="OK",
+                    parent=self.window() or self,
+                )
+                info_dlg.exec()
         else:
             self.lbl_live_pdf_status.setText("PDF finalization failed. Check output folder and try again.")
             QMessageBox.critical(self, "Error", "Failed to assemble live booklet PDF.")
@@ -7848,6 +8058,9 @@ class OSMScannerView(QWidget):
         self.live_booklet_images.clear()
         self.live_candidate_barcode = None
         self.live_detected_pages = []
+        win = self.window()
+        if win and hasattr(win, "_clear_last_scan_fingerprint"):
+            win._clear_last_scan_fingerprint()
         self.live_sequence_errors = []
         self._live_page_data = {}
         self._booklet_batch_verified = False
@@ -7877,18 +8090,12 @@ class OSMScannerView(QWidget):
 
         if keep_session_active:
             self._live_session_active = True
-            proj_dir = getattr(self, "_live_session_pdf_dir", None)
-            if not proj_dir:
-                proj_id = str(self.combo_project_select.currentData() or "1")
-                paper_id = str((self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else None) or "1")
-                p_paper_id = self.db._resolve_project_paper_id(paper_id, project_id=proj_id)
-                out_dir = self.txt_config_output_folder.text().strip()
-                norm_out = out_dir.replace("\\", "/").rstrip("/")
-                expected_suffix = f"/{proj_id}/{p_paper_id}/copies"
-                if norm_out.endswith(expected_suffix) or norm_out.endswith("/copies"):
-                    proj_dir = norm_out
-                else:
-                    proj_dir = os.path.join(out_dir, str(proj_id), str(p_paper_id), "copies").replace("\\", "/")
+            proj_id = str(self.combo_project_select.currentData() or "1")
+            paper_id = str((self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else None) or "1")
+            p_paper_id = self.db._resolve_project_paper_id(paper_id, project_id=proj_id)
+            out_dir = self.txt_config_output_folder.text().strip()
+            proj_dir = self._resolve_pdf_output_dir(out_dir, proj_id, p_paper_id)
+            self._live_session_pdf_dir = proj_dir
             ts_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
             self._live_session_pdf_path = os.path.join(proj_dir, f"LIVE_{ts_str}.pdf").replace("\\", "/")
             self.lbl_live_status.setText("<b>Session Active</b> — Ready for next booklet (On-The-Go PDF)")
@@ -8007,26 +8214,42 @@ class OSMScannerView(QWidget):
             pdf_path = item.data(Qt.ItemDataRole.UserRole) if item else None
             target_path = pdf_path
             if target_path and not os.path.exists(target_path):
-                out_base = self.txt_config_output_folder.text().strip()
-                if target_path.lower().startswith("osm/"):
-                    norm_out = out_base.replace("\\", "/")
-                    idx = norm_out.lower().find("/osm")
-                    cand0 = ""
-                    if idx >= 0:
-                        cand0 = f"{norm_out[:idx]}/{target_path}".replace("\\", "/")
-                    parent_base = os.path.dirname(out_base.rstrip("/\\"))
-                    cand1 = os.path.join(parent_base, target_path).replace("\\", "/")
-                    cand2 = os.path.join(out_base, target_path[4:]).replace("\\", "/")
-                    if cand0 and os.path.exists(cand0):
-                        target_path = cand0
-                    elif os.path.exists(cand1):
-                        target_path = cand1
-                    elif os.path.exists(cand2):
-                        target_path = cand2
-                else:
-                    cand = os.path.join(out_base, target_path).replace("\\", "/")
-                    if os.path.exists(cand):
-                        target_path = cand
+                out_bases = [self.txt_config_output_folder.text().strip()]
+                if target_path.lower().startswith("osm/") and hasattr(self, "db"):
+                    m_pid = re.match(r"^osm/(\d+)/", target_path, re.IGNORECASE)
+                    if m_pid:
+                        try:
+                            cfg_rec = self.db.get_project_configuration(int(m_pid.group(1)))
+                            if cfg_rec and cfg_rec.get("output_folder"):
+                                out_bases.append(str(cfg_rec["output_folder"]).strip())
+                        except Exception:
+                            pass
+                net_base = os.environ.get("OSM_NETWORK_STORAGE_PATH", "").strip()
+                if net_base:
+                    out_bases.append(net_base)
+
+                for out_base in out_bases:
+                    if not out_base:
+                        continue
+                    norm_out = self._normalize_output_folder(out_base)
+                    if target_path.lower().startswith("osm/"):
+                        cands = []
+                        idx = norm_out.lower().find("/osm")
+                        if idx >= 0:
+                            cands.append(f"{norm_out[:idx]}/{target_path}")
+                        parent_base = os.path.dirname(norm_out.rstrip("/"))
+                        cands.append(f"{parent_base}/{target_path}".replace("\\", "/"))
+                        cands.append(f"{norm_out}/{target_path[4:]}".replace("\\", "/"))
+                        cands.append(f"{norm_out}/{target_path}".replace("\\", "/"))
+                        found = next((c for c in cands if c and os.path.exists(c)), None)
+                        if found:
+                            target_path = found
+                            break
+                    else:
+                        cand = f"{norm_out}/{target_path}".replace("\\", "/")
+                        if os.path.exists(cand):
+                            target_path = cand
+                            break
 
             if target_path and os.path.exists(target_path):
                 if sys.platform == "win32":

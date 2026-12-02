@@ -152,6 +152,16 @@ class InteractiveImageCanvas(QGraphicsView):
             self.fitInView(self.scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
             self._current_zoom = 1.0
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._pixmap_item and abs(self._current_zoom - 1.0) < 1e-3:
+            self.fit_in_view()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._pixmap_item and abs(self._current_zoom - 1.0) < 1e-3:
+            self.fit_in_view()
+
     def zoom_in(self):
         self.scale(1.25, 1.25)
         self._current_zoom *= 1.25
@@ -265,16 +275,17 @@ class SequenceCorrectionDialog(QDialog):
         self._load_document_image()
 
     def _setup_ui(self):
+        self.setObjectName("seqCorrectionDialog")
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(16, 16, 16, 16)
         main_layout.setSpacing(12)
         self.setStyleSheet("""
-            QDialog {
+            QDialog#seqCorrectionDialog {
                 background-color: #f8fafc;
                 color: #0f172a;
                 font-family: "Outfit", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
             }
-            QLabel {
+            QDialog#seqCorrectionDialog QLabel {
                 color: #0f172a;
             }
             QMessageBox {
@@ -284,7 +295,7 @@ class SequenceCorrectionDialog(QDialog):
             QMessageBox QLabel {
                 background-color: transparent;
                 color: #0f172a;
-                font-size: 13px;
+                padding: 4px 2px;
             }
             QMessageBox QPushButton {
                 background-color: #ffffff;
