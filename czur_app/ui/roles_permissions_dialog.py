@@ -1333,7 +1333,7 @@ class RolesPermissionsWidget(QWidget):
         header_row.addWidget(self.txt_search_roles)
 
         # NEW ROLE Button
-        self.btn_new_role = QPushButton("+ NEW ROLE")
+        self.btn_new_role = QPushButton("NEW ROLE")
         self.btn_new_role.setIcon(get_svg_icon(SVG_PLUS, "#ffffff", 13))
         self.btn_new_role.setObjectName("primaryButton")
         self.btn_new_role.setFixedHeight(32)
@@ -1469,7 +1469,7 @@ class RolesPermissionsWidget(QWidget):
         self.txt_search_users.textChanged.connect(self.service_users.set_search)
         u_bar.addWidget(self.txt_search_users)
 
-        btn_add_u = QPushButton("+ Add User")
+        btn_add_u = QPushButton("Add User")
         btn_add_u.setIcon(get_svg_icon(SVG_PLUS, "#ffffff", 13))
         btn_add_u.setFixedHeight(32)
         btn_add_u.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))

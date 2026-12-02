@@ -3395,8 +3395,9 @@ class MainWindow(QMainWindow):
             self.hide()
             from .login_dialog import LoginDialog
             login_dlg = LoginDialog(self)
+            login_dlg.showMaximized()
             if login_dlg.exec():
-                self.show()
+                self.showMaximized()
                 self._apply_permissions()
                 # Re-probe and auto start stream cleanly
                 self._probe_devices()

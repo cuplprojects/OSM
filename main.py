@@ -43,14 +43,14 @@ def main():
 
     # Authentication Gateway (Sign In - OSM Scanner Studio)
     login_dlg = LoginDialog()
-    login_dlg.show()
+    login_dlg.showMaximized()
     login_dlg.raise_()
     login_dlg.activateWindow()
     if login_dlg.exec() != LoginDialog.DialogCode.Accepted:
         sys.exit(0)
 
     window = MainWindow()
-    window.show()
+    window.showMaximized()
     window.raise_()
     window.activateWindow()
 

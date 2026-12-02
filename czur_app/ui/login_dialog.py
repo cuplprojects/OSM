@@ -52,18 +52,21 @@ class LoginDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("OSM Portal - Sign In")
         self.setWindowIcon(get_app_icon())
-        self.setFixedSize(480, 620)
+        self.setMinimumSize(480, 620)
         self.setStyleSheet("""
             QDialog {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0d9488, stop:1 #065f46);
+                background-color: #0f766e;
             }
         """)
         self.setWindowFlags(
             Qt.WindowType.Window |
             Qt.WindowType.WindowTitleHint |
             Qt.WindowType.WindowCloseButtonHint |
-            Qt.WindowType.WindowMinimizeButtonHint
+            Qt.WindowType.WindowMinimizeButtonHint |
+            Qt.WindowType.WindowMaximizeButtonHint
         )
+        self.setWindowState(Qt.WindowState.WindowMaximized)
+        self._initial_maximized = False
 
         self.settings = QSettings("OSMScannerStudio", "Auth")
         self._is_first_run = False
@@ -81,9 +84,14 @@ class LoginDialog(QDialog):
         main_layout.setContentsMargins(28, 28, 28, 28)
         main_layout.setSpacing(0)
 
+        main_layout.addStretch(1)
+        center_row = QHBoxLayout()
+        center_row.addStretch(1)
+
         # Container Card with Subtle Shadow
         card = QFrame()
         card.setObjectName("cardFrame")
+        card.setFixedWidth(460)
         card.setStyleSheet("""
             QFrame#cardFrame {
                 background-color: #ffffff;
@@ -111,7 +119,7 @@ class LoginDialog(QDialog):
         logo_badge.setFixedSize(58, 58)
         logo_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         logo_badge.setStyleSheet("""
-            background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0d9488, stop:1 #065f46);
+            background-color: #0f766e;
             border-radius: 14px;
         """)
         logo_badge.setPixmap(_make_svg_icon(SVG_BOOK_OPEN, 28).pixmap(28, 28))
@@ -163,7 +171,7 @@ class LoginDialog(QDialog):
                 color: #111827;
             }
             QLineEdit:focus {
-                border: 2px solid #0d9488;
+                border: 2px solid #0f766e;
             }
         """)
         form_layout.addWidget(self.txt_username)
@@ -187,7 +195,7 @@ class LoginDialog(QDialog):
                 color: #111827;
             }
             QLineEdit:focus {
-                border: 2px solid #0d9488;
+                border: 2px solid #0f766e;
             }
         """)
         self.txt_password.returnPressed.connect(self._do_login)
@@ -234,7 +242,7 @@ class LoginDialog(QDialog):
         self.btn_login.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_login.setStyleSheet("""
             QPushButton#primaryButton {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0d9488, stop:1 #0f766e);
+                background-color: #0f766e;
                 color: #ffffff;
                 font-size: 14px;
                 font-weight: bold;
@@ -242,13 +250,13 @@ class LoginDialog(QDialog):
                 border-radius: 8px;
             }
             QPushButton#primaryButton:hover {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0f766e, stop:1 #065f46);
+                background-color: #0d655e;
             }
             QPushButton#primaryButton:pressed {
-                background: #065f46;
+                background-color: #0b534d;
             }
             QPushButton#primaryButton:disabled {
-                background: #9ca3af;
+                background-color: #9ca3af;
                 color: #f3f4f6;
             }
         """)
@@ -268,7 +276,16 @@ class LoginDialog(QDialog):
         footer_layout.addWidget(lbl_footer)
         card_layout.addWidget(footer_frame)
 
-        main_layout.addWidget(card)
+        center_row.addWidget(card)
+        center_row.addStretch(1)
+        main_layout.addLayout(center_row)
+        main_layout.addStretch(1)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not getattr(self, "_initial_maximized", False):
+            self._initial_maximized = True
+            self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
 
     def _toggle_password_echo(self):
         if self.txt_password.echoMode() == QLineEdit.EchoMode.Password:
