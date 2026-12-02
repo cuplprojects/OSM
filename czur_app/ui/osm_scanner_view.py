@@ -1440,14 +1440,6 @@ class OSMScannerView(QWidget):
         self.btn_nav_tpl.clicked.connect(lambda: self.switch_to_page(self.tab_tpl))
         self.sec_masters.addWidget(self.btn_nav_tpl)
 
-        self.btn_nav_qp = QPushButton("  Question Papers & Keys")
-        self.btn_nav_qp.setIcon(get_svg_icon(SVG_KEY, "#0f766e", 16))
-        self.btn_nav_qp.setObjectName("osmNavBtn")
-        self.btn_nav_qp.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
-        self.btn_nav_qp.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_nav_qp.clicked.connect(lambda: self.switch_to_page(self.tab_qp))
-        self.sec_masters.addWidget(self.btn_nav_qp)
-
         nav_layout.addWidget(self.sec_masters)
 
         # =========================================================
@@ -1470,14 +1462,6 @@ class OSMScannerView(QWidget):
         self.btn_nav_gallery.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_nav_gallery.clicked.connect(lambda: self.switch_to_page(getattr(self, "tab_gallery", None)))
         self.sec_studio.addWidget(self.btn_nav_gallery)
-
-        self.btn_nav_ocr = QPushButton("  OCR Text Extractor")
-        self.btn_nav_ocr.setIcon(get_svg_icon(SVG_OCR, "#0f766e", 16))
-        self.btn_nav_ocr.setObjectName("osmNavBtn")
-        self.btn_nav_ocr.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
-        self.btn_nav_ocr.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_nav_ocr.clicked.connect(lambda: self.switch_to_page(getattr(self, "tab_ocr", None)))
-        self.sec_studio.addWidget(self.btn_nav_ocr)
 
         self.btn_nav_console = QPushButton("  SDK Console")
         self.btn_nav_console.setIcon(get_svg_icon(SVG_CONSOLE, "#0f766e", 16))
@@ -1560,11 +1544,7 @@ class OSMScannerView(QWidget):
         self.stack_pages.addWidget(self.tab_papers)
         self.stack_pages.addWidget(self.tab_bc)
         self.stack_pages.addWidget(self.tab_tpl)
-
-        # Master Question Papers & Marking Schemes
-        self.tab_qp = QWidget()
-        self._setup_qp_tab()
-        self.stack_pages.addWidget(self.tab_qp)
+        self.tab_qp = None
 
         # Standalone Scanner & Studio Pages (Registered via register_scanner_pages)
         self.tab_camera = None
@@ -1590,7 +1570,6 @@ class OSMScannerView(QWidget):
             self.btn_nav_papers: self.tab_papers,
             self.btn_nav_bc: self.tab_bc,
             self.btn_nav_tpl: self.tab_tpl,
-            self.btn_nav_qp: self.tab_qp,
         }
 
         self._nav_btn_icons = {
@@ -1600,10 +1579,8 @@ class OSMScannerView(QWidget):
             self.btn_nav_papers: SVG_FILE_CODE,
             self.btn_nav_bc: SVG_BARCODE,
             self.btn_nav_tpl: SVG_LAYOUT,
-            self.btn_nav_qp: SVG_KEY,
             self.btn_nav_camera: SVG_CAMERA,
             self.btn_nav_gallery: SVG_GALLERY,
-            self.btn_nav_ocr: SVG_OCR,
             self.btn_nav_console: SVG_CONSOLE,
             self.btn_nav_roles: SVG_SHIELD_CHECK,
             self.btn_nav_settings: SVG_SETTINGS,
@@ -1620,11 +1597,11 @@ class OSMScannerView(QWidget):
         """Registers external studio views into the OSM stacked pages and navigation sidebar."""
         self.tab_camera = camera_widget
         self.tab_gallery = gallery_widget
-        self.tab_ocr = ocr_widget
+        self.tab_ocr = None
         self.tab_rpc = rpc_widget
 
         if hasattr(self, "stack_pages"):
-            for w in (camera_widget, gallery_widget, ocr_widget, rpc_widget):
+            for w in (camera_widget, gallery_widget, rpc_widget):
                 if w and self.stack_pages.indexOf(w) == -1:
                     self.stack_pages.addWidget(w)
 
@@ -1633,8 +1610,6 @@ class OSMScannerView(QWidget):
                 self._nav_btn_map[self.btn_nav_camera] = camera_widget
             if hasattr(self, "btn_nav_gallery") and gallery_widget:
                 self._nav_btn_map[self.btn_nav_gallery] = gallery_widget
-            if hasattr(self, "btn_nav_ocr") and ocr_widget:
-                self._nav_btn_map[self.btn_nav_ocr] = ocr_widget
             if hasattr(self, "btn_nav_console") and rpc_widget:
                 self._nav_btn_map[self.btn_nav_console] = rpc_widget
 
@@ -1643,8 +1618,6 @@ class OSMScannerView(QWidget):
                 self._nav_btn_icons[self.btn_nav_camera] = SVG_CAMERA
             if hasattr(self, "btn_nav_gallery"):
                 self._nav_btn_icons[self.btn_nav_gallery] = SVG_GALLERY
-            if hasattr(self, "btn_nav_ocr"):
-                self._nav_btn_icons[self.btn_nav_ocr] = SVG_OCR
             if hasattr(self, "btn_nav_console"):
                 self._nav_btn_icons[self.btn_nav_console] = SVG_CONSOLE
 
@@ -1734,10 +1707,6 @@ class OSMScannerView(QWidget):
         if page_widget == getattr(self, "tab_gallery", None):
             return auth_manager.has_any_permission("READ_SCRIPT", "UPDATE_SCRIPT", "EXPORT_PDF")
 
-        # OCR Inspection
-        if page_widget == getattr(self, "tab_ocr", None):
-            return auth_manager.has_any_permission("OCR_INSPECTION", "MANAGE_SECTIONS")
-
         # SDK Console
         if page_widget == getattr(self, "tab_rpc", None):
             return auth_manager.has_any_permission("MANAGE_SETTINGS", "VIEW_LOGS")
@@ -1746,7 +1715,7 @@ class OSMScannerView(QWidget):
         can_masters = auth_manager.has_any_permission("MANAGE_TEMPLATES", "MANAGE_BARCODES", "CREATE_PAPER", "CREATE_SUBJECT")
         if page_widget == getattr(self, "tab_masters", None):
             return can_masters
-        if page_widget == getattr(self, "tab_papers", None) or page_widget == getattr(self, "tab_qp", None):
+        if page_widget == getattr(self, "tab_papers", None):
             return can_masters and auth_manager.has_permission("CREATE_PAPER")
         if page_widget == getattr(self, "tab_bc", None):
             return can_masters and auth_manager.has_permission("MANAGE_BARCODES")
@@ -1838,8 +1807,6 @@ class OSMScannerView(QWidget):
                 self.service_papers.refresh()
         elif hasattr(self, "tab_triangulation") and widget == self.tab_triangulation:
             self._refresh_triangulation_data()
-        elif hasattr(self, "tab_qp") and widget == self.tab_qp:
-            self._load_master_qps()
 
     def _create_page_top_bar(self, breadcrumb_html: str, back_tooltip: str = "Return to Dashboard", show_back: bool = False) -> QFrame:
         """Helper to create a top navigation bar with an optional Back button and breadcrumb title."""
@@ -4592,10 +4559,6 @@ class OSMScannerView(QWidget):
         paper_codes = self.db.get_paper_codes()
         # Bind paper codes to TableService (triggers _render_papers_table)
         self.service_papers.set_data(paper_codes)
-
-        # 6. Master Question Papers & Marking Schemes
-        if hasattr(self, "_load_master_qps"):
-            self._load_master_qps()
 
     def _render_subjects_table(self):
         """Renders paginated slice of subjects managed by TableService."""
@@ -8229,8 +8192,6 @@ class OSMScannerView(QWidget):
             self.btn_nav_papers.setVisible(can_masters and auth_manager.has_permission("CREATE_PAPER"))
             self.btn_nav_bc.setVisible(can_masters and auth_manager.has_permission("MANAGE_BARCODES"))
             self.btn_nav_tpl.setVisible(can_masters and auth_manager.has_permission("MANAGE_TEMPLATES"))
-            if hasattr(self, "btn_nav_qp"):
-                self.btn_nav_qp.setVisible(can_masters and auth_manager.has_permission("CREATE_PAPER"))
 
             # If current active page is not permitted, safely redirect to permitted default
             cur = self.stack_pages.currentWidget()
