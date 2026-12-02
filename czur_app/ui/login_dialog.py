@@ -235,7 +235,7 @@ class LoginDialog(QDialog):
         card_layout.addWidget(self.lbl_error)
 
         # Login / Setup Action Button
-        btn_text = "Create Administrator & Sign In" if self._is_first_run else "Sign In to Studio"
+        btn_text = "Create Administrator & Sign In" if self._is_first_run else "Sign In"
         self.btn_login = QPushButton(btn_text)
         self.btn_login.setObjectName("primaryButton")
         self.btn_login.setFixedHeight(44)
@@ -357,6 +357,6 @@ class LoginDialog(QDialog):
             self.accept()
         else:
             self.btn_login.setEnabled(True)
-            self.btn_login.setText("Create Administrator & Sign In" if self._is_first_run else "Sign In to Studio")
+            self.btn_login.setText("Create Administrator & Sign In" if self._is_first_run else "Sign In")
             self.lbl_error.setText(msg)
             self.lbl_error.setVisible(True)

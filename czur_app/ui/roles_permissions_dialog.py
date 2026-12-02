@@ -1490,28 +1490,6 @@ class RolesPermissionsWidget(QWidget):
         btn_add_u.clicked.connect(self._open_new_user_dialog)
         u_bar.addWidget(btn_add_u)
 
-        btn_ref_u = QPushButton("Refresh")
-        btn_ref_u.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 13))
-        btn_ref_u.setFixedHeight(32)
-        btn_ref_u.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        btn_ref_u.setStyleSheet("""
-            QPushButton {
-                background-color: #ffffff;
-                color: #0f766e;
-                border: 1px solid #cbd5e1;
-                border-radius: 6px;
-                padding: 4px 12px;
-                font-size: 12px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #f0fdf4;
-                border-color: #0f766e;
-            }
-        """)
-        btn_ref_u.clicked.connect(self._load_users)
-        u_bar.addWidget(btn_ref_u)
-
         u_layout.addLayout(u_bar)
 
         self.table_users = QTableWidget()

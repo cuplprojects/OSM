@@ -10,7 +10,7 @@ from PyQt6.QtGui import QFont, QIntValidator, QPainter, QColor, QPalette
 from PyQt6.QtWidgets import (
     QWidget, QHBoxLayout, QVBoxLayout, QLabel, QPushButton,
     QLineEdit, QComboBox, QFrame, QTableWidget, QHeaderView, QSizePolicy,
-    QStyleOption, QStyle, QDialog, QScrollArea, QStyledItemDelegate, QAbstractItemView
+    QStyleOption, QStyleOptionHeader, QStyle, QDialog, QScrollArea, QStyledItemDelegate, QAbstractItemView
 )
 
 from services.table_service import TableService
@@ -126,29 +126,6 @@ class TablePaginationWidget(QFrame):
         self.lbl_summary = QLabel()
         self.lbl_summary.setTextFormat(Qt.TextFormat.RichText)
         layout.addWidget(self.lbl_summary)
-
-        # Filters button (Top pagination only)
-        if self.position == "top":
-            self.btn_filter = QPushButton("Filters")
-            self.btn_filter.setIcon(get_svg_icon(SVG_FILTER_FUNNEL, "#0f766e", 12))
-            self.btn_filter.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.btn_filter.setFixedHeight(26)
-            self.btn_filter.setStyleSheet("""
-                QPushButton {
-                    background-color: #f0fdfa;
-                    color: #0f766e;
-                    border: 1px solid #99f6e4;
-                    border-radius: 6px;
-                    padding: 2px 10px;
-                    font-size: 11px;
-                    font-weight: 600;
-                }
-                QPushButton:hover {
-                    background-color: #ccfbf1;
-                    border-color: #0f766e;
-                }
-            """)
-            layout.addWidget(self.btn_filter)
 
         layout.addStretch()
 
@@ -276,45 +253,6 @@ class TablePaginationWidget(QFrame):
         self.lbl_summary.setText(
             f"Showing <b style='color: #111827;'>{start_it}–{end_it}</b> of <b style='color: #111827;'>{total_cnt}</b>"
         )
-
-        # Update Filter button state
-        if hasattr(self, "btn_filter"):
-            active_cnt = len(self.table_service.filters)
-            if active_cnt > 0:
-                self.btn_filter.setText(f"Filters ({active_cnt})")
-                self.btn_filter.setIcon(get_svg_icon(SVG_FILTER_FUNNEL, "#ffffff", 12))
-                self.btn_filter.setStyleSheet("""
-                    QPushButton {
-                        background-color: #0f766e;
-                        color: #ffffff;
-                        border: 1px solid #0f766e;
-                        border-radius: 6px;
-                        padding: 2px 10px;
-                        font-size: 11px;
-                        font-weight: 700;
-                    }
-                    QPushButton:hover {
-                        background-color: #0d9488;
-                    }
-                """)
-            else:
-                self.btn_filter.setText("Filters")
-                self.btn_filter.setIcon(get_svg_icon(SVG_FILTER_FUNNEL, "#0f766e", 12))
-                self.btn_filter.setStyleSheet("""
-                    QPushButton {
-                        background-color: #f0fdfa;
-                        color: #0f766e;
-                        border: 1px solid #99f6e4;
-                        border-radius: 6px;
-                        padding: 2px 10px;
-                        font-size: 11px;
-                        font-weight: 600;
-                    }
-                    QPushButton:hover {
-                        background-color: #ccfbf1;
-                        border-color: #0f766e;
-                    }
-                """)
 
         # 2. Sync page size combo
         idx = self.combo_page_size.findData(self.table_service.page_size)
@@ -463,6 +401,104 @@ def is_sno_column(header_text: str, col_index: int = -1) -> bool:
     return False
 
 
+def _select_combo_value(cb: QComboBox, curr_val: str):
+    """Selects matching item data in a filter combo box, handling booleans and case variants."""
+    if not curr_val:
+        return
+    idx = cb.findData(curr_val)
+    if idx < 0:
+        low = curr_val.strip().lower()
+        for i in range(cb.count()):
+            data_val = str(cb.itemData(i) or "").strip().lower()
+            if data_val == low:
+                idx = i
+                break
+        if idx < 0 and low in ("1", "true", "active"):
+            idx = cb.findData("Active")
+        elif idx < 0 and low in ("0", "false", "inactive"):
+            idx = cb.findData("Inactive")
+    if idx >= 0:
+        cb.setCurrentIndex(idx)
+
+
+def _build_column_filter_input(
+    table_service: TableService,
+    field_key: str,
+    column_title: str,
+    curr_val: str,
+    placeholder_prefix: str = "Filter",
+    on_submit=None,
+) -> QWidget:
+    """Builds the appropriate QComboBox or QLineEdit widget for filtering a column."""
+    custom_opts = (
+        table_service.get_filter_options(field_key)
+        if hasattr(table_service, "get_filter_options") else None
+    )
+
+    if custom_opts is not None:
+        options = list(custom_opts)
+        # Merge any live values present in current table rows that aren't already listed
+        known_vals = {str(v).strip().lower() for _, v in options}
+        for row in (getattr(table_service, "items", None) or []):
+            if not isinstance(row, dict):
+                continue
+            raw = row.get(field_key)
+            if raw is not None and str(raw).strip():
+                raw_str = str(raw).strip()
+                if raw_str.lower() not in known_vals and field_key.lower() == "status":
+                    options.append((raw_str.replace("_", " ").title(), raw_str))
+                    known_vals.add(raw_str.lower())
+        cb = QComboBox()
+        cb.addItem("All (No filter)", "")
+        for label, value in options:
+            cb.addItem(str(label), str(value))
+        _select_combo_value(cb, curr_val)
+        return cb
+
+    if field_key.lower() in ("status", "isactive"):
+        rows = (getattr(table_service, "all_items", None) or []) or (getattr(table_service, "items", None) or [])
+        bool_tokens = {"0", "1", "true", "false", "active", "inactive", "enabled", "disabled"}
+        distinct_non_bool = []
+        seen = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            raw = row.get(field_key)
+            if raw is None or not str(raw).strip():
+                continue
+            s = str(raw).strip()
+            if s.lower() not in bool_tokens and s.lower() not in seen:
+                distinct_non_bool.append((s.replace("_", " ").title(), s))
+                seen.add(s.lower())
+
+        cb = QComboBox()
+        cb.addItem("All (No filter)", "")
+        if distinct_non_bool:
+            for label, value in distinct_non_bool:
+                cb.addItem(label, value)
+        else:
+            cb.addItem("Active", "Active")
+            cb.addItem("Inactive", "Inactive")
+        _select_combo_value(cb, curr_val)
+        return cb
+
+    if "attendance" in field_key.lower():
+        cb = QComboBox()
+        cb.addItem("All (No filter)", "")
+        cb.addItem("Present", "Present")
+        cb.addItem("Absent", "Absent")
+        cb.addItem("Malpractice", "Malpractice")
+        _select_combo_value(cb, curr_val)
+        return cb
+
+    txt = QLineEdit()
+    txt.setPlaceholderText(f"{placeholder_prefix} {column_title}...")
+    txt.setText(curr_val)
+    if on_submit is not None:
+        txt.returnPressed.connect(on_submit)
+    return txt
+
+
 class ColumnFilterPopover(QFrame):
     """
     Floating popover for filtering a specific column against the backend.
@@ -544,44 +580,20 @@ class ColumnFilterPopover(QFrame):
         curr_val = str(self.table_service.filters.get(self.field_key) or "")
 
         # Input widget
-        is_status = self.field_key.lower() in ("status", "isactive")
-        is_att = "attendance" in self.field_key.lower()
-
-        if is_status:
-            self.combo = QComboBox()
-            self.combo.addItem("All (No filter)", "")
-            self.combo.addItem("Active", "Active")
-            self.combo.addItem("Inactive", "Inactive")
-            if curr_val:
-                idx = self.combo.findData(curr_val)
-                if idx >= 0:
-                    self.combo.setCurrentIndex(idx)
-                elif curr_val.lower() in ("1", "true", "active"):
-                    self.combo.setCurrentIndex(1)
-                elif curr_val.lower() in ("0", "false", "inactive"):
-                    self.combo.setCurrentIndex(2)
-            layout.addWidget(self.combo)
-            self.input_widget = self.combo
-        elif is_att:
-            self.combo = QComboBox()
-            self.combo.addItem("All (No filter)", "")
-            self.combo.addItem("Present", "Present")
-            self.combo.addItem("Absent", "Absent")
-            self.combo.addItem("Malpractice", "Malpractice")
-            if curr_val:
-                idx = self.combo.findData(curr_val)
-                if idx >= 0:
-                    self.combo.setCurrentIndex(idx)
-            layout.addWidget(self.combo)
-            self.input_widget = self.combo
+        self.input_widget = _build_column_filter_input(
+            self.table_service,
+            self.field_key,
+            self.column_title,
+            curr_val,
+            placeholder_prefix="Filter",
+            on_submit=self._apply,
+        )
+        if isinstance(self.input_widget, QComboBox):
+            self.combo = self.input_widget
         else:
-            self.txt_filter = QLineEdit()
-            self.txt_filter.setPlaceholderText(f"Filter {self.column_title}...")
-            self.txt_filter.setText(curr_val)
-            self.txt_filter.returnPressed.connect(self._apply)
-            layout.addWidget(self.txt_filter)
-            self.input_widget = self.txt_filter
+            self.txt_filter = self.input_widget
             QTimer.singleShot(50, self.txt_filter.setFocus)
+        layout.addWidget(self.input_widget)
 
         # Action Buttons
         btn_row = QHBoxLayout()
@@ -728,34 +740,15 @@ class QuickColumnFiltersDialog(QDialog):
             field_box.addWidget(lbl)
 
             curr_val = str(current_filters.get(field, ""))
-            if field.lower() in ("status", "isactive"):
-                cb = QComboBox()
-                cb.addItem("All (No filter)", "")
-                cb.addItem("Active", "Active")
-                cb.addItem("Inactive", "Inactive")
-                if curr_val.lower() in ("1", "true", "active"):
-                    cb.setCurrentIndex(1)
-                elif curr_val.lower() in ("0", "false", "inactive"):
-                    cb.setCurrentIndex(2)
-                field_box.addWidget(cb)
-                self._inputs[field] = cb
-            elif "attendance" in field.lower():
-                cb = QComboBox()
-                cb.addItem("All (No filter)", "")
-                cb.addItem("Present", "Present")
-                cb.addItem("Absent", "Absent")
-                cb.addItem("Malpractice", "Malpractice")
-                idx = cb.findData(curr_val)
-                if idx >= 0:
-                    cb.setCurrentIndex(idx)
-                field_box.addWidget(cb)
-                self._inputs[field] = cb
-            else:
-                txt = QLineEdit()
-                txt.setPlaceholderText(f"Filter by {clean_title}...")
-                txt.setText(curr_val)
-                field_box.addWidget(txt)
-                self._inputs[field] = txt
+            inp_widget = _build_column_filter_input(
+                self.table_service,
+                field,
+                clean_title,
+                curr_val,
+                placeholder_prefix="Filter by",
+            )
+            field_box.addWidget(inp_widget)
+            self._inputs[field] = inp_widget
 
             form_layout.addLayout(field_box)
 
@@ -901,6 +894,16 @@ class ActiveFiltersBar(QFrame):
 
         for field_key, filter_val in filters.items():
             title = field_to_title.get(field_key, field_key)
+            disp_val = filter_val
+            opts = (
+                self.table_service.get_filter_options(field_key)
+                if hasattr(self.table_service, "get_filter_options") else None
+            )
+            if opts:
+                for lbl_opt, val_opt in opts:
+                    if str(val_opt).lower() == str(filter_val).lower():
+                        disp_val = lbl_opt
+                        break
             chip = QFrame()
             chip.setStyleSheet("""
                 QFrame {
@@ -913,7 +916,7 @@ class ActiveFiltersBar(QFrame):
             c_layout.setContentsMargins(8, 2, 8, 2)
             c_layout.setSpacing(6)
 
-            lbl_chip = QLabel(f"<b>{title}:</b> {filter_val}")
+            lbl_chip = QLabel(f"<b>{title}:</b> {disp_val}")
             lbl_chip.setStyleSheet("font-size: 11px; color: #0f766e;")
             c_layout.addWidget(lbl_chip)
 
@@ -991,19 +994,35 @@ class FilterableHeaderView(QHeaderView):
         from PyQt6.QtCore import QSize
         base_size = super().sectionSizeFromContents(logicalIndex)
         if not self._is_sno(logicalIndex) and self.table_service.get_field_for_column(logicalIndex):
-            return QSize(base_size.width() + 26, base_size.height())
+            return QSize(base_size.width() + 36, base_size.height())
         return base_size
 
     def paintSection(self, painter: QPainter, rect: QRect, logicalIndex: int):
-        super().paintSection(painter, rect, logicalIndex)
         if self._is_sno(logicalIndex):
+            super().paintSection(painter, rect, logicalIndex)
             return
 
         field = self.table_service.get_field_for_column(logicalIndex)
         if not field:
+            super().paintSection(painter, rect, logicalIndex)
             return
 
-        icon_rect = QRect(rect.right() - 19, rect.top() + (rect.height() - 14) // 2, 14, 14)
+        painter.save()
+        opt = QStyleOptionHeader()
+        self.initStyleOption(opt)
+        self.initStyleOptionForIndex(opt, logicalIndex)
+        opt.rect = rect
+        opt.text = ""
+        self.style().drawControl(QStyle.ControlElement.CE_HeaderSection, opt, painter, self)
+
+        label_opt = QStyleOptionHeader()
+        self.initStyleOption(label_opt)
+        self.initStyleOptionForIndex(label_opt, logicalIndex)
+        label_opt.rect = rect.adjusted(4, 0, -26, 0)
+        self.style().drawControl(QStyle.ControlElement.CE_HeaderLabel, label_opt, painter, self)
+        painter.restore()
+
+        icon_rect = QRect(rect.right() - 20, rect.top() + (rect.height() - 14) // 2, 14, 14)
         is_filtered = bool(self.table_service.filters.get(field))
 
         if is_filtered:
@@ -1159,28 +1178,30 @@ class PaginatedTableContainer(QFrame):
         pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#0f172a"))
         self.table.setPalette(pal)
         self.table.setItemDelegate(TableItemDelegate(self.table))
-        self.table.setStyleSheet("""
-            QTableWidget {
+        sel_bg = "transparent" if self.table.selectionMode() == QAbstractItemView.SelectionMode.NoSelection else "#f1f5f9"
+        sel_hover_bg = "transparent" if self.table.selectionMode() == QAbstractItemView.SelectionMode.NoSelection else "#e2e8f0"
+        self.table.setStyleSheet(f"""
+            QTableWidget {{
                 border: none;
                 border-radius: 0px;
                 background-color: #ffffff;
                 outline: none;
-                selection-background-color: #f0fdfa;
+                selection-background-color: {sel_bg};
                 selection-color: #0f172a;
-            }
-            QTableWidget::item {
+            }}
+            QTableWidget::item {{
                 border-bottom: 1px solid #f1f5f9;
                 padding: 4px 8px;
-            }
-            QTableWidget::item:selected {
-                background-color: #f0fdfa;
-            }
-            QTableWidget::item:selected:hover {
-                background-color: #e6f4f1;
-            }
-            QTableWidget::item:hover:!selected {
+            }}
+            QTableWidget::item:selected {{
+                background-color: {sel_bg};
+            }}
+            QTableWidget::item:selected:hover {{
+                background-color: {sel_hover_bg};
+            }}
+            QTableWidget::item:hover:!selected {{
                 background-color: #f8fafc;
-            }
+            }}
         """)
         layout.addWidget(self.table)
 
@@ -1195,8 +1216,6 @@ class PaginatedTableContainer(QFrame):
     def _bind_signals(self):
         # Click on horizontal header -> sort
         self.header_view.sectionClicked.connect(self._on_header_section_clicked)
-        if hasattr(self.top_pagination, "btn_filter"):
-            self.top_pagination.btn_filter.clicked.connect(self._open_all_filters_dialog)
 
         self.table_service.data_changed.connect(self._on_service_data_changed)
 
@@ -1293,3 +1312,5 @@ class PaginatedTableContainer(QFrame):
 
             if header_item and header_item.text() != display_title:
                 header_item.setText(display_title)
+                if hasattr(self, "header_view") and self.header_view.sectionResizeMode(col) == QHeaderView.ResizeMode.ResizeToContents:
+                    self.table.resizeColumnToContents(col)

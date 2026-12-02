@@ -1705,7 +1705,11 @@ class DatabaseManager:
                 conditions.append("(generated_barcode LIKE %s OR pdf_name LIKE %s)")
                 params.extend([f"%{search_query}%", f"%{search_query}%"])
             where_clause = " WHERE " + " AND ".join(conditions)
-            q = f"SELECT * FROM pdf_records{where_clause} ORDER BY 1 DESC LIMIT %s"
+            q = (
+                "SELECT id, pdf_id, project_id, projectpaperid, pdf_name, pdf_location, "
+                "generated_barcode, inbuilt_barcode, total_pages, status, sync_status, synced_at, sync_error "
+                f"FROM pdf_records{where_clause} ORDER BY 1 DESC LIMIT %s"
+            )
             params.append(limit)
             cursor.execute(q, tuple(params))
 
@@ -2994,11 +2998,20 @@ class DatabaseManager:
 
         # Backend Column Filters
         filters = filters or {}
-        for f_key in ("pdf_name", "generated_barcode", "inbuilt_barcode", "status", "sync_status"):
+        for f_key in ("pdf_name", "generated_barcode", "inbuilt_barcode", "status"):
             f_val = filters.get(f_key)
             if f_val and str(f_val).strip() and str(f_val).lower() not in ("all", "none"):
-                conditions.append(f"{f_key} LIKE %s")
-                params.append(f"%{str(f_val).strip()}%")
+                conditions.append(f"LOWER(COALESCE({f_key}, '')) LIKE %s")
+                params.append(f"%{str(f_val).strip().lower()}%")
+        sf = filters.get("sync_status")
+        if sf is not None and str(sf).strip() and str(sf).lower() not in ("all", "none"):
+            sf_low = str(sf).strip().lower()
+            if sf_low in ("1", "synced"):
+                conditions.append("sync_status = 1")
+            elif sf_low in ("2", "failed"):
+                conditions.append("sync_status = 2")
+            elif sf_low in ("0", "pending"):
+                conditions.append("(sync_status = 0 OR sync_status IS NULL)")
         if filters.get("total_pages") and str(filters.get("total_pages")).isdigit():
             conditions.append("total_pages = %s")
             params.append(int(filters["total_pages"]))
@@ -3016,14 +3029,19 @@ class DatabaseManager:
             "id": "id",
             "pdf_name": "pdf_name",
             "generated_barcode": "generated_barcode",
+            "inbuilt_barcode": "inbuilt_barcode",
             "total_pages": "total_pages",
-            "created_at": "created_at"
+            "status": "status",
+            "sync_status": "sync_status"
         }
         order_col = sort_map.get(sort_field, "id")
         order_dir = "DESC" if str(sort_order).lower() == "desc" else "DESC"
 
         query_sql = f"""
-        SELECT * FROM pdf_records
+        SELECT id, pdf_id, project_id, projectpaperid, pdf_name, pdf_location,
+               generated_barcode, inbuilt_barcode, total_pages, status,
+               sync_status, synced_at, sync_error
+        FROM pdf_records
         {where_clause}
         ORDER BY {order_col} {order_dir}
         LIMIT %s OFFSET %s

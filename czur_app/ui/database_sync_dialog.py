@@ -310,13 +310,6 @@ class DatabaseSyncWidget(QWidget):
 
         action_bar.addStretch()
 
-        self.btn_refresh_status = QPushButton("⟳ Refresh")
-        self.btn_refresh_status.setObjectName("btnRefresh")
-        self.btn_refresh_status.setFixedHeight(38)
-        self.btn_refresh_status.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_refresh_status.clicked.connect(self._refresh_status)
-        action_bar.addWidget(self.btn_refresh_status)
-
         layout.addLayout(action_bar)
 
         # Progress Indicator (Animated during sync)
@@ -944,22 +937,6 @@ class DatabaseSyncWidget(QWidget):
             QPushButton:hover {{
                 background-color: {btn_sec_hover};
                 border-color: {border_focus};
-            }}
-        """)
-
-        self.btn_refresh_status.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {btn_sec_bg};
-                color: {text_secondary};
-                font-weight: 600;
-                font-size: 12px;
-                padding: 6px 16px;
-                border-radius: 6px;
-                border: 1px solid {border_input};
-            }}
-            QPushButton:hover {{
-                background-color: {btn_sec_hover};
-                color: {text_primary};
             }}
         """)
 

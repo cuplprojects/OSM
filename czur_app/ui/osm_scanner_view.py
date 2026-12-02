@@ -1004,6 +1004,151 @@ OSM_NAV_BTN_ACTIVE_STYLE = """
 """
 
 
+class BulkEditTemplatesDialog(QDialog):
+    """Modal dialog for applying shared configuration updates across multiple checked templates."""
+
+    def __init__(self, templates: List[Dict[str, Any]], parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.templates = templates or []
+        self.setWindowTitle(f"Edit {len(self.templates)} Selected Templates")
+        self.setMinimumWidth(480)
+        self._field_controls: List[Tuple[str, QCheckBox, QWidget]] = []
+        self._setup_ui()
+
+    def _setup_ui(self):
+        self.setStyleSheet("""
+            QDialog { background-color: #f8fafc; }
+            QLabel { color: #0f172a; font-size: 12px; }
+            QSpinBox, QLineEdit, QComboBox {
+                background-color: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 4px 8px;
+                min-height: 28px;
+                color: #0f172a;
+            }
+        """)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
+
+        names = ", ".join(str(t.get("template_name", f"#{t.get('template_id')}")) for t in self.templates[:5])
+        if len(self.templates) > 5:
+            names += f" (+{len(self.templates) - 5} more)"
+        lbl_hdr = QLabel(
+            f"<b>Bulk Edit {len(self.templates)} Templates</b><br>"
+            f"<span style='color: #64748b; font-size: 11px;'>Selected: {names}<br>"
+            "Check each field below that you want to update across all selected templates.</span>"
+        )
+        lbl_hdr.setWordWrap(True)
+        layout.addWidget(lbl_hdr)
+
+        form_card = QFrame()
+        form_card.setStyleSheet("QFrame { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; }")
+        grid = QGridLayout(form_card)
+        grid.setContentsMargins(14, 12, 14, 12)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(10)
+
+        first = self.templates[0] if self.templates else {}
+
+        spin_pages = QSpinBox()
+        spin_pages.setRange(1, 500)
+        spin_pages.setValue(int(first.get("total_pages", 32) or 32))
+
+        txt_range = QLineEdit(str(first.get("page_range", "1-32") or "1-32"))
+
+        spin_skip = QSpinBox()
+        spin_skip.setRange(0, 50)
+        spin_skip.setValue(int(first.get("skip_pages", 0) or 0))
+
+        combo_dpi = QComboBox()
+        for d in (150, 200, 300, 600):
+            combo_dpi.addItem(f"{d} DPI", d)
+        idx_d = combo_dpi.findData(int(first.get("dpi", 300) or 300))
+        if idx_d >= 0:
+            combo_dpi.setCurrentIndex(idx_d)
+
+        spin_quality = QSpinBox()
+        spin_quality.setRange(10, 100)
+        spin_quality.setValue(int(first.get("quality", 90) or 90))
+
+        combo_ocr = QComboBox()
+        combo_ocr.addItem("Per-Scan Sequence OCR", "on_scan")
+        combo_ocr.addItem("Verify After Booklet", "after_booklet")
+        combo_ocr.addItem("Sequence OCR Off", "off")
+        idx_o = combo_ocr.findData(str(first.get("ocr_validation_mode") or "on_scan"))
+        if idx_o >= 0:
+            combo_ocr.setCurrentIndex(idx_o)
+
+        combo_blur = QComboBox()
+        for b in ("NONE", "TOP", "BOTTOM", "FULL"):
+            combo_blur.addItem(b, b)
+        idx_b = combo_blur.findData(str(first.get("blur_area") or "NONE").upper())
+        if idx_b >= 0:
+            combo_blur.setCurrentIndex(idx_b)
+
+        rows_spec = [
+            ("total_pages", "Total Pages", spin_pages),
+            ("page_range", "Page Range", txt_range),
+            ("skip_pages", "Skip Pages", spin_skip),
+            ("dpi", "Resolution (DPI)", combo_dpi),
+            ("quality", "Quality (%)", spin_quality),
+            ("ocr_validation_mode", "Sequence OCR Mode", combo_ocr),
+            ("blur_area", "Blur Area", combo_blur),
+        ]
+
+        for r_idx, (key, label, editor) in enumerate(rows_spec):
+            chk = QCheckBox(label)
+            chk.setStyleSheet("font-weight: 600; color: #334155;")
+            editor.setEnabled(False)
+            chk.toggled.connect(editor.setEnabled)
+            grid.addWidget(chk, r_idx, 0)
+            grid.addWidget(editor, r_idx, 1)
+            self._field_controls.append((key, chk, editor))
+
+        layout.addWidget(form_card)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        btn_cancel = QPushButton("Cancel")
+        btn_cancel.setFixedHeight(34)
+        btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_cancel.setStyleSheet("QPushButton { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0 16px; font-weight: 600; color: #475569; }")
+        btn_cancel.clicked.connect(self.reject)
+        btn_row.addWidget(btn_cancel)
+
+        btn_apply = QPushButton("Apply Changes")
+        btn_apply.setObjectName("primaryButton")
+        btn_apply.setFixedHeight(34)
+        btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_apply.clicked.connect(self._on_apply)
+        btn_row.addWidget(btn_apply)
+        layout.addLayout(btn_row)
+
+    def _on_apply(self):
+        if not any(chk.isChecked() for _, chk, _ in self._field_controls):
+            QMessageBox.information(self, "Select Fields", "Please check at least one field to update.")
+            return
+        self.accept()
+
+    def get_updates(self) -> Dict[str, Any]:
+        updates: Dict[str, Any] = {}
+        for key, chk, editor in self._field_controls:
+            if not chk.isChecked():
+                continue
+            if isinstance(editor, QSpinBox):
+                updates[key] = int(editor.value())
+            elif isinstance(editor, QLineEdit):
+                updates[key] = editor.text().strip()
+            elif isinstance(editor, QComboBox):
+                val = editor.currentData()
+                updates[key] = val
+                if key == "ocr_validation_mode":
+                    updates["has_page_number"] = (val != "off")
+        return updates
+
+
 # =============================================================================
 # Main OSM Scanner View Widget
 # =============================================================================
@@ -1086,8 +1231,8 @@ class OSMScannerView(QWidget):
             parent=self
         )
         self.service_templates.set_column_mappings({
-            0: "template_name", 1: "total_pages", 2: "page_range", 3: "skip_pages",
-            4: "dpi", 5: "page_no_position", 6: "blur_area"
+            1: "template_name", 2: "total_pages", 3: "page_range", 4: "skip_pages",
+            5: "dpi", 6: "page_no_position", 7: "blur_area"
         })
         self.service_templates.data_changed.connect(self._render_templates_table)
 
@@ -1169,7 +1314,14 @@ class OSMScannerView(QWidget):
         )
         self.service_records.set_column_mappings({
             0: "id", 1: "pdf_name", 2: "generated_barcode", 3: "inbuilt_barcode",
-            4: "total_pages", 5: "status", 6: "created_at", 7: "sync_status"
+            4: "total_pages", 5: "sync_status"
+        })
+        self.service_records.set_filter_options({
+            "sync_status": [
+                ("Synced", "1"),
+                ("Pending", "0"),
+                ("Failed", "2"),
+            ],
         })
         self.service_records.data_changed.connect(self._render_records_table)
 
@@ -2777,28 +2929,6 @@ class OSMScannerView(QWidget):
 
         search_row.addStretch(1)
 
-        btn_refresh = QPushButton("Refresh")
-        btn_refresh.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 14))
-        btn_refresh.setFixedHeight(34)
-        btn_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_refresh.setStyleSheet("""
-            QPushButton {
-                background-color: #ffffff;
-                border: 1px solid #cbd5e1;
-                border-radius: 6px;
-                padding: 4px 14px;
-                font-size: 11.5px;
-                font-weight: 600;
-                color: #0f766e;
-            }
-            QPushButton:hover {
-                background-color: #f0fdfa;
-                border-color: #0f766e;
-            }
-        """)
-        btn_refresh.clicked.connect(self._refresh_records)
-        search_row.addWidget(btn_refresh)
-
         btn_sync = QPushButton("Sync with Server")
         btn_sync.setIcon(get_svg_icon(SVG_DATABASE, "#ffffff", 14))
         btn_sync.setObjectName("primaryButton")
@@ -2820,18 +2950,15 @@ class OSMScannerView(QWidget):
 
         # Table
         self.table_records = QTableWidget()
-        self.table_records.setColumnCount(8)
+        self.table_records.setColumnCount(6)
         self.table_records.setHorizontalHeaderLabels([
-            "S.No.", "PDF Name", "Generated Barcode", "Inbuilt Barcode", "Pages", "Status", "Timestamp", "Server Sync"
+            "S.No.", "PDF Name", "Generated Barcode", "Inbuilt Barcode", "Pages", "Server Sync"
         ])
         self.table_records.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table_records.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
         self.table_records.setColumnWidth(0, 65)
         self.table_records.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        self.table_records.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Interactive)
-        self.table_records.setColumnWidth(5, 110)
-        self.table_records.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.Interactive)
-        self.table_records.setColumnWidth(7, 110)
+        self.table_records.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         self.table_records.verticalHeader().setVisible(False)
         self.table_records.setAlternatingRowColors(True)
         self.table_records.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -2891,28 +3018,6 @@ class OSMScannerView(QWidget):
         btn_new_sub.clicked.connect(self._open_new_subject_dialog)
         sub_toolbar.addWidget(btn_new_sub)
 
-        btn_ref_sub = QPushButton("Refresh")
-        btn_ref_sub.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 14))
-        btn_ref_sub.setFixedHeight(34)
-        btn_ref_sub.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_ref_sub.setStyleSheet("""
-            QPushButton {
-                background-color: #ffffff;
-                border: 1px solid #cbd5e1;
-                border-radius: 6px;
-                padding: 4px 14px;
-                font-size: 11.5px;
-                font-weight: 600;
-                color: #0f766e;
-            }
-            QPushButton:hover {
-                background-color: #f0fdfa;
-                border-color: #0f766e;
-            }
-        """)
-        btn_ref_sub.clicked.connect(self._load_masters_data)
-        sub_toolbar.addWidget(btn_ref_sub)
-
         sub_layout.addWidget(sub_toolbar_widget)
         sub_layout.addSpacing(10)
 
@@ -2941,7 +3046,7 @@ class OSMScannerView(QWidget):
         # Standardized Web Page Header matching Web Portal (ProjectConfigHeader.jsx)
         self.header_papers = WebPageHeaderWidget(
             title="Examination Papers",
-            subtitle="View registered examination paper codes, subjects, and marking specifications",
+            subtitle="View Registered Paper Details",
             active_tab_id="papers",
             show_nav_tabs=False,
             parent=self.tab_papers
@@ -2950,10 +3055,9 @@ class OSMScannerView(QWidget):
         self.header_papers.tab_clicked.connect(self._on_header_nav_tab_clicked)
         papers_layout.addWidget(self.header_papers)
 
-        # Sub-tab & Action Toolbar (Read-only mode: title on left, search & refresh on right)
-        self.toolbar_papers = WebSubTabToolbar(read_only=True, parent=self.tab_papers)
+        # Sub-tab & Action Toolbar (Read-only mode: title on left, search on right)
+        self.toolbar_papers = WebSubTabToolbar(read_only=True, show_refresh=False, parent=self.tab_papers)
         self.toolbar_papers.search_changed.connect(self.service_papers.set_search)
-        self.toolbar_papers.refresh_clicked.connect(self.service_papers.refresh)
         papers_layout.addWidget(self.toolbar_papers)
 
         # 7-column read-only table widget
@@ -2970,25 +3074,17 @@ class OSMScannerView(QWidget):
         ])
         header = self.table_papers.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        self.table_papers.setColumnWidth(0, 135)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
-        self.table_papers.setColumnWidth(2, 130)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
-        self.table_papers.setColumnWidth(3, 115)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Interactive)
-        self.table_papers.setColumnWidth(5, 115)
-        header.setSectionResizeMode(6, QHeaderView.ResizeMode.Interactive)
-        self.table_papers.setColumnWidth(6, 125)
+        for col_idx in (0, 2, 3, 5, 6):
+            header.setSectionResizeMode(col_idx, QHeaderView.ResizeMode.ResizeToContents)
+        for col_idx in (1, 4):
+            header.setSectionResizeMode(col_idx, QHeaderView.ResizeMode.Stretch)
         self.table_papers.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
         self.table_papers.verticalHeader().setVisible(False)
         self.table_papers.verticalHeader().setDefaultSectionSize(38)
-        self.table_papers.setAlternatingRowColors(True)
-        self.table_papers.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table_papers.setAlternatingRowColors(False)
+        self.table_papers.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self.table_papers.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.table_papers.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table_papers.setShowGrid(False)
         self.table_papers.setStyleSheet("""
@@ -2997,13 +3093,14 @@ class OSMScannerView(QWidget):
                 border: 1px solid #e2e8f0;
                 border-radius: 8px;
                 gridline-color: transparent;
+                selection-background-color: transparent;
             }
             QTableWidget::item {
                 border-bottom: 1px solid #f1f5f9;
                 padding: 2px 6px;
             }
             QTableWidget::item:selected {
-                background-color: #f0fdfa;
+                background-color: transparent;
             }
             QHeaderView::section {
                 background-color: #ffffff;
@@ -3064,14 +3161,6 @@ class OSMScannerView(QWidget):
         btn_new_bc.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_new_bc.clicked.connect(self._open_barcode_editor_dialog)
         bc_toolbar.addWidget(btn_new_bc)
-
-        btn_ref_bc = QPushButton("Refresh")
-        btn_ref_bc.setIcon(get_svg_icon(SVG_REFRESH, "#ffffff", 14))
-        btn_ref_bc.setObjectName("primaryButton")
-        btn_ref_bc.setFixedHeight(34)
-        btn_ref_bc.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_ref_bc.clicked.connect(self._load_masters_data)
-        bc_toolbar.addWidget(btn_ref_bc)
 
         bc_layout.addWidget(bc_toolbar_widget)
         bc_layout.addSpacing(10)
@@ -3169,29 +3258,25 @@ class OSMScannerView(QWidget):
         btn_del_tpl.clicked.connect(self._delete_selected_table_template)
         tpl_toolbar.addWidget(btn_del_tpl)
 
-        btn_ref_tpl = QPushButton("Refresh")
-        btn_ref_tpl.setIcon(get_svg_icon(SVG_REFRESH, "#ffffff", 14))
-        btn_ref_tpl.setObjectName("primaryButton")
-        btn_ref_tpl.setFixedHeight(34)
-        btn_ref_tpl.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_ref_tpl.clicked.connect(self._load_masters_data)
-        tpl_toolbar.addWidget(btn_ref_tpl)
-
         tpl_layout.addWidget(tpl_toolbar_widget)
         tpl_layout.addSpacing(10)
 
         self.table_templates = QTableWidget()
-        self.table_templates.setColumnCount(8)
+        self.table_templates.setColumnCount(9)
         self.table_templates.setHorizontalHeaderLabels([
-            "Template Name", "Total Pages", "Page Range", "Skip Pages", "DPI / Quality", "Page No ROI", "Blur Area", "Actions"
+            "", "Template Name", "Total Pages", "Page Range", "Skip Pages", "DPI / Quality", "Page No ROI", "Blur Area", "Actions"
         ])
+        if self.table_templates.horizontalHeaderItem(0):
+            self.table_templates.horizontalHeaderItem(0).setToolTip("Click to select / deselect all visible templates")
         self.table_templates.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.table_templates.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_templates.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self.table_templates.setColumnWidth(0, 44)
         self.table_templates.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.table_templates.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.table_templates.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        self.table_templates.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.Fixed)
-        self.table_templates.setColumnWidth(7, 95)
+        self.table_templates.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_templates.horizontalHeader().setSectionResizeMode(8, QHeaderView.ResizeMode.Fixed)
+        self.table_templates.setColumnWidth(8, 95)
         self.table_templates.verticalHeader().setVisible(False)
         self.table_templates.setAlternatingRowColors(True)
         self.table_templates.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
@@ -3214,6 +3299,7 @@ class OSMScannerView(QWidget):
         self.table_templates.verticalHeader().setDefaultSectionSize(40)
         self.table_templates.doubleClicked.connect(self._on_template_table_double_clicked)
         self.container_templates = PaginatedTableContainer(self.table_templates, self.service_templates)
+        self.container_templates.header_view.sectionClicked.connect(self._on_templates_header_clicked)
         tpl_layout.addWidget(self.container_templates)
         tpl_layout.addStretch(1)
 
@@ -3859,28 +3945,6 @@ class OSMScannerView(QWidget):
         tbl_toolbar.addWidget(self.txt_search_qp)
 
         tbl_toolbar.addStretch(1)
-
-        btn_ref_qp = QPushButton("Refresh")
-        btn_ref_qp.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 14))
-        btn_ref_qp.setFixedHeight(34)
-        btn_ref_qp.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_ref_qp.setStyleSheet("""
-            QPushButton {
-                background-color: #ffffff;
-                border: 1px solid #cbd5e1;
-                border-radius: 6px;
-                padding: 4px 14px;
-                font-size: 11.5px;
-                font-weight: 600;
-                color: #0f766e;
-            }
-            QPushButton:hover {
-                background-color: #f0fdfa;
-                border-color: #0f766e;
-            }
-        """)
-        btn_ref_qp.clicked.connect(self._load_master_qps)
-        tbl_toolbar.addWidget(btn_ref_qp)
 
         layout.addWidget(tbl_toolbar_widget)
         layout.addSpacing(10)
@@ -4563,20 +4627,31 @@ class OSMScannerView(QWidget):
             row = self.table_templates.rowCount()
             self.table_templates.insertRow(row)
 
+            # Col 0: Row Selection Checkbox
+            chk_wrap = QWidget()
+            chk_layout = QHBoxLayout(chk_wrap)
+            chk_layout.setContentsMargins(0, 0, 0, 0)
+            chk_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            row_chk = QCheckBox()
+            row_chk.setCursor(Qt.CursorShape.PointingHandCursor)
+            row_chk.setProperty("template_id", t.get("template_id"))
+            chk_layout.addWidget(row_chk)
+            self.table_templates.setCellWidget(row, 0, chk_wrap)
+
             # Store template_id in UserRole of the name item
             name_item = QTableWidgetItem(t.get("template_name", ""))
             name_item.setData(Qt.ItemDataRole.UserRole, t.get("template_id"))
 
-            self.table_templates.setItem(row, 0, name_item)
-            self.table_templates.setItem(row, 1, QTableWidgetItem(str(t.get("total_pages", ""))))
-            self.table_templates.setItem(row, 2, QTableWidgetItem(str(t.get("page_range", ""))))
-            self.table_templates.setItem(row, 3, QTableWidgetItem(str(t.get("skip_pages", 0))))
-            self.table_templates.setItem(row, 4, QTableWidgetItem(f"{t.get('dpi', 300)} DPI / {t.get('quality', 90)}%"))
+            self.table_templates.setItem(row, 1, name_item)
+            self.table_templates.setItem(row, 2, QTableWidgetItem(str(t.get("total_pages", ""))))
+            self.table_templates.setItem(row, 3, QTableWidgetItem(str(t.get("page_range", ""))))
+            self.table_templates.setItem(row, 4, QTableWidgetItem(str(t.get("skip_pages", 0))))
+            self.table_templates.setItem(row, 5, QTableWidgetItem(f"{t.get('dpi', 300)} DPI / {t.get('quality', 90)}%"))
             has_pno = bool(t.get("has_page_number", True))
             pno_pos = str(t.get("page_no_position", "") or "")
             pno_display = pno_pos if has_pno else "Not Available"
-            self.table_templates.setItem(row, 5, QTableWidgetItem(pno_display))
-            self.table_templates.setItem(row, 6, QTableWidgetItem(str(t.get("blur_area") or "-")))
+            self.table_templates.setItem(row, 6, QTableWidgetItem(pno_display))
+            self.table_templates.setItem(row, 7, QTableWidgetItem(str(t.get("blur_area") or "-")))
 
             # Inline Action Buttons in table (Icon-only with hover tooltips)
             action_widget = QWidget()
@@ -4632,7 +4707,7 @@ class OSMScannerView(QWidget):
 
             action_layout.addWidget(btn_row_edit)
             action_layout.addWidget(btn_row_del)
-            self.table_templates.setCellWidget(row, 7, action_widget)
+            self.table_templates.setCellWidget(row, 8, action_widget)
 
         if hasattr(self, "container_templates"):
             self.container_templates._adjust_table_height()
@@ -4828,6 +4903,11 @@ class OSMScannerView(QWidget):
             lbl_mm.setStyleSheet("font-size: 12px; font-weight: 800; color: #0f766e; padding-left: 6px;")
             self.table_papers.setCellWidget(row, 6, lbl_mm)
 
+        hdr = self.table_papers.horizontalHeader()
+        for col_idx in (0, 2, 3, 5, 6):
+            if hdr.sectionResizeMode(col_idx) == QHeaderView.ResizeMode.ResizeToContents:
+                self.table_papers.resizeColumnToContents(col_idx)
+        hdr.resizeSections()
         if hasattr(self, "container_papers"):
             self.container_papers._adjust_table_height()
 
@@ -5656,22 +5736,88 @@ class OSMScannerView(QWidget):
             self._load_masters_data()
             self._load_saved_project_configuration()
 
-    def _edit_selected_table_template(self):
-        curr_row = self.table_templates.currentRow()
-        if curr_row < 0:
-            QMessageBox.information(self, "Edit Template", "Please select a template from the table first.")
+    def _get_checked_template_rows(self) -> List[tuple]:
+        """Returns [(template_id, template_name, row_idx), ...] for checked rows in table_templates."""
+        selected = []
+        if not hasattr(self, "table_templates"):
+            return selected
+        for r in range(self.table_templates.rowCount()):
+            cell_w = self.table_templates.cellWidget(r, 0)
+            chk = cell_w.findChild(QCheckBox) if cell_w else None
+            if chk and chk.isChecked():
+                name_item = self.table_templates.item(r, 1)
+                tid = (name_item.data(Qt.ItemDataRole.UserRole) if name_item else None) or chk.property("template_id")
+                tname = name_item.text() if name_item else f"Template #{tid}"
+                if tid is not None:
+                    selected.append((int(tid), tname, r))
+        return selected
+
+    def _on_templates_header_clicked(self, col: int):
+        """Clicking the checkbox header column toggles selection of all visible template rows."""
+        if col != 0 or not hasattr(self, "table_templates"):
             return
-        tpl_name_item = self.table_templates.item(curr_row, 0)
-        if tpl_name_item:
-            tpl_id = tpl_name_item.data(Qt.ItemDataRole.UserRole)
-            if tpl_id:
-                tpl = self.db.get_template_by_id(int(tpl_id))
-                if tpl:
-                    self._open_visual_template_dialog(tpl)
+        chks = []
+        for r in range(self.table_templates.rowCount()):
+            cell_w = self.table_templates.cellWidget(r, 0)
+            chk = cell_w.findChild(QCheckBox) if cell_w else None
+            if chk:
+                chks.append(chk)
+        if not chks:
+            return
+        select_all = not all(c.isChecked() for c in chks)
+        for c in chks:
+            c.setChecked(select_all)
+
+    def _edit_selected_table_template(self):
+        checked = self._get_checked_template_rows()
+        if not checked:
+            curr_row = self.table_templates.currentRow()
+            if curr_row >= 0:
+                name_item = self.table_templates.item(curr_row, 1)
+                tid = name_item.data(Qt.ItemDataRole.UserRole) if name_item else None
+                if tid is not None:
+                    checked = [(int(tid), name_item.text(), curr_row)]
+        if not checked:
+            QMessageBox.information(self, "Edit Selected", "Please check one or more template rows first.")
+            return
+
+        if len(checked) == 1:
+            tpl_id = checked[0][0]
+            tpl = self.db.get_template_by_id(tpl_id)
+            if tpl:
+                self._open_visual_template_dialog(tpl)
+            return
+
+        # Bulk edit all checked templates
+        templates = []
+        for tid, _name, _row in checked:
+            tpl = self.db.get_template_by_id(tid)
+            if tpl:
+                templates.append(tpl)
+        if not templates:
+            return
+
+        dlg = BulkEditTemplatesDialog(templates, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            updates = dlg.get_updates()
+            if not updates:
+                return
+            updated_cnt = 0
+            for tpl in templates:
+                merged = dict(tpl)
+                merged.update(updates)
+                if self.db.update_template(int(tpl["template_id"]), merged):
+                    updated_cnt += 1
+            self._load_masters_data()
+            self._load_saved_project_configuration()
+            QMessageBox.information(
+                self, "Templates Updated",
+                f"Updated {updated_cnt} of {len(templates)} selected template(s)."
+            )
 
     def _on_template_table_double_clicked(self, index):
         row = index.row()
-        tpl_name_item = self.table_templates.item(row, 0)
+        tpl_name_item = self.table_templates.item(row, 1)
         if tpl_name_item:
             tpl_id = tpl_name_item.data(Qt.ItemDataRole.UserRole)
             if tpl_id:
@@ -5692,16 +5838,31 @@ class OSMScannerView(QWidget):
             QMessageBox.information(self, "Deleted", f"Template '{tpl_name}' deleted successfully.")
 
     def _delete_selected_table_template(self):
-        curr_row = self.table_templates.currentRow()
-        if curr_row < 0:
-            QMessageBox.information(self, "Delete Template", "Please select a template from the table first.")
+        checked = self._get_checked_template_rows()
+        if not checked:
+            curr_row = self.table_templates.currentRow()
+            if curr_row >= 0:
+                name_item = self.table_templates.item(curr_row, 1)
+                tid = name_item.data(Qt.ItemDataRole.UserRole) if name_item else None
+                if tid is not None:
+                    checked = [(int(tid), name_item.text(), curr_row)]
+        if not checked:
+            QMessageBox.information(self, "Delete Template", "Please check one or more template rows first.")
             return
-        tpl_name_item = self.table_templates.item(curr_row, 0)
-        if tpl_name_item:
-            tpl_id = tpl_name_item.data(Qt.ItemDataRole.UserRole)
-            tpl_name = tpl_name_item.text()
-            if tpl_id:
-                self._confirm_delete_template(int(tpl_id), tpl_name)
+        if len(checked) == 1:
+            self._confirm_delete_template(checked[0][0], checked[0][1])
+            return
+        reply = QMessageBox.question(
+            self, "Confirm Bulk Delete",
+            f"Are you sure you want to delete {len(checked)} selected templates?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            for tid, _tname, _r in checked:
+                self.db.delete_template(tid)
+            self._load_masters_data()
+            self._load_saved_project_configuration()
+            QMessageBox.information(self, "Deleted", f"Deleted {len(checked)} selected template(s).")
 
     def _open_barcode_editor_dialog(self):
         bc_id = self.combo_barcode.currentData()
@@ -7960,17 +8121,6 @@ class OSMScannerView(QWidget):
             self.table_records.setItem(row, 3, _make_item(str(r.get("inbuilt_barcode") or "-")))
             self.table_records.setItem(row, 4, _make_item(str(r.get("total_pages", ""))))
 
-            st = r.get("status") or "pending"
-            st_item = _make_item(st)
-            if st.lower() == "valid":
-                st_item.setForeground(QColor("#22c55e"))
-            elif st.lower() == "pending":
-                st_item.setForeground(QColor("#f59e0b"))
-            else:
-                st_item.setForeground(QColor("#ef4444"))
-            self.table_records.setItem(row, 5, st_item)
-
-            self.table_records.setItem(row, 6, _make_item(str(r.get("created_at", ""))))
             if self.table_records.item(row, 1):
                 self.table_records.item(row, 1).setData(Qt.ItemDataRole.UserRole, r.get("pdf_location", ""))
 
@@ -7992,7 +8142,7 @@ class OSMScannerView(QWidget):
                 sync_item = _make_item("Pending")
                 sync_item.setForeground(QColor("#f59e0b"))
                 sync_item.setToolTip("Waiting for background sync to server scripts table")
-            self.table_records.setItem(row, 7, sync_item)
+            self.table_records.setItem(row, 5, sync_item)
 
     def _open_sync_dialog(self):
         if getattr(self, "tab_db_sync", None):

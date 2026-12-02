@@ -59,7 +59,7 @@ class WebPageHeaderWidget(QFrame):
     def __init__(
         self,
         title: str = "Examination Papers",
-        subtitle: str = "View registered examination paper codes, subjects, and marking specifications",
+        subtitle: str = "View Registered Paper Details",
         title_icon: str = SVG_FILE_TEXT,
         active_tab_id: str = "papers",
         show_nav_tabs: bool = False,
@@ -115,7 +115,7 @@ class WebPageHeaderWidget(QFrame):
         proj_text_box.setSpacing(2)
 
         self.btn_proj_select = QToolButton()
-        self.btn_proj_select.setText(f"{self._current_project_name}  ▾")
+        self.btn_proj_select.setText(self._current_project_name)
         self.btn_proj_select.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_proj_select.setStyleSheet("""
             QToolButton {
@@ -124,7 +124,7 @@ class WebPageHeaderWidget(QFrame):
                 color: #0f172a;
                 font-weight: 800;
                 font-size: 13px;
-                padding: 0px;
+                padding: 0px 18px 0px 0px;
                 text-align: left;
             }
             QToolButton:hover {
@@ -336,7 +336,7 @@ class WebPageHeaderWidget(QFrame):
     def _on_select_project(self, project_id: int, project_name: str, emit: bool = True):
         self._current_project_id = project_id
         self._current_project_name = project_name
-        self.btn_proj_select.setText(f"{project_name}  ▾")
+        self.btn_proj_select.setText(project_name)
         if emit:
             self.project_changed.emit(project_id)
 
@@ -363,10 +363,12 @@ class WebSubTabToolbar(QWidget):
         search_placeholder: str = "Search papers...",
         action_button_text: str = "+ ADD PAPER",
         read_only: bool = True,
+        show_refresh: bool = False,
         parent: Optional[QWidget] = None
     ):
         super().__init__(parent)
         self.read_only = read_only
+        self.show_refresh = show_refresh
         self.sub_tabs = sub_tabs or [
             ("papers_sections", "Papers && Sections", SVG_FILE_TEXT),
             ("import_project", "Import from Project", SVG_IMPORT),
@@ -430,29 +432,30 @@ class WebSubTabToolbar(QWidget):
             self.txt_search.textChanged.connect(self.search_changed.emit)
             tools_layout.addWidget(self.txt_search)
 
-            # Refresh Button
-            self.btn_refresh = QPushButton(" Refresh")
-            self.btn_refresh.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 13))
-            self.btn_refresh.setFixedHeight(34)
-            self.btn_refresh.setFixedWidth(96)
-            self.btn_refresh.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-            self.btn_refresh.setStyleSheet("""
-                QPushButton {
-                    background-color: #ffffff;
-                    border: 1px solid #e2e8f0;
-                    border-radius: 8px;
-                    padding: 4px 14px;
-                    font-weight: 700;
-                    font-size: 11.5px;
-                    color: #0f766e;
-                }
-                QPushButton:hover {
-                    background-color: #f0fdf4;
-                    border-color: #0f766e;
-                }
-            """)
-            self.btn_refresh.clicked.connect(self.refresh_clicked.emit)
-            tools_layout.addWidget(self.btn_refresh)
+            if self.show_refresh:
+                # Refresh Button
+                self.btn_refresh = QPushButton(" Refresh")
+                self.btn_refresh.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 13))
+                self.btn_refresh.setFixedHeight(34)
+                self.btn_refresh.setFixedWidth(96)
+                self.btn_refresh.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+                self.btn_refresh.setStyleSheet("""
+                    QPushButton {
+                        background-color: #ffffff;
+                        border: 1px solid #e2e8f0;
+                        border-radius: 8px;
+                        padding: 4px 14px;
+                        font-weight: 700;
+                        font-size: 11.5px;
+                        color: #0f766e;
+                    }
+                    QPushButton:hover {
+                        background-color: #f0fdf4;
+                        border-color: #0f766e;
+                    }
+                """)
+                self.btn_refresh.clicked.connect(self.refresh_clicked.emit)
+                tools_layout.addWidget(self.btn_refresh)
 
             layout.addLayout(tools_layout)
             return
