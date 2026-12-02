@@ -11,6 +11,7 @@ import logging
 import os
 import shutil
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import List, Dict, Any, Optional
 
 try:
@@ -86,6 +87,7 @@ class DocumentManager:
         self.dpi: int = 300
         self.quality: int = 90
         self.brightness: int = 0
+        self._page_executor = ThreadPoolExecutor(max_workers=2)
         self._ensure_dirs()
 
     def _ensure_dirs(self):
@@ -146,26 +148,30 @@ class DocumentManager:
         base_page_num = target_page_num if target_page_num is not None else (len(self.pages) + 1)
 
         if split_double_pages:
-            # Split book into Left and Right pages
+            # Split book into Left and Right pages and process both halves concurrently
             left_raw, right_raw = CZURImageProcessor.split_facing_pages(raw_img)
-            
-            # Left Page
-            left_page = self._save_single_page(
+            next_idx = len(self.pages) + 1
+
+            fut_left = self._page_executor.submit(
+                self._save_single_page,
                 left_raw, f"{timestamp}_left", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
                 template_config=template_config, auto_rotate_template=auto_rotate_template,
                 orientation=orientation, brightness=brightness, dpi=dpi, quality=quality,
-                target_page_num=base_page_num
+                target_page_num=base_page_num, page_num_override=next_idx, append_to_list=False
             )
-            created_pages.append(left_page)
-            
-            # Right Page
-            right_page = self._save_single_page(
+            fut_right = self._page_executor.submit(
+                self._save_single_page,
                 right_raw, f"{timestamp}_right", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
                 template_config=template_config, auto_rotate_template=auto_rotate_template,
                 orientation=orientation, brightness=brightness, dpi=dpi, quality=quality,
-                target_page_num=base_page_num + 1
+                target_page_num=base_page_num + 1, page_num_override=next_idx + 1, append_to_list=False
             )
-            created_pages.append(right_page)
+
+            left_page = fut_left.result()
+            right_page = fut_right.result()
+            self.pages.append(left_page)
+            self.pages.append(right_page)
+            created_pages.extend([left_page, right_page])
         else:
             page = self._save_single_page(
                 raw_img, timestamp, color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
@@ -192,7 +198,9 @@ class DocumentManager:
         brightness: Optional[int] = None,
         dpi: Optional[int] = None,
         quality: Optional[int] = None,
-        target_page_num: Optional[int] = None
+        target_page_num: Optional[int] = None,
+        page_num_override: Optional[int] = None,
+        append_to_list: bool = True
     ) -> ScannedPage:
         logical_page = target_page_num if target_page_num is not None else (len(self.pages) + 1)
         eff_brightness = self.brightness if brightness is None else brightness
@@ -260,7 +268,7 @@ class DocumentManager:
         _, thumb_buf = cv2.imencode('.jpg', thumb_img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
         thumb_buf.tofile(thumb_path)
 
-        page_num = len(self.pages) + 1
+        page_num = page_num_override if page_num_override is not None else (len(self.pages) + 1)
         page = ScannedPage(raw_path, proc_path, page_num)
         page.thumbnail_path = thumb_path
         page.color_mode = color_mode
@@ -269,7 +277,8 @@ class DocumentManager:
         page.quality = eff_quality
         page.brightness = eff_brightness
         page.template_brightness_applied = tpl_brightness_applied
-        self.pages.append(page)
+        if append_to_list:
+            self.pages.append(page)
         return page
 
     def reprocess_page(

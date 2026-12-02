@@ -339,9 +339,10 @@ class MainWindow(QMainWindow):
         self._object_or_hand_detected = False
         self._object_detected_desc = ""
         self._last_obj_check_ts = 0.0
+        self._last_scanned_frame_fingerprint = None
 
-        # Page-turn auto detector (Strict Zero-Movement Stillness & Clarity Detector)
-        self.auto_page_turn_enabled = True
+        # Page-turn auto detector (Strict Zero-Movement Stillness & Clarity Detector, OFF by default)
+        self.auto_page_turn_enabled = False
         self.page_turn_detector = PageTurnDetector(
             motion_threshold=0.025,
             still_threshold=0.008,
@@ -553,10 +554,10 @@ class MainWindow(QMainWindow):
         self.btn_rotate_preview.setVisible(False)
         header_bar.addWidget(self.btn_rotate_preview)
 
-        # Auto Scan Toggle (shown only on camera view, enabled by default)
-        self.btn_trig_auto = QPushButton("Auto Scan: ON")
+        # Auto Scan Toggle (shown only on camera view, OFF by default)
+        self.btn_trig_auto = QPushButton("Auto Scan: OFF")
         self.btn_trig_auto.setCheckable(True)
-        self.btn_trig_auto.setChecked(True)
+        self.btn_trig_auto.setChecked(False)
         self.btn_trig_auto.setFixedHeight(34)
         self.btn_trig_auto.setToolTip("Toggle Auto Page-Turn Scan (Spacebar & SCAN button work anytime)")
         self.btn_trig_auto.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -565,7 +566,7 @@ class MainWindow(QMainWindow):
         header_bar.addWidget(self.btn_trig_auto)
 
         self.chk_auto_turn = QCheckBox("Auto Page-Turn Trigger", self)
-        self.chk_auto_turn.setChecked(True)
+        self.chk_auto_turn.setChecked(False)
         self.chk_auto_turn.setVisible(False)
         self.chk_auto_turn.toggled.connect(self._on_auto_turn_toggled)
 
@@ -1623,6 +1624,7 @@ class MainWindow(QMainWindow):
             self.osm_view.open_page_correction_workflow()
 
     def _on_osm_session_started(self, data: dict):
+        self._clear_last_scan_fingerprint()
         self._update_banner_ui_active(data)
         if hasattr(self, "camera_tab_wrapper"):
             self.switch_main_tab_widget(self.camera_tab_wrapper)
@@ -1676,7 +1678,9 @@ class MainWindow(QMainWindow):
             enable_corr = True
             if hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_manual_correction"):
                 enable_corr = self.osm_view.chk_enable_manual_correction.isChecked()
-            if enable_corr and hasattr(self, "osm_view"):
+            if data.get("force_popup"):
+                enable_corr = True
+            if enable_corr and not data.get("suppress_popup") and hasattr(self, "osm_view"):
                 from PyQt6.QtCore import QTimer
                 QTimer.singleShot(100, lambda d=data: self.osm_view.show_sequence_correction_dialog(d, parent=self))
         elif det_page is not None and is_seq_valid:
@@ -1694,8 +1698,18 @@ class MainWindow(QMainWindow):
             )
 
     def _on_osm_session_finalized(self, data: dict):
+        self._clear_last_scan_fingerprint()
         if hasattr(self, "btn_banner_correct"):
             self.btn_banner_correct.setVisible(False)
+        # Ensure gallery, sidebar page list, and OCR preview reflect cleared post-PDF state
+        if hasattr(self, "doc_manager") and self.doc_manager and len(self.doc_manager.pages) > 0:
+            self.doc_manager.clear_project()
+        if hasattr(self, "gallery_view") and self.gallery_view:
+            self.gallery_view.refresh_gallery()
+        if hasattr(self, "refresh_sidebar_pages"):
+            self.refresh_sidebar_pages(select_last=False)
+        if hasattr(self, "ocr_view") and self.ocr_view:
+            self.ocr_view.load_page(0)
         # Keep the On-The-Go PDF session open for the next booklet
         pdf_path = data.get("pdf_path", "")
         pdf_name = os.path.basename(pdf_path) if pdf_path else "booklet.pdf"
@@ -2086,7 +2100,7 @@ class MainWindow(QMainWindow):
             self.btn_mode_book.setStyleSheet(active_style if is_book else inactive_style)
 
     def _update_auto_scan_button(self):
-        is_auto = bool(getattr(self, "auto_page_turn_enabled", True))
+        is_auto = bool(getattr(self, "auto_page_turn_enabled", False))
         active_style = """
             QPushButton {
                 background: #0f766e;
@@ -2249,6 +2263,7 @@ class MainWindow(QMainWindow):
                 self.gallery_view.refresh_gallery(select_last=False)
             if hasattr(self, "ocr_view") and self.ocr_view:
                 self.ocr_view.load_page(min(page_idx, max(0, len(self.doc_manager.pages) - 1)))
+            self._clear_last_scan_fingerprint()
             self.status_bar.showMessage(f"Page {page_num} deleted.", 4000)
 
     def _on_gallery_page_deleted(self, page_idx: int):
@@ -2259,10 +2274,12 @@ class MainWindow(QMainWindow):
         self.refresh_sidebar_pages(select_last=False)
         if hasattr(self, "ocr_view") and self.ocr_view:
             self.ocr_view.load_page(min(page_idx, max(0, len(self.doc_manager.pages) - 1)))
+        self._clear_last_scan_fingerprint()
         self.status_bar.showMessage(f"Page {page_idx + 1} deleted.", 4000)
 
     def _on_gallery_pages_cleared(self):
         """Clears all scanned pages and resets booklet/sequence/OCR/banner state across the entire app."""
+        self._clear_last_scan_fingerprint()
         self.refresh_sidebar_pages(select_last=False)
         if hasattr(self, "ocr_view") and self.ocr_view:
             self.ocr_view.load_page(0)
@@ -2404,6 +2421,133 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage("Document 100% steady & clear! Capturing...")
             self.trigger_capture(show_popup=False)
 
+    def _clear_last_scan_fingerprint(self):
+        """Resets cached frame fingerprint so a deleted/discarded page or new session can scan freely."""
+        self._last_scanned_frame_fingerprint = None
+
+    def _is_duplicate_scan(self, frame) -> bool:
+        """
+        Checks if frame visually matches the immediately preceding scanned page.
+        Returns True when the same untouched page is scanned twice in a row.
+        """
+        prev_fp = getattr(self, "_last_scanned_frame_fingerprint", None)
+        if prev_fp is None or frame is None:
+            return False
+
+        has_existing = bool(getattr(self.doc_manager, "pages", [])) or (
+            hasattr(self, "osm_view") and bool(getattr(self.osm_view, "live_booklet_images", []))
+        )
+        if not has_existing:
+            self._last_scanned_frame_fingerprint = None
+            return False
+
+        is_dup, _ = CZURImageProcessor.is_duplicate_scan_frame(frame, prev_fp)
+        return is_dup
+
+    def _notify_duplicate_detected(self):
+        """Updates status bar and plays audible warning alert when a duplicate scan occurs."""
+        self.status_bar.showMessage(
+            "[!] Duplicate Scan Alert: Same page scanned twice! Opening correction popup...", 8000
+        )
+        try:
+            import winsound
+            winsound.Beep(850, 220)
+        except Exception:
+            pass
+
+    def _open_duplicate_correction_dialog(self, added_pages: List[Any]):
+        """Opens SequenceCorrectionDialog in Standard Scanning when the same page is scanned twice."""
+        if not added_pages:
+            return
+        from .sequence_correction_dialog import SequenceCorrectionDialog
+
+        first_page = added_pages[0]
+        img_path = getattr(first_page, "processed_path", None) or getattr(first_page, "raw_path", "")
+        scan_idx = len(self.doc_manager.pages)
+        tpl = (
+            self.osm_view._get_active_template_config()
+            if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config")
+            else {}
+        )
+        dlg = SequenceCorrectionDialog(
+            image_path=img_path,
+            scan_idx=scan_idx,
+            total_exp=max(scan_idx, 1),
+            expected_page=None,
+            detected_page=None,
+            raw_text="[Visual Duplicate Detected]",
+            confidence=1.0,
+            status="✖ Duplicate Scan: Same page scanned twice! (Identical to previous scan)",
+            seq_error_type="DUPLICATE",
+            page_no_roi=tpl.get("page_no_position") if tpl else None,
+            right_page_no_roi=tpl.get("right_page_no_position") if tpl else None,
+            template_config=tpl,
+            parent=self,
+        )
+        res = dlg.exec()
+        if res == QDialog.DialogCode.Accepted and dlg.result_action in ("DISCARD", "RESCAN", "RECAPTURE"):
+            # Remove all pages created by this duplicate capture in reverse order
+            for pg in reversed(added_pages):
+                if pg in self.doc_manager.pages:
+                    idx = self.doc_manager.pages.index(pg)
+                    self.doc_manager.delete_page(idx)
+            self._clear_last_scan_fingerprint()
+            if hasattr(self, "gallery_view") and self.gallery_view:
+                self.gallery_view.refresh_gallery(select_last=True)
+            self.refresh_sidebar_pages(select_last=True)
+            if dlg.result_action == "DISCARD":
+                self.status_bar.showMessage("Duplicate scan discarded.", 5000)
+            else:
+                self.status_bar.showMessage("Duplicate scan discarded. Place the correct page and press SCAN (Space).", 6000)
+
+    def _dispatch_captured_pages(
+        self,
+        new_pages: List[Any],
+        is_dup: bool,
+        show_popup: bool = True,
+        single_page_override_path: Optional[str] = None,
+    ):
+        """Routes newly captured pages to OSM live session or Standard Scanning and opens correction popup on duplicates."""
+        if is_dup:
+            self._notify_duplicate_detected()
+
+        live_active = hasattr(self, "osm_view") and getattr(self.osm_view, "_live_session_active", False)
+        if live_active:
+            cfg_ok, cfg_err = self.osm_view.validate_active_configuration()
+            if not cfg_ok:
+                self.status_bar.showMessage(f"[!] Scan Blocked: Configuration error: {cfg_err}")
+                if show_popup:
+                    QMessageBox.warning(
+                        self, "Configuration Check Failed",
+                        f"Configuration check failed during scan:\n{cfg_err}\n\nPlease check project configuration."
+                    )
+            else:
+                if single_page_override_path and len(new_pages) <= 1:
+                    self.osm_view.on_live_scan_page_added(
+                        single_page_override_path,
+                        is_visual_duplicate=is_dup,
+                        suppress_popup=not show_popup,
+                    )
+                else:
+                    already_split = len(new_pages) > 1
+                    for idx_p, p in enumerate(new_pages):
+                        self.osm_view.on_live_scan_page_added(
+                            p.processed_path or p.raw_path,
+                            is_visual_duplicate=is_dup,
+                            suppress_popup=(idx_p > 0 or not show_popup),
+                            defer_pdf=(idx_p < len(new_pages) - 1),
+                            skip_auto_split=already_split,
+                        )
+
+        if hasattr(self, "gallery_view") and self.gallery_view:
+            self.gallery_view.refresh_gallery(select_last=True, incremental=True)
+        if new_pages:
+            self.open_sidebar()
+            self.refresh_sidebar_pages(select_last=True, incremental=True)
+
+        if is_dup and show_popup and not live_active and new_pages:
+            self._open_duplicate_correction_dialog(new_pages)
+
     def trigger_capture(self, _checked: bool = False, show_popup: bool = True):
         """Execute capture of current document frame with illumination checking and template auto-rotation."""
         if self.is_capturing:
@@ -2474,6 +2618,9 @@ class MainWindow(QMainWindow):
                 )
             return
 
+        # Check if scanning the exact same untouched page twice in a row
+        is_dup = self._is_duplicate_scan(capture_frame)
+
         self.is_capturing = True
         try:
             # Camera shutter flash animation
@@ -2524,30 +2671,15 @@ class MainWindow(QMainWindow):
             # Audio confirmation beep AFTER photo is clicked & saved
             self.play_scan_beep()
 
-            # Update detector with last captured frame
-            if hasattr(self, "page_turn_detector") and self.last_frame_raw is not None:
-                self.page_turn_detector.set_last_captured_frame(self.last_frame_raw)
+            # Update detector with last captured frame & record fingerprint for duplicate guard
+            if self.last_frame_raw is not None:
+                if hasattr(self, "page_turn_detector"):
+                    self.page_turn_detector.set_last_captured_frame(self.last_frame_raw)
+            self._last_scanned_frame_fingerprint = CZURImageProcessor.compute_frame_fingerprint(capture_frame)
 
-            # If an on-the-go project session is active, check configuration on scan and append to live PDF
-            if hasattr(self, "osm_view") and getattr(self.osm_view, "_live_session_active", False):
-                cfg_ok, cfg_err = self.osm_view.validate_active_configuration()
-                if not cfg_ok:
-                    self.status_bar.showMessage(f"[!] Scan Blocked: Configuration error: {cfg_err}")
-                    QMessageBox.warning(
-                        self, "Configuration Check Failed",
-                        f"Configuration check failed during scan:\n{cfg_err}\n\nPlease check project configuration."
-                    )
-                else:
-                    for p in new_pages:
-                        self.osm_view.on_live_scan_page_added(p.processed_path or p.raw_path)
-
-            if hasattr(self, "gallery_view") and self.gallery_view:
-                self.gallery_view.refresh_gallery(select_last=True, incremental=True)
+            self._dispatch_captured_pages(new_pages, is_dup=is_dup, show_popup=show_popup)
             total_pages = len(self.doc_manager.pages)
-            if new_pages:
-                self.open_sidebar()
-                self.refresh_sidebar_pages(select_last=True, incremental=True)
-            if not getattr(self.osm_view, "_live_session_active", False):
+            if not is_dup and not getattr(self.osm_view, "_live_session_active", False):
                 self.status_bar.showMessage(
                     f"✓ Page {total_pages} scanned! Ready for Page {total_pages + 1} (Turn page / Space / Pedal)"
                 )
@@ -2556,10 +2688,15 @@ class MainWindow(QMainWindow):
         finally:
             self.is_capturing = False
 
-    def capture_frame_for_correction(self, target_page_num: Optional[int] = None) -> Tuple[Optional[str], Optional[Any], str]:
+    def capture_frame_for_correction(
+        self,
+        target_page_num: Optional[int] = None,
+        target_side: Optional[str] = None,
+    ) -> Tuple[Optional[str], Optional[Any], str]:
         """
         Captures and processes a single frame from the live scanner for page replacement.
-        Used by the Answer Booklet Page Correction Workflow.
+        Matches the active scan mode (splitting Book/Facing Spread left or right half when needed)
+        and template quality settings so the preview clarity & dimensions match the original scan.
         Returns (saved_processed_image_path, raw_frame_ndarray, status_message).
         """
         if not self.has_active_camera() or self.last_frame_raw is None:
@@ -2571,47 +2708,99 @@ class MainWindow(QMainWindow):
             active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
             auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
 
+            is_book_mode = (self.combo_scan_mode.currentData() == "book") if hasattr(self, "combo_scan_mode") else False
+            if active_tpl and (active_tpl.get("pages_per_image") == 2 or active_tpl.get("page_layout") == "facing_spread" or active_tpl.get("auto_split_facing")):
+                is_book_mode = True
+
             ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
             target_pg = target_page_num or 1
-            raw_filename = f"correction_raw_p{target_pg}_{ts}.jpg"
-            proc_filename = f"correction_proc_p{target_pg}_{ts}.jpg"
+
+            eff_side = str(target_side or "").strip().lower()
+            if eff_side not in ("left", "right", "flat"):
+                eff_side = ("left" if (target_pg % 2 == 1) else "right") if is_book_mode else "flat"
+
+            is_landscape_frame = bool(
+                capture_frame is not None and len(capture_frame.shape) >= 2 and capture_frame.shape[1] > 1.15 * capture_frame.shape[0]
+            )
+            page_raw = capture_frame
+            side_suffix = ""
+            if eff_side in ("left", "right") and (is_landscape_frame or is_book_mode):
+                left_raw, right_raw = CZURImageProcessor.split_facing_pages(capture_frame)
+                page_raw = right_raw if eff_side == "right" else left_raw
+                side_suffix = f"_{eff_side}"
+
+            raw_filename = f"correction_raw_p{target_pg}{side_suffix}_{ts}.jpg"
+            proc_filename = f"correction_proc_p{target_pg}{side_suffix}_{ts}.jpg"
 
             save_dir = getattr(self.doc_manager, "raw_dir", "scratch")
-            proc_dir = getattr(self.doc_manager, "processed_dir", "scratch")
+            proc_dir = getattr(self.doc_manager, "proc_dir", getattr(self.doc_manager, "processed_dir", "scratch"))
             os.makedirs(save_dir, exist_ok=True)
             os.makedirs(proc_dir, exist_ok=True)
 
             raw_path = os.path.join(save_dir, raw_filename).replace("\\", "/")
             proc_path = os.path.join(proc_dir, proc_filename).replace("\\", "/")
 
-            if cv2 is not None:
-                cv2.imwrite(raw_path, capture_frame)
-
+            color_mode = getattr(self, "default_color_mode", ColorMode.COLOR_ENHANCED)
+            if active_tpl and active_tpl.get("color_mode"):
+                color_mode = active_tpl.get("color_mode")
             remove_fingers = False
             auto_deskew = self.chk_auto_deskew.isChecked() if hasattr(self, "chk_auto_deskew") else True
             auto_crop = self.chk_auto_crop.isChecked() if hasattr(self, "chk_auto_crop") else True
             flatten_curve = self.chk_flatten.isChecked() if hasattr(self, "chk_flatten") else False
+            orientation = getattr(self, "scan_orientation", "auto")
+
+            eff_brightness = getattr(self, "image_brightness", 0)
+            eff_dpi = getattr(self, "scan_dpi", 300)
+            eff_quality = getattr(self, "image_quality", 90)
+            if active_tpl:
+                if eff_dpi == 300 and active_tpl.get("dpi"):
+                    try:
+                        eff_dpi = int(active_tpl.get("dpi") or eff_dpi)
+                    except (ValueError, TypeError):
+                        pass
+                if eff_quality == 90 and active_tpl.get("quality"):
+                    try:
+                        eff_quality = int(active_tpl.get("quality") or eff_quality)
+                    except (ValueError, TypeError):
+                        pass
+                tpl_bright = int(active_tpl.get("brightness", 0) or 0)
+                tpl_bpages = str(active_tpl.get("brightness_pages") or "ALL")
+                if eff_brightness == 0 and tpl_bright != 0:
+                    from utils.pdf_generator import PDFGenerator
+                    if PDFGenerator.is_page_in_target_range(target_pg, tpl_bpages):
+                        eff_brightness = tpl_bright
+
+            if orientation and orientation != "auto":
+                page_raw = CZURImageProcessor.enforce_orientation(page_raw, orientation)
+
+            if cv2 is not None:
+                _, raw_buf = cv2.imencode(".jpg", page_raw, [int(cv2.IMWRITE_JPEG_QUALITY), eff_quality])
+                raw_buf.tofile(raw_path)
 
             processed = CZURImageProcessor.process_document_image(
-                capture_frame,
-                color_mode=ColorMode.COLOR_ENHANCED,
+                page_raw,
+                color_mode=color_mode,
                 remove_fingers=remove_fingers,
                 auto_deskew=auto_deskew,
                 auto_crop=auto_crop,
-                flatten_curve=flatten_curve
+                flatten_curve=flatten_curve,
+                template_config=active_tpl,
+                auto_rotate_template=bool(auto_rotate and active_tpl),
+                orientation=orientation,
+                brightness=eff_brightness,
+                target_dpi=eff_dpi,
             )
 
-            if auto_rotate and active_tpl and cv2 is not None:
-                processed = CZURImageProcessor.auto_rotate_for_template(processed, active_tpl, target_page_num=target_pg)
-
             if cv2 is not None:
-                cv2.imwrite(proc_path, processed if processed is not None else capture_frame)
+                out_img = processed if processed is not None else page_raw
+                _, proc_buf = cv2.imencode(".jpg", out_img, [int(cv2.IMWRITE_JPEG_QUALITY), eff_quality])
+                proc_buf.tofile(proc_path)
 
             if hasattr(self, "camera_view"):
                 self.camera_view.trigger_flash()
             self.play_scan_beep()
 
-            return proc_path, capture_frame, "OK"
+            return proc_path, page_raw, "OK"
         except Exception as e:
             return None, None, f"Capture error: {e}"
 
@@ -2707,6 +2896,11 @@ class MainWindow(QMainWindow):
                         )
                         return
 
+                    # Check if scanning the exact same page twice in a row via hardware button
+                    is_hw_dup = self._is_duplicate_scan(chk_img)
+                else:
+                    is_hw_dup = False
+
                 self.camera_view.trigger_flash()
                 color_mode = ColorMode.COLOR_ENHANCED
                 remove_fingers = False
@@ -2742,22 +2936,17 @@ class MainWindow(QMainWindow):
                 )
                 if hasattr(self, "page_turn_detector") and self.last_frame_raw is not None:
                     self.page_turn_detector.set_last_captured_frame(self.last_frame_raw)
+                fp_src = chk_img if ("chk_img" in locals() and chk_img is not None) else self.last_frame_raw
+                self._last_scanned_frame_fingerprint = CZURImageProcessor.compute_frame_fingerprint(fp_src)
 
-                if hasattr(self, "osm_view") and getattr(self.osm_view, "_live_session_active", False):
-                    cfg_ok, _ = self.osm_view.validate_active_configuration()
-                    if cfg_ok:
-                        for p in new_hw_pages:
-                            self.osm_view.on_live_scan_page_added(p.processed_path or p.raw_path)
-
-                self.gallery_view.refresh_gallery(select_last=True)
+                self._dispatch_captured_pages(new_hw_pages, is_dup=bool(locals().get("is_hw_dup", False)), show_popup=True)
                 total_pages = len(self.doc_manager.pages)
-                if new_hw_pages:
-                    self.refresh_sidebar_pages(select_last=True)
-                    if hasattr(self, "camera_view"):
-                        self.camera_view.trigger_flash()
-                self.status_bar.showMessage(
-                    f"✓ Hardware Button: Page {total_pages} saved! Ready for Page {total_pages + 1}."
-                )
+                if new_hw_pages and hasattr(self, "camera_view"):
+                    self.camera_view.trigger_flash()
+                if not locals().get("is_hw_dup", False):
+                    self.status_bar.showMessage(
+                        f"✓ Hardware Button: Page {total_pages} saved! Ready for Page {total_pages + 1}."
+                    )
                 # Audio confirmation beep AFTER scan processing & saving is complete
                 self.play_scan_beep()
                 return
@@ -2775,6 +2964,8 @@ class MainWindow(QMainWindow):
             result.get("capture", {}).get("output_path")
         )
         if out_path and os.path.exists(out_path):
+            sdk_img = cv2.imdecode(np.fromfile(out_path, dtype=np.uint8), cv2.IMREAD_COLOR) if cv2 is not None and np is not None else None
+            is_sdk_dup = self._is_duplicate_scan(sdk_img) if sdk_img is not None else False
             active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
             auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
             is_book_mode = (self.combo_scan_mode.currentData() == "book") if hasattr(self, "combo_scan_mode") else False
@@ -2789,24 +2980,20 @@ class MainWindow(QMainWindow):
             )
             if hasattr(self, "page_turn_detector") and self.last_frame_raw is not None:
                 self.page_turn_detector.set_last_captured_frame(self.last_frame_raw)
+            fp_src = sdk_img if sdk_img is not None else self.last_frame_raw
+            self._last_scanned_frame_fingerprint = CZURImageProcessor.compute_frame_fingerprint(fp_src)
 
-            if hasattr(self, "osm_view") and getattr(self.osm_view, "_live_session_active", False):
-                cfg_ok, _ = self.osm_view.validate_active_configuration()
-                if cfg_ok:
-                    if is_book_mode and len(new_sdk_pages) > 1:
-                        for p in new_sdk_pages:
-                            self.osm_view.on_live_scan_page_added(p.processed_path or p.raw_path)
-                    else:
-                        self.osm_view.on_live_scan_page_added(out_path)
-
-            self.gallery_view.refresh_gallery(select_last=True)
+            self._dispatch_captured_pages(
+                new_sdk_pages,
+                is_dup=is_sdk_dup,
+                show_popup=True,
+                single_page_override_path=(None if (is_book_mode and len(new_sdk_pages) > 1) else out_path),
+            )
             total_pages = len(self.doc_manager.pages)
-            if new_sdk_pages:
-                self.open_sidebar()
-                self.refresh_sidebar_pages(select_last=True)
-                if hasattr(self, "camera_view"):
-                    self.camera_view.trigger_flash()
-            self.status_bar.showMessage(f"Page {total_pages} captured from SDK!")
+            if new_sdk_pages and hasattr(self, "camera_view"):
+                self.camera_view.trigger_flash()
+            if not is_sdk_dup:
+                self.status_bar.showMessage(f"Page {total_pages} captured from SDK!")
             # Audio confirmation beep AFTER scan processing & saving is complete
             self.play_scan_beep()
         elif self.last_frame_raw is not None and not self.is_capturing:

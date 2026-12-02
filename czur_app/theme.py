@@ -801,8 +801,7 @@ QMessageBox {
 QMessageBox QLabel {
     background-color: transparent;
     color: #f8fafc;
-    font-size: 13px;
-    min-height: 40px;
+    padding: 6px 4px;
 }
 
 QMessageBox QPushButton {
@@ -1711,8 +1710,7 @@ QMessageBox {
 QMessageBox QLabel {
     background-color: transparent;
     color: #111827;
-    font-size: 13px;
-    min-height: 40px;
+    padding: 6px 4px;
 }
 
 QMessageBox QPushButton {
