@@ -1633,7 +1633,7 @@ QListWidget, QTreeWidget, QTableWidget, QTableView {
     color: #111827;
     gridline-color: #f1f5f9;
     outline: none;
-    selection-background-color: #f0fdfa;
+    selection-background-color: #f1f5f9;
     selection-color: #0f172a;
 }
 
@@ -1666,11 +1666,11 @@ QListWidget::item:hover:!selected {
 }
 
 QTableWidget::item:selected, QTableView::item:selected {
-    background-color: #f0fdfa;
+    background-color: #f1f5f9;
 }
 
 QTableWidget::item:selected:hover, QTableView::item:selected:hover {
-    background-color: #e6f4f1;
+    background-color: #e2e8f0;
 }
 
 QTableWidget::item:hover:!selected, QTableView::item:hover:!selected {

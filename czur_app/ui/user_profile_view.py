@@ -399,14 +399,6 @@ class UserProfilePageView(QWidget):
         self.btn_change_pw.clicked.connect(self._open_change_password_dialog)
         actions_box.addWidget(self.btn_change_pw)
 
-        self.btn_refresh = QPushButton(" Refresh Profile")
-        self.btn_refresh.setIcon(get_svg_icon(SVG_REFRESH, "#ffffff", 14))
-        self.btn_refresh.setObjectName("primaryButton")
-        self.btn_refresh.setFixedHeight(32)
-        self.btn_refresh.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_refresh.clicked.connect(self.refresh_profile)
-        actions_box.addWidget(self.btn_refresh)
-
         # Backward compatibility aliases
         self.btn_hero_change_pw = self.btn_change_pw
         self.btn_top_change_pw = self.btn_change_pw

@@ -72,6 +72,7 @@ class TableService(QObject):
         self._filters: Dict[str, Any] = {}
         self._loading: bool = False
         self._column_mappings: Dict[int, str] = {}  # col_index -> field_key
+        self._filter_options: Dict[str, List[tuple]] = {}  # field_key -> [(label, value), ...]
         self._backend_total_count: Optional[int] = None
 
     # -------------------------------------------------------------------------
@@ -168,6 +169,14 @@ class TableService(QObject):
     def set_column_mappings(self, mappings: Dict[int, str]):
         """Associates QTableWidget column indices with dictionary field names for sorting."""
         self._column_mappings = dict(mappings)
+
+    def set_filter_options(self, options_map: Dict[str, List[tuple]]):
+        """Registers explicit (label, value) dropdown choices for specific filterable columns."""
+        self._filter_options = {k: list(v) for k, v in (options_map or {}).items()}
+
+    def get_filter_options(self, field: str) -> Optional[List[tuple]]:
+        """Returns configured dropdown options for a column field, if any."""
+        return self._filter_options.get(field)
 
     def get_field_for_column(self, col: int) -> Optional[str]:
         return self._column_mappings.get(col)
