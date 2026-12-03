@@ -109,12 +109,12 @@ class TemplateDrawingCanvas(QWidget):
         self.current_mode: str = self.MODE_NONE
         self.preview_blur: bool = False
 
-        # ROIs in Image Coordinate space (x, y, w, h)
-        self.roi_page_crop: Optional[Tuple[int, int, int, int]] = (100, 100, 2200, 3000)
-        self.roi_page_no: Optional[Tuple[int, int, int, int]] = (1850, 150, 350, 160)
+        # ROIs in Image Coordinate space (x, y, w, h) — start empty until drawn or loaded from a template
+        self.roi_page_crop: Optional[Tuple[int, int, int, int]] = None
+        self.roi_page_no: Optional[Tuple[int, int, int, int]] = None
         self.roi_right_page_no: Optional[Tuple[int, int, int, int]] = None
-        self.roi_barcode: Optional[Tuple[int, int, int, int]] = (1200, 120, 600, 220)
-        self.roi_blur: Optional[Tuple[int, int, int, int]] = (200, 400, 800, 350)
+        self.roi_barcode: Optional[Tuple[int, int, int, int]] = None
+        self.roi_blur: Optional[Tuple[int, int, int, int]] = None
         self.has_barcode: bool = True
         self.has_page_number: bool = True
 
@@ -169,14 +169,6 @@ class TemplateDrawingCanvas(QWidget):
 
         self.cv_image = blank
         self.img_h, self.img_w = h, w
-        if self.roi_page_crop is None:
-            self.roi_page_crop = (40, 40, w - 80, h - 80)
-        if self.roi_page_no is None:
-            self.roi_page_no = (w - 380, 70, 320, 140)
-        if self.roi_barcode is None:
-            self.roi_barcode = (w // 2 - 210, 70, 420, 160)
-        if self.roi_blur is None:
-            self.roi_blur = (90, 270, 480, 240)
         self._update_pixmap()
 
     def clear_image(self):
@@ -202,16 +194,6 @@ class TemplateDrawingCanvas(QWidget):
             self.cv_image = img
             self.current_image_path = image_path
             self.img_h, self.img_w = img.shape[:2]
-
-            # Only set default boxes if none exist yet (prevents erasing user's annotations when switching pages)
-            if self.roi_page_crop is None:
-                self.roi_page_crop = (int(self.img_w * 0.03), int(self.img_h * 0.02), int(self.img_w * 0.94), int(self.img_h * 0.96))
-            if self.roi_page_no is None:
-                self.roi_page_no = (int(self.img_w * 0.70), int(self.img_h * 0.02), int(self.img_w * 0.26), int(self.img_h * 0.10))
-            if self.roi_barcode is None:
-                self.roi_barcode = (int(self.img_w * 0.35), int(self.img_h * 0.02), int(self.img_w * 0.32), int(self.img_h * 0.10))
-            if self.roi_blur is None:
-                self.roi_blur = (int(self.img_w * 0.08), int(self.img_h * 0.10), int(self.img_w * 0.40), int(self.img_h * 0.18))
 
             self._update_pixmap()
             self.update()
@@ -502,23 +484,26 @@ class TemplateDrawingCanvas(QWidget):
                 painter.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, "REDACTED / BLURRED")
                 painter.restore()
 
+        # Draw only the annotation corresponding to the currently active Draw Tool
         # 1. Draw Page Boundary (Green)
-        self._draw_roi_box(
-            painter, self.roi_page_crop,
-            color=QColor("#10b981"),
-            label="Page Boundary",
-            is_active=(self.current_mode == self.MODE_PAGE_CROP),
-            dashed=True
-        )
-
-        # 2. Draw Page Number OCR Box (Sky Blue)
-        if self.has_page_number:
+        if self.current_mode == self.MODE_PAGE_CROP and self.roi_page_crop:
             self._draw_roi_box(
-                painter, self.roi_page_no,
-                color=QColor("#0f766e"),
-                label="Page Number Box",
-                is_active=(self.current_mode == self.MODE_PAGE_NO)
+                painter, self.roi_page_crop,
+                color=QColor("#10b981"),
+                label="Page Boundary",
+                is_active=True,
+                dashed=True
             )
+
+        # 2. Draw Page Number OCR Box (Sky Blue / Emerald for Right Page)
+        elif self.current_mode in (self.MODE_PAGE_NO, self.MODE_RIGHT_PAGE_NO) and self.has_page_number:
+            if self.roi_page_no:
+                self._draw_roi_box(
+                    painter, self.roi_page_no,
+                    color=QColor("#0f766e"),
+                    label="Page Number Box",
+                    is_active=(self.current_mode == self.MODE_PAGE_NO)
+                )
             # If facing spread (2 pages per image), draw Right Page Box in Emerald Green
             if getattr(self, "is_facing_spread", False):
                 if self.roi_right_page_no:
@@ -541,23 +526,23 @@ class TemplateDrawingCanvas(QWidget):
                     )
 
         # 3. Draw Barcode Box (Amber)
-        if self.has_barcode:
+        elif self.current_mode == self.MODE_BARCODE and self.has_barcode and self.roi_barcode:
             self._draw_roi_box(
                 painter, self.roi_barcode,
                 color=QColor("#f59e0b"),
                 label="Barcode Box",
-                is_active=(self.current_mode == self.MODE_BARCODE)
+                is_active=True
             )
 
         # 4. Draw Confidential Mask Box (Rose)
-        if self.roi_blur:
+        elif self.current_mode == self.MODE_BLUR and self.roi_blur:
             is_full = (self.roi_blur[0] == 0 and self.roi_blur[1] == 0 and self.roi_blur[2] >= self.img_w - 50 and self.roi_blur[3] >= self.img_h - 50)
             blur_lbl = "Full Confidential Mask (Cover)" if is_full else "Confidential Mask Box"
             self._draw_roi_box(
                 painter, self.roi_blur,
                 color=QColor("#f43f5e"),
                 label=blur_lbl,
-                is_active=(self.current_mode == self.MODE_BLUR),
+                is_active=True,
                 fill_alpha=60
             )
 
@@ -633,6 +618,8 @@ class TemplateLiveScanDialog(QDialog):
     Enables placing the physical booklet under the scanner lens, viewing the real-time feed,
     and capturing sample pages (Cover, Content, or Facing Spreads) to design templates.
     """
+    _fallback_frame_ready = pyqtSignal(bytes, dict)
+
     def __init__(self, main_window=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Live Scanner Capture — Design Template")
@@ -645,8 +632,12 @@ class TemplateLiveScanDialog(QDialog):
         self._owns_camera_stream = False
         self._fallback_running = False
         self._fallback_thread = None
+        self._object_or_hand_detected: bool = False
+        self._object_detected_desc: str = ""
+        self._last_obj_check_ts: float = 0.0
 
         self._setup_ui()
+        self._fallback_frame_ready.connect(self._on_frame_received)
         self._start_camera_feed()
 
     def _setup_ui(self):
@@ -705,12 +696,13 @@ class TemplateLiveScanDialog(QDialog):
         opts_layout.addWidget(lbl_mode)
         opts_layout.addWidget(self.combo_scan_mode)
 
-        # 2. Color Enhancement Mode
+        # 2. Color Enhancement Mode (default to Original raw image with no filter for accurate template setup)
         lbl_color = QLabel("Color Mode:")
         lbl_color.setStyleSheet("font-weight: 600; color: #334155; font-size: 12px;")
         self.combo_color_mode = QComboBox()
-        self.combo_color_mode.addItem("Color Enhanced (Clear White)", ColorMode.COLOR_ENHANCED)
+        self.combo_color_mode.addItem("Original (No Filter)", "raw_camera")
         self.combo_color_mode.addItem("Original (Natural Colors)", ColorMode.ORIGINAL)
+        self.combo_color_mode.addItem("Color Enhanced (Clear White)", ColorMode.COLOR_ENHANCED)
         self.combo_color_mode.addItem("Grayscale", ColorMode.GRAYSCALE)
         self.combo_color_mode.setStyleSheet("padding: 4px 8px; font-size: 12px; border-radius: 4px; border: 1px solid #cbd5e1; background-color: #ffffff;")
         opts_layout.addWidget(lbl_color)
@@ -728,7 +720,7 @@ class TemplateLiveScanDialog(QDialog):
         opts_layout.addWidget(self.chk_crop)
 
         self.chk_fingers = QCheckBox("Finger Removal")
-        self.chk_fingers.setChecked(True)
+        self.chk_fingers.setChecked(False)
         self.chk_fingers.setStyleSheet("font-weight: 600; color: #334155; font-size: 12px;")
         opts_layout.addWidget(self.chk_fingers)
 
@@ -793,7 +785,13 @@ class TemplateLiveScanDialog(QDialog):
             QPushButton:pressed {
                 background-color: #134e4a;
             }
+            QPushButton:disabled {
+                background-color: #94a3b8;
+                border-color: #94a3b8;
+                color: #f8fafc;
+            }
         """)
+        self.btn_capture.setToolTip("Capture sample page (Space)")
         self.btn_capture.clicked.connect(self._on_capture_clicked)
         actions_bar.addWidget(self.btn_capture)
 
@@ -849,16 +847,64 @@ class TemplateLiveScanDialog(QDialog):
         while self._fallback_running:
             ret, frame = cap.read()
             if ret and frame is not None:
-                self._last_raw_frame = frame
                 _, buf = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
                 meta = {"raw_frame": frame}
                 try:
-                    self.preview.update_frame(buf.tobytes(), meta)
+                    self._fallback_frame_ready.emit(buf.tobytes(), meta)
                 except Exception:
                     pass
             time.sleep(0.03)
 
         cap.release()
+
+    def _update_object_detection_ui(self, has_obj: bool, obj_desc: str = ""):
+        """Synchronize live object/hand detection status across preview, banner, and capture button."""
+        was_detected = self._object_or_hand_detected
+        self._object_or_hand_detected = bool(has_obj)
+        self._object_detected_desc = obj_desc if has_obj else ""
+
+        if hasattr(self, "preview") and self.preview:
+            self.preview.set_hand_detected(bool(has_obj))
+
+        if has_obj:
+            detail = f" ({obj_desc})" if obj_desc else ""
+            if hasattr(self, "btn_capture") and self.btn_capture:
+                self.btn_capture.setEnabled(False)
+                self.btn_capture.setToolTip(
+                    f"Object Detected{detail}: Remove hand or object from the document before capturing."
+                )
+            if hasattr(self, "lbl_status_badge") and self.lbl_status_badge:
+                self.lbl_status_badge.setText("⚠ Object Detected")
+                self.lbl_status_badge.setStyleSheet(
+                    "color: #b45309; font-weight: bold; font-size: 12px; background-color: #fef3c7; "
+                    "border: 1px solid #fcd34d; border-radius: 12px; padding: 4px 12px;"
+                )
+            if hasattr(self, "lbl_notify") and self.lbl_notify:
+                self.lbl_notify.setText(
+                    f"⚠ Object Detected{detail} — Remove hand or object to capture."
+                )
+                self.lbl_notify.setStyleSheet(
+                    "color: #b45309; font-weight: 700; font-size: 12px; padding: 4px 8px; "
+                    "background-color: #fef3c7; border: 1px solid #fcd34d; border-radius: 4px;"
+                )
+        else:
+            if hasattr(self, "btn_capture") and self.btn_capture:
+                self.btn_capture.setEnabled(True)
+                self.btn_capture.setToolTip("Capture sample page (Space)")
+            if hasattr(self, "lbl_status_badge") and self.lbl_status_badge:
+                self.lbl_status_badge.setText("● Scanner Stream Active")
+                self.lbl_status_badge.setStyleSheet(
+                    "color: #059669; font-weight: bold; font-size: 12px; background-color: #ecfdf5; "
+                    "border: 1px solid #a7f3d0; border-radius: 12px; padding: 4px 12px;"
+                )
+            if was_detected and hasattr(self, "lbl_notify") and self.lbl_notify:
+                self.lbl_notify.setText(
+                    "Align the booklet with center laser / guidelines. Press Spacebar to capture."
+                )
+                self.lbl_notify.setStyleSheet(
+                    "color: #0f766e; font-weight: 600; font-size: 12px; padding: 4px 8px; "
+                    "background-color: #f0fdfa; border-radius: 4px;"
+                )
 
     def _on_frame_received(self, frame_bytes: bytes, meta: Dict[str, Any]):
         if meta and meta.get("raw_frame") is not None:
@@ -868,6 +914,37 @@ class TemplateLiveScanDialog(QDialog):
             img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
             if img is not None:
                 self._last_raw_frame = img
+
+        if meta is None:
+            meta = {}
+        else:
+            meta = dict(meta)
+
+        is_dummy = bool(meta.get("is_dummy", False))
+        if not is_dummy and self._last_raw_frame is not None:
+            is_dummy = is_dummy_or_standby_frame(self._last_raw_frame)
+
+        if is_dummy:
+            if hasattr(self, "preview") and self.preview:
+                self.preview.set_camera_offline(
+                    True, "Camera Standby (No Video Feed)\nSelected device is in standby or disconnected."
+                )
+            self._update_object_detection_ui(False, "")
+            return
+
+        if self._last_raw_frame is not None:
+            if "brightness" not in meta:
+                telemetry = CZURImageProcessor.detect_glare_and_telemetry(self._last_raw_frame[::4, ::4])
+                meta["brightness"] = telemetry["luminance_pct"]
+                meta["glare_pct"] = telemetry["glare_pct"]
+                meta["has_excessive_glare"] = telemetry["has_excessive_glare"]
+                meta["illumination_status"] = telemetry["status"]
+
+            now_ts = time.monotonic()
+            if (now_ts - self._last_obj_check_ts) >= 0.16:
+                self._last_obj_check_ts = now_ts
+                has_obj, _kind, obj_desc, _area = CZURImageProcessor.detect_object_or_hand(self._last_raw_frame)
+                self._update_object_detection_ui(bool(has_obj), obj_desc if has_obj else "")
 
         if hasattr(self, "preview") and self.preview:
             self.preview.update_frame(frame_bytes, meta)
@@ -886,6 +963,19 @@ class TemplateLiveScanDialog(QDialog):
             QMessageBox.warning(self, "No Camera Frame", "No active camera connected to scanner.\nPlease ensure a CZUR scanner or webcam is connected and illuminated.")
             return
 
+        has_obj, obj_kind, obj_desc, _ = CZURImageProcessor.detect_object_or_hand(raw_frame)
+        self._update_object_detection_ui(bool(has_obj), obj_desc if has_obj else "")
+        if has_obj:
+            label = "Hand / Finger" if obj_kind == "hand" else "Object"
+            QMessageBox.warning(
+                self,
+                "Object Detected",
+                f"Object Detected! ({label})\n\n"
+                f"{obj_desc}.\n\n"
+                "Please remove your hand or any object from the document before capturing the image.",
+            )
+            return
+
         # Visual flash & audio confirmation
         if hasattr(self, "preview") and self.preview:
             self.preview.trigger_flash()
@@ -893,7 +983,7 @@ class TemplateLiveScanDialog(QDialog):
             self.main_window.play_scan_beep()
 
         is_book_mode = self.combo_scan_mode.currentData() == "book"
-        color_mode = self.combo_color_mode.currentData() or ColorMode.COLOR_ENHANCED
+        color_mode = self.combo_color_mode.currentData() or "raw_camera"
         auto_deskew = self.chk_deskew.isChecked()
         auto_crop = self.chk_crop.isChecked()
         remove_fingers = self.chk_fingers.isChecked()
@@ -1321,7 +1411,7 @@ class VisualTemplateEditorDialog(QDialog):
         right_layout.addWidget(draw_card)
 
         # Hidden backward-compatibility widgets
-        self.txt_crop_margin = QLineEdit("100,100,2200,3000")
+        self.txt_crop_margin = QLineEdit()
         self.txt_crop_margin.setVisible(False)
         self.txt_crop_margin.textChanged.connect(self._on_txt_crop_changed)
 
@@ -1531,7 +1621,8 @@ class VisualTemplateEditorDialog(QDialog):
         self.combo_ocr_system.currentIndexChanged.connect(self._on_ocr_system_changed)
         form_ocr.addRow("Sequence OCR Mode:*", self.combo_ocr_system)
 
-        self.txt_page_no_pos = QLineEdit("1850,150,350,160")
+        self.txt_page_no_pos = QLineEdit()
+        self.txt_page_no_pos.setPlaceholderText("Draw Page Number box on canvas (x,y,w,h)")
         self.txt_page_no_pos.setMinimumHeight(32)
         self.txt_page_no_pos.setToolTip("Page Number Detection Box (x,y,w,h). Drag blue box on canvas to adjust.")
         self.txt_page_no_pos.textChanged.connect(self._on_txt_page_no_changed)
@@ -1572,7 +1663,8 @@ class VisualTemplateEditorDialog(QDialog):
         self.chk_has_barcode.toggled.connect(self._toggle_barcode_availability)
         form_bc.addRow("Candidate Barcode:", self.chk_has_barcode)
 
-        self.txt_barcode_pos = QLineEdit("1200,120,600,220")
+        self.txt_barcode_pos = QLineEdit()
+        self.txt_barcode_pos.setPlaceholderText("Draw Barcode box on canvas (x,y,w,h)")
         self.txt_barcode_pos.setMinimumHeight(32)
         self.txt_barcode_pos.setToolTip("Candidate barcode box (x,y,w,h). Drag amber box on canvas to adjust.")
         self.txt_barcode_pos.textChanged.connect(self._on_txt_barcode_changed)
@@ -1584,7 +1676,8 @@ class VisualTemplateEditorDialog(QDialog):
 
         blur_row = QHBoxLayout()
         blur_row.setSpacing(6)
-        self.txt_blur_pos = QLineEdit("FULL")
+        self.txt_blur_pos = QLineEdit()
+        self.txt_blur_pos.setPlaceholderText("Draw Confidential Mask on canvas or click Full Page")
         self.txt_blur_pos.setMinimumHeight(32)
         self.txt_blur_pos.setToolTip("Area to mask on initial pages (type FULL for whole page or x,y,w,h for custom area)")
         self.txt_blur_pos.textChanged.connect(self._on_txt_blur_changed)
@@ -1600,7 +1693,7 @@ class VisualTemplateEditorDialog(QDialog):
 
         self.spin_blur_pages = QSpinBox()
         self.spin_blur_pages.setRange(0, 10)
-        self.spin_blur_pages.setValue(1)
+        self.spin_blur_pages.setValue(0)
         self.spin_blur_pages.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.spin_blur_pages.setFixedSize(80, 32)
         self.spin_blur_pages.setToolTip("Number of starting pages to apply confidential masking (e.g. 1 for cover page only)")
@@ -1785,13 +1878,13 @@ class VisualTemplateEditorDialog(QDialog):
             "total_pages": 32,
             "skip_pages": 1,
             "page_range": "1-30",
-            "page_dimension": "A4:100,100,2200,3000",
-            "page_no_position": "1850,150,350,160",
+            "page_dimension": "A4",
+            "page_no_position": "",
             "has_page_number": True,
             "has_barcode": True,
-            "barcode_dimensions": "1200,120,600,220",
-            "blur_area": "200,400,800,350",
-            "blur_pages_count": 1,
+            "barcode_dimensions": "",
+            "blur_area": "",
+            "blur_pages_count": 0,
             "dpi": 300,
             "quality": 90,
             "brightness": 0,
@@ -1836,7 +1929,7 @@ class VisualTemplateEditorDialog(QDialog):
             self.spin_range_end.setValue(int(m.group(2)))
 
         # Parse Page Dimension
-        page_dim = str(self.template_data.get("page_dimension", "A4:100,100,2200,3000"))
+        page_dim = str(self.template_data.get("page_dimension") or "A4")
         if ":" in page_dim:
             preset, crop_str = page_dim.split(":", 1)
             idx = self.combo_page_size.findText(preset)
@@ -1847,28 +1940,29 @@ class VisualTemplateEditorDialog(QDialog):
             idx = self.combo_page_size.findText(page_dim)
             if idx >= 0:
                 self.combo_page_size.setCurrentIndex(idx)
+            self.txt_crop_margin.setText("")
 
-        if self.template_data.get("page_no_position"):
-            self.txt_page_no_pos.setText(str(self.template_data["page_no_position"]))
-        if self.template_data.get("right_page_no_position") and hasattr(self, "txt_right_page_no_pos"):
-            self.txt_right_page_no_pos.setText(str(self.template_data["right_page_no_position"]))
-            r_roi = BarcodeReader.parse_roi(str(self.template_data["right_page_no_position"]))
-            if r_roi:
-                self.canvas.roi_right_page_no = r_roi
-        if self.template_data.get("barcode_dimensions"):
-            self.txt_barcode_pos.setText(str(self.template_data["barcode_dimensions"]))
+        self.txt_page_no_pos.setText(str(self.template_data.get("page_no_position") or ""))
+        if hasattr(self, "txt_right_page_no_pos"):
+            r_pos = str(self.template_data.get("right_page_no_position") or "")
+            self.txt_right_page_no_pos.setText(r_pos)
+            self.canvas.roi_right_page_no = BarcodeReader.parse_roi(r_pos) if r_pos else None
+        self.txt_barcode_pos.setText(str(self.template_data.get("barcode_dimensions") or ""))
 
-        blur_cnt = int(self.template_data.get("blur_pages_count", 1) or 0)
+        blur_cnt = int(self.template_data.get("blur_pages_count") or 0)
+        self.spin_blur_pages.blockSignals(True)
         self.spin_blur_pages.setValue(blur_cnt)
-        blur_val = str(self.template_data.get("blur_area", "FULL") or "").strip().upper()
-        if blur_cnt >= 1 or blur_val in ("FULL", "FULL_PAGE", "ALL", "ALL_PAGE", "PAGE", ""):
+        self.spin_blur_pages.blockSignals(False)
+        blur_val = str(self.template_data.get("blur_area") or "").strip().upper()
+        if blur_val in ("FULL", "FULL_PAGE", "ALL", "ALL_PAGE", "PAGE") or (tpl_id and blur_cnt >= 1 and blur_val == ""):
             self.txt_blur_pos.setText("FULL")
             self.canvas.roi_blur = (0, 0, self.canvas.img_w, self.canvas.img_h)
-        else:
+        elif blur_val:
             self.txt_blur_pos.setText(blur_val)
-            blur_roi = BarcodeReader.parse_roi(blur_val)
-            if blur_roi:
-                self.canvas.roi_blur = blur_roi
+            self.canvas.roi_blur = BarcodeReader.parse_roi(blur_val)
+        else:
+            self.txt_blur_pos.setText("")
+            self.canvas.roi_blur = None
 
         has_pno = bool(self.template_data.get("has_page_number", True))
         self.chk_has_page_no.setChecked(has_pno)
@@ -1926,18 +2020,10 @@ class VisualTemplateEditorDialog(QDialog):
         if hasattr(self.canvas, "set_brightness"):
             self.canvas.set_brightness(b_val)
 
-        # Update Canvas ROIs explicitly
-        crop_roi = BarcodeReader.parse_roi(self.txt_crop_margin.text())
-        if crop_roi:
-            self.canvas.roi_page_crop = crop_roi
-
-        pno_roi = BarcodeReader.parse_roi(self.txt_page_no_pos.text())
-        if pno_roi:
-            self.canvas.roi_page_no = pno_roi
-
-        bc_roi = BarcodeReader.parse_roi(self.txt_barcode_pos.text())
-        if bc_roi:
-            self.canvas.roi_barcode = bc_roi
+        # Update Canvas ROIs explicitly (None when not drawn/configured yet)
+        self.canvas.roi_page_crop = BarcodeReader.parse_roi(self.txt_crop_margin.text()) if self.txt_crop_margin.text().strip() else None
+        self.canvas.roi_page_no = BarcodeReader.parse_roi(self.txt_page_no_pos.text()) if self.txt_page_no_pos.text().strip() else None
+        self.canvas.roi_barcode = BarcodeReader.parse_roi(self.txt_barcode_pos.text()) if self.txt_barcode_pos.text().strip() else None
 
         self.canvas.update()
 
@@ -2062,6 +2148,9 @@ class VisualTemplateEditorDialog(QDialog):
         self.txt_barcode_pos.setEnabled(checked)
         self.rad_barcode.setEnabled(checked)
         self.btn_test_bc.setEnabled(checked)
+        self.btn_test_bc.setVisible(checked)
+        if not checked and hasattr(self, "rad_barcode") and self.rad_barcode.isChecked():
+            self._clear_draw_tool_selection()
 
     def _on_total_or_skip_changed(self):
         total = self.spin_total_pages.value()
@@ -2336,18 +2425,30 @@ class VisualTemplateEditorDialog(QDialog):
             self.txt_blur_pos.setText(roi_str)
 
     def _on_txt_crop_changed(self, text: str):
+        if not text.strip():
+            self.canvas.roi_page_crop = None
+            self.canvas.update()
+            return
         roi = BarcodeReader.parse_roi(text)
         if roi:
             self.canvas.roi_page_crop = roi
             self.canvas.update()
 
     def _on_txt_page_no_changed(self, text: str):
+        if not text.strip():
+            self.canvas.roi_page_no = None
+            self.canvas.update()
+            return
         roi = BarcodeReader.parse_roi(text)
         if roi:
             self.canvas.roi_page_no = roi
             self.canvas.update()
 
     def _on_txt_barcode_changed(self, text: str):
+        if not text.strip():
+            self.canvas.roi_barcode = None
+            self.canvas.update()
+            return
         roi = BarcodeReader.parse_roi(text)
         if roi:
             self.canvas.roi_barcode = roi
@@ -2355,7 +2456,10 @@ class VisualTemplateEditorDialog(QDialog):
 
     def _on_txt_blur_changed(self, text: str):
         clean = text.strip().upper()
-        if clean in ("FULL", "FULL_PAGE", "ALL", "ALL_PAGE", "PAGE"):
+        if not clean:
+            self.canvas.roi_blur = None
+            self.canvas.update()
+        elif clean in ("FULL", "FULL_PAGE", "ALL", "ALL_PAGE", "PAGE"):
             self.canvas.roi_blur = (0, 0, self.canvas.img_w, self.canvas.img_h)
             self.canvas.update()
         else:

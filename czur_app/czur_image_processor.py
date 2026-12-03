@@ -56,9 +56,11 @@ class CZURImageProcessor:
             if cached is not None:
                 return cached
 
-            v_hi = 200.0 if not gentle_mode else 212.0
-            v_lo = 155.0 if not gentle_mode else 170.0
-            power = 1.30 if not gentle_mode else 1.18
+            v_hi = 225.0 if not gentle_mode else 234.0
+            v_lo = 195.0 if not gentle_mode else 210.0
+            power = 1.32 if not gentle_mode else 1.18
+            text_ceiling = 175.0 if not gentle_mode else 160.0
+            text_target = 140.0 if not gentle_mode else 142.0
             v_arr = np.arange(256, dtype=np.float32)
 
             v_lut = v_arr.copy()
@@ -67,7 +69,8 @@ class CZURImageProcessor:
             ts = t * t * (3.0 - 2.0 * t)
             trans_idx = (v_arr >= v_lo) & (v_arr < v_hi)
             v_lut[trans_idx] = v_arr[trans_idx] + ts[trans_idx] * (255.0 - v_arr[trans_idx])
-            v_lut[:135] = np.clip((v_arr[:135] / 135.0) ** power * 120.0, 0, 255)
+            dark_n = int(text_ceiling)
+            v_lut[:dark_n] = np.clip((v_arr[:dark_n] / text_ceiling) ** power * text_target, 0, 255)
 
             s_scale_lut = np.full(256, 255, dtype=np.uint8)
             s_scale_lut[trans_idx] = np.clip((1.0 - ts[trans_idx] * 0.90) * 255.0, 0, 255).astype(np.uint8)
@@ -553,16 +556,17 @@ class CZURImageProcessor:
         hsv = cv2.cvtColor(norm, cv2.COLOR_BGR2HSV)
         h_c, s_c, v_c = cv2.split(hsv)
 
-        v_hi = 200 if not gentle_mode else 212
-        v_lo = 155 if not gentle_mode else 170
-        s_th = 60 if not gentle_mode else 45
+        v_hi = 225 if not gentle_mode else 234
+        v_lo = 195 if not gentle_mode else 210
+        s_th = 42 if not gentle_mode else 34
+        text_ceiling = 174 if not gentle_mode else 159
 
-        # Identify warm amber/yellow paper discoloration, pure paper, transition zone, and dark text
-        mask_warm = cv2.inRange(hsv, (8, 0, 135), (38, 255, 255))
+        # Neutralize low-saturation warm amber/yellow paper tint without touching colored ink
+        mask_warm = cv2.inRange(hsv, (10, 0, 185), (36, 55, 255))
         mask_low_s = cv2.compare(s_c, s_th, cv2.CMP_LT)
         mask_pure = cv2.bitwise_and(mask_low_s, cv2.compare(v_c, v_hi, cv2.CMP_GE))
         mask_trans = cv2.bitwise_and(mask_low_s, cv2.inRange(v_c, v_lo, v_hi - 1))
-        mask_dark_mid_s = cv2.inRange(hsv, (0, s_th, 0), (180, 74, 134))
+        mask_dark_mid_s = cv2.inRange(hsv, (0, s_th, 0), (180, 74, text_ceiling))
         mask_v_map = cv2.bitwise_or(mask_low_s, mask_dark_mid_s)
 
         v_mapped = cv2.LUT(v_c, v_lut)
@@ -574,7 +578,7 @@ class CZURImageProcessor:
             mask_ink_h = cv2.bitwise_or(cv2.compare(h_c, 8, cv2.CMP_LT), cv2.compare(h_c, 40, cv2.CMP_GE))
             mask_ink_s = cv2.bitwise_or(
                 cv2.compare(s_c, 45, cv2.CMP_GE),
-                cv2.bitwise_and(cv2.compare(s_c, 25, cv2.CMP_GE), cv2.compare(v_c, 195, cv2.CMP_LT))
+                cv2.bitwise_and(cv2.compare(s_c, 25, cv2.CMP_GE), cv2.compare(v_c, 205, cv2.CMP_LT))
             )
             mask_ink = cv2.bitwise_and(mask_ink_h, mask_ink_s)
             cv2.copyTo(s_ink, mask_ink, s_c)
@@ -733,15 +737,40 @@ class CZURImageProcessor:
 
         # Morphological filter to remove isolated noise pixels
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
-        valid_finger_mask = cv2.morphologyEx(valid_finger_mask, cv2.MORPH_OPEN, kernel)
-        valid_finger_mask = cv2.dilate(valid_finger_mask, kernel, iterations=2)
+        valid_opened = cv2.morphologyEx(valid_finger_mask, cv2.MORPH_OPEN, kernel)
+        valid_finger_mask = cv2.dilate(valid_opened, kernel, iterations=2)
 
         num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(valid_finger_mask)
         inpaint_mask = np.zeros((h, w), dtype=np.uint8)
+        gray_full = None
+        edges_full = None
+        ycrcb_full = None
 
         for i in range(1, num_labels):
             area = stats[i, cv2.CC_STAT_AREA]
             if 300 < area < (w * h * 0.08):
+                # Verify real skin/cot vs printed pink/red OMR bubbles & form lines near margins
+                x, y, wb, hb = [int(stats[i, k]) for k in (cv2.CC_STAT_LEFT, cv2.CC_STAT_TOP, cv2.CC_STAT_WIDTH, cv2.CC_STAT_HEIGHT)]
+                roi_blob = (labels[y:y + hb, x:x + wb] == i)
+                core_mask = (valid_opened[y:y + hb, x:x + wb] > 0) & roi_blob
+                core_area = int(np.count_nonzero(core_mask))
+                if core_area < 250:
+                    continue
+                cot_frac = float(np.mean(yellow_mask[y:y + hb, x:x + wb][core_mask] > 0))
+                if cot_frac < 0.30:
+                    if gray_full is None:
+                        gray_full = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+                        edges_full = cv2.Canny(gray_full, 50, 150)
+                        ycrcb_full = cv2.cvtColor(img, cv2.COLOR_BGR2YCrCb)
+                    roi_ycrcb = ycrcb_full[y:y + hb, x:x + wb]
+                    cr = roi_ycrcb[:, :, 1][core_mask].astype(np.int16)
+                    cb = roi_ycrcb[:, :, 2][core_mask].astype(np.int16)
+                    skin_chroma_frac = float(np.mean(((cr - cb) >= 18) & (cr >= 136) & (cb <= 125)))
+                    if skin_chroma_frac < 0.35:
+                        continue
+                    edge_dens = float(np.mean(edges_full[y:y + hb, x:x + wb][core_mask] > 0))
+                    if edge_dens >= 0.14:
+                        continue
                 inpaint_mask[labels == i] = 255
 
         if np.count_nonzero(inpaint_mask) > 0:

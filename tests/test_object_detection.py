@@ -28,6 +28,14 @@ class TestObjectAndHandDetection(unittest.TestCase):
             has_obj, kind, _, _ = CZURImageProcessor.detect_object_or_hand(cam)
             self.assertFalse(has_obj, f"Clean VKSU cover sheet false-triggered {kind}")
 
+            # Printed VKSU pink OMR cover sheet must NOT be smeared/inpainted by remove_finger_cots
+            finger_cleaned = CZURImageProcessor.remove_finger_cots(cam)
+            self.assertEqual(
+                np.count_nonzero(np.any(finger_cleaned != cam, axis=2)),
+                0,
+                "remove_finger_cots must not overwrite printed pink OMR bubbles",
+            )
+
             # Solid dark foreign object placed on the sheet still triggers detection
             obstructed = cam.copy()
             oh, ow = obstructed.shape[:2]
