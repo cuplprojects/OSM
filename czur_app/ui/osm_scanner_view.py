@@ -1876,6 +1876,11 @@ class OSMScannerView(QWidget):
             btn.style().polish(btn)
             btn.update()
 
+        # Automatically collapse the OSM navigation sidebar on Live Camera Preview; keep it open on all other pages
+        if hasattr(self, "nav_sidebar"):
+            is_camera_page = (getattr(self, "tab_camera", None) is not None and widget == self.tab_camera)
+            self.nav_sidebar.setVisible(not is_camera_page)
+
         # Notify parent MainWindow if active widget changed
         p = self.window()
         if p and hasattr(p, "_on_active_view_changed"):
@@ -2344,16 +2349,18 @@ class OSMScannerView(QWidget):
         scan_save_row.addWidget(self.btn_open_scan_save_folder)
         card_settings_layout.addRow("Scan Save Location:*", scan_save_row)
 
-        # Sequence OCR System Selector
+        # Sequence OCR System Selector (synced from the configured template; view/override)
         ocr_row = QHBoxLayout()
         self.combo_ocr_system = QComboBox()
         self.combo_ocr_system.setMinimumHeight(32)
         self.combo_ocr_system.addItem("On Every Scan (Real-Time Sequence Verification)", "on_scan")
         self.combo_ocr_system.addItem("After Answer Book Completed (Batch Sequence Verification)", "after_booklet")
         self.combo_ocr_system.addItem("Disabled (Turn Sequence OCR Off)", "off")
+        self.combo_ocr_system.setEnabled(False)
+        self.combo_ocr_system.setToolTip("Configured per-template in Template Settings -> Page No tab.")
         self.combo_ocr_system.currentIndexChanged.connect(self._on_ocr_system_dropdown_changed)
         ocr_row.addWidget(self.combo_ocr_system, 1)
-        card_settings_layout.addRow("Sequence OCR System:*", ocr_row)
+        card_settings_layout.addRow("Sequence OCR (From Template):", ocr_row)
 
         self.chk_enable_ocr_val = QCheckBox("Sequence OCR Enabled")
         self.chk_enable_ocr_val.setChecked(True)
@@ -5421,10 +5428,11 @@ class OSMScannerView(QWidget):
         if hasattr(self, "txt_batch_output_folder"):
             self.txt_batch_output_folder.setText(str(resolved_out))
 
-        if cfg and cfg.get("ocr_validation_mode"):
-            self.set_ocr_validation_mode(cfg["ocr_validation_mode"])
-        elif cfg and "enable_ocr_validation" in cfg:
-            self.set_ocr_validation_mode("on_scan" if cfg["enable_ocr_validation"] else "off")
+        if not (cfg and cfg.get("TemplateId")):
+            if cfg and cfg.get("ocr_validation_mode"):
+                self.set_ocr_validation_mode(cfg["ocr_validation_mode"])
+            elif cfg and "enable_ocr_validation" in cfg:
+                self.set_ocr_validation_mode("on_scan" if cfg["enable_ocr_validation"] else "off")
 
         # Scan save location (Raw & Processed Scans Workspace)
         settings = QSettings("CZUR", "ScannerController")
@@ -5511,6 +5519,7 @@ class OSMScannerView(QWidget):
             has_pno = False if (has_pno_raw is False or has_pno_raw == 0 or str(has_pno_raw).strip() == "0") else True
             ocr_mode = "on_scan" if has_pno else "off"
 
+        self._manual_ocr_override = False
         if hasattr(self, "combo_ocr_system"):
             idx_ocr = self.combo_ocr_system.findData(ocr_mode)
             if idx_ocr >= 0:
@@ -5708,7 +5717,18 @@ class OSMScannerView(QWidget):
                 win.combo_scan_mode.blockSignals(False)
 
     def _get_ocr_validation_mode(self) -> str:
-        """Returns the active Sequence OCR mode: 'on_scan', 'after_booklet', or 'off'."""
+        """Returns the active Sequence OCR mode: template setting ('on_scan', 'after_booklet', or 'off') or explicit override."""
+        if not getattr(self, "_manual_ocr_override", False):
+            tpl_id = self.combo_template.currentData() if hasattr(self, "combo_template") else None
+            if tpl_id:
+                tpl = self._get_active_template_config()
+                if tpl:
+                    tpl_mode = tpl.get("ocr_validation_mode")
+                    if tpl_mode in ("on_scan", "after_booklet", "off"):
+                        return str(tpl_mode)
+                    has_pno_raw = tpl.get("has_page_number", 1)
+                    has_pno = False if (has_pno_raw is False or has_pno_raw == 0 or str(has_pno_raw).strip() == "0") else True
+                    return "on_scan" if has_pno else "off"
         if hasattr(self, "combo_ocr_system"):
             return str(self.combo_ocr_system.currentData() or "on_scan")
         if hasattr(self, "chk_enable_ocr_val") and not self.chk_enable_ocr_val.isChecked():
@@ -5717,6 +5737,7 @@ class OSMScannerView(QWidget):
 
     def set_ocr_validation_mode(self, mode: str):
         """Sets the active Sequence OCR mode from code, UI, or banner."""
+        self._manual_ocr_override = True
         if hasattr(self, "combo_ocr_system"):
             idx = self.combo_ocr_system.findData(mode)
             if idx >= 0 and self.combo_ocr_system.currentIndex() != idx:
@@ -5730,6 +5751,7 @@ class OSMScannerView(QWidget):
         self._on_ocr_system_changed(mode)
 
     def _on_ocr_system_dropdown_changed(self, idx: int):
+        self._manual_ocr_override = True
         mode = self.combo_ocr_system.currentData() or "on_scan"
         if hasattr(self, "chk_enable_ocr_val"):
             self.chk_enable_ocr_val.blockSignals(True)
@@ -5753,6 +5775,7 @@ class OSMScannerView(QWidget):
 
     def _on_ocr_val_toggled(self, is_enabled: bool):
         """Backward-compatibility handler when legacy checkbox is toggled."""
+        self._manual_ocr_override = True
         mode = "on_scan" if is_enabled else "off"
         if hasattr(self, "combo_ocr_system"):
             idx = self.combo_ocr_system.findData(mode)

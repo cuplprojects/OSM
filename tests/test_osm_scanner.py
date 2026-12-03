@@ -777,8 +777,15 @@ class TestOSMScanner(unittest.TestCase):
         self.assertFalse(dlg.canvas.has_page_number)
 
         # 3. Save template with page number disabled (mock QMessageBox to prevent modal block in headless)
+        sample_path = os.path.join(self.test_dir, "sample_cover.png")
+        cv2.imwrite(sample_path, np.full((300, 200, 3), 240, dtype=np.uint8))
+        dlg.sample_page_files = [sample_path]
         dlg.txt_tpl_name.setText("Test Template No Page Number")
-        with patch("czur_app.ui.visual_template_editor.QMessageBox.information"), \
+        dlg.txt_barcode_pos.setText("1200,120,600,220")
+        dlg.txt_blur_pos.setText("FULL")
+        dlg.spin_blur_pages.setValue(1)
+        with patch("czur_app.ui.visual_template_editor.TemplateSaveSummaryDialog.exec", return_value=1), \
+             patch("czur_app.ui.visual_template_editor.QMessageBox.information"), \
              patch("czur_app.ui.visual_template_editor.QMessageBox.critical"):
             dlg._save_template()
         saved_id = dlg.template_data.get("template_id")
@@ -1081,22 +1088,9 @@ class TestOSMScanner(unittest.TestCase):
         self.assertEqual(event.get("raw_text"), "[Sequence OCR: OFF]")
         self.assertIn("OCR Off", event.get("status"))
 
-        # 3. Test MainWindow Banner Toggle Button
+        # 3. Verify global camera banner OCR toggle button was removed (moved strictly to template Page No settings)
         main_win = MainWindow()
-        self.assertTrue(hasattr(main_win, "btn_banner_toggle_ocr"))
-        self.assertIn("On Every Scan", main_win.btn_banner_toggle_ocr.text())
-
-        # Click toggle on banner -> cycles to after_booklet
-        main_win._on_banner_toggle_ocr_clicked()
-        self.assertIn("On Booklet Complete", main_win.btn_banner_toggle_ocr.text())
-
-        # Click toggle again -> cycles to OFF
-        main_win._on_banner_toggle_ocr_clicked()
-        self.assertIn("OFF", main_win.btn_banner_toggle_ocr.text())
-
-        # Click toggle again -> cycles back to On Every Scan
-        main_win._on_banner_toggle_ocr_clicked()
-        self.assertIn("On Every Scan", main_win.btn_banner_toggle_ocr.text())
+        self.assertFalse(hasattr(main_win, "btn_banner_toggle_ocr"))
 
         main_win.close()
         osm_view.close()

@@ -407,18 +407,30 @@ class CameraPreviewWidget(QWidget):
 
     def _draw_hud_overlay(self, painter: QPainter, rect):
         """Draws sleek floating status badge at top-left corner."""
+        is_offline = getattr(self, "_is_camera_offline", True) or not self._pixmap
+        if is_offline:
+            badge_rect = QRectF(16, 16, 205, 36)
+            painter.setBrush(QBrush(QColor(15, 23, 42, 220)))
+            painter.setPen(QPen(QColor("#ef4444"), 1))
+            painter.drawRoundedRect(badge_rect, 8, 8)
+
+            painter.setBrush(QBrush(QColor("#ef4444")))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QPointF(32, 34), 5, 5)
+
+            painter.setPen(QPen(QColor("#f8fafc")))
+            painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+            painter.drawText(QRectF(44, 16, 168, 36), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, "No Camera Connected")
+            return
+
         badge_rect = QRectF(16, 16, 235, 108)
         painter.setBrush(QBrush(QColor(15, 23, 42, 210)))  # Semi-transparent dark
         painter.setPen(QPen(QColor("#334155"), 1))
         painter.drawRoundedRect(badge_rect, 8, 8)
 
         # Dot indicator
-        is_offline = getattr(self, "_is_camera_offline", True) or not self._pixmap
         is_low_light = (self._current_brightness < self._min_brightness_threshold) if (self._pixmap and not is_offline) else False
-        if is_offline:
-            dot_color = QColor("#ef4444")
-            status_txt = "NO CAMERA CONNECTED"
-        elif is_low_light:
+        if is_low_light:
             dot_color = QColor("#ef4444")
             status_txt = "LIVE STREAM"
         elif getattr(self, "_hand_detected", False):

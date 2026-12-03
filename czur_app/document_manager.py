@@ -332,6 +332,36 @@ class DocumentManager:
             page = self.pages[page_index]
             page.rotation_angle = (page.rotation_angle + delta_angle) % 360
 
+    def replace_page(
+        self,
+        page_index: int,
+        new_raw_path: str,
+        new_processed_path: Optional[str] = None,
+    ) -> Optional[ScannedPage]:
+        """Replaces an existing page image in-place and updates its thumbnail."""
+        if not (0 <= page_index < len(self.pages)):
+            return None
+        self._ensure_dirs()
+        page = self.pages[page_index]
+        proc_path = new_processed_path or new_raw_path
+        page.raw_path = new_raw_path
+        page.processed_path = proc_path
+        page.rotation_angle = 0
+
+        if os.path.exists(proc_path):
+            img = cv2.imdecode(np.fromfile(proc_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if img is not None and img.size > 0:
+                h, w = img.shape[:2]
+                thumb_h = 240
+                thumb_w = max(1, int(w * (thumb_h / float(max(1, h)))))
+                thumb_img = cv2.resize(img, (thumb_w, thumb_h), interpolation=cv2.INTER_AREA)
+                ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
+                thumb_path = os.path.join(self.thumb_dir, f"thumb_{page.page_num}_{ts}.jpg")
+                _, thumb_buf = cv2.imencode('.jpg', thumb_img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                thumb_buf.tofile(thumb_path)
+                page.thumbnail_path = thumb_path
+        return page
+
     def delete_page(self, page_index: int):
         if 0 <= page_index < len(self.pages):
             page = self.pages.pop(page_index)

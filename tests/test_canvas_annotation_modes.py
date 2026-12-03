@@ -201,7 +201,7 @@ class TestLiveScanObjectDetection(unittest.TestCase):
             self.assertTrue(dlg._object_or_hand_detected)
             self.assertTrue(dlg.preview._hand_detected)
             self.assertFalse(dlg.btn_capture.isEnabled())
-            self.assertIn("Object Detected", dlg.lbl_status_badge.text())
+            self.assertFalse(hasattr(dlg, "lbl_status_badge"))
             self.assertIn("Object Detected", dlg.lbl_notify.text())
 
             # Object removed on next interval
@@ -216,7 +216,6 @@ class TestLiveScanObjectDetection(unittest.TestCase):
             self.assertFalse(dlg._object_or_hand_detected)
             self.assertFalse(dlg.preview._hand_detected)
             self.assertTrue(dlg.btn_capture.isEnabled())
-            self.assertEqual(dlg.lbl_status_badge.text(), "● Scanner Stream Active")
             self.assertIn("Press Spacebar to capture", dlg.lbl_notify.text())
         finally:
             dlg.close()

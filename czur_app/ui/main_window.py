@@ -103,6 +103,133 @@ def _make_svg_icon(svg_str: str, size: int = 18) -> QIcon:
     return QIcon(pixmap)
 
 
+class SidebarRescanDialog(QDialog):
+    """Modal dialog for rescanning and replacing an individual page from the live camera or disk."""
+
+    def __init__(self, main_window, page_num: int, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+        self.page_num = page_num
+        self.captured_path: Optional[str] = None
+        self.setWindowTitle(f"Rescan Page {page_num}")
+        self.setMinimumSize(760, 560)
+        self.resize(840, 620)
+        self.setStyleSheet("QDialog { background-color: #f8fafc; }")
+
+        self._setup_ui()
+
+        self._feed_timer = QTimer(self)
+        self._feed_timer.timeout.connect(self._poll_live_frame)
+        self._feed_timer.start(60)
+        self._poll_live_frame()
+
+        self._space_sc = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
+        self._space_sc.activated.connect(self._on_capture_clicked)
+
+    def _setup_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(10)
+
+        hdr = QLabel(f"Rescan Page {self.page_num}")
+        hdr.setStyleSheet("font-size: 16px; font-weight: 700; color: #0f172a;")
+        sub = QLabel(f"Place Page {self.page_num} under the scanner and press Space (or click Capture), or browse an image from disk.")
+        sub.setWordWrap(True)
+        sub.setStyleSheet("font-size: 12px; color: #64748b;")
+        root.addWidget(hdr)
+        root.addWidget(sub)
+
+        self.preview = CameraPreviewWidget(self)
+        self.preview.setMinimumSize(640, 380)
+        self.preview.set_camera_offline(True, "Waiting for live camera feed...")
+        root.addWidget(self.preview, 1)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+
+        self.btn_browse = QPushButton("Browse Image...")
+        self.btn_browse.setIcon(get_svg_icon(SVG_FOLDER, "#0f766e", 15))
+        self.btn_browse.setMinimumHeight(36)
+        self.btn_browse.setStyleSheet(
+            "QPushButton { background-color: #ffffff; color: #0f766e; border: 1px solid #0f766e; "
+            "font-weight: 600; padding: 6px 14px; border-radius: 6px; }"
+            "QPushButton:hover { background-color: #f0fdf4; }"
+        )
+        self.btn_browse.clicked.connect(self._on_browse_clicked)
+
+        self.btn_cancel = QPushButton("Cancel")
+        self.btn_cancel.setMinimumHeight(36)
+        self.btn_cancel.setStyleSheet(
+            "QPushButton { background-color: #ffffff; color: #334155; border: 1px solid #cbd5e1; "
+            "font-weight: 600; padding: 6px 16px; border-radius: 6px; }"
+            "QPushButton:hover { background-color: #f1f5f9; }"
+        )
+        self.btn_cancel.clicked.connect(self.reject)
+
+        self.btn_capture = QPushButton(f"Capture && Replace Page {self.page_num} (Space)")
+        self.btn_capture.setIcon(get_svg_icon(SVG_CAMERA, "#ffffff", 15))
+        self.btn_capture.setMinimumHeight(36)
+        self.btn_capture.setStyleSheet(
+            "QPushButton { background-color: #0f766e; color: #ffffff; border: none; "
+            "font-weight: 700; padding: 6px 18px; border-radius: 6px; }"
+            "QPushButton:hover { background-color: #0d655e; }"
+        )
+        self.btn_capture.clicked.connect(self._on_capture_clicked)
+
+        btn_row.addWidget(self.btn_browse)
+        btn_row.addStretch()
+        btn_row.addWidget(self.btn_cancel)
+        btn_row.addWidget(self.btn_capture)
+        root.addLayout(btn_row)
+
+    def _poll_live_frame(self):
+        if not self.main_window:
+            return
+        frame = getattr(self.main_window, "last_frame_raw", None)
+        has_cam = hasattr(self.main_window, "has_active_camera") and self.main_window.has_active_camera()
+        if has_cam and frame is not None and cv2 is not None:
+            try:
+                ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                if ok:
+                    self.preview.set_camera_offline(False)
+                    self.preview.update_frame(buf.tobytes(), {})
+                    return
+            except Exception:
+                pass
+        self.preview.set_camera_offline(True, "No Camera Connected")
+
+    def _on_capture_clicked(self):
+        if not self.main_window or not hasattr(self.main_window, "capture_frame_for_correction"):
+            QMessageBox.warning(self, "Rescan", "Scanner capture is unavailable. Use 'Browse Image...' instead.")
+            return
+        proc_path, _raw, err_msg = self.main_window.capture_frame_for_correction(target_page_num=self.page_num)
+        if proc_path and os.path.exists(proc_path):
+            self.captured_path = proc_path
+            self.accept()
+        else:
+            QMessageBox.warning(
+                self,
+                "Rescan Failed",
+                f"{err_msg}\n\nConnect a camera or click 'Browse Image...' to select an image file.",
+            )
+
+    def _on_browse_clicked(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            f"Select Replacement Image for Page {self.page_num}",
+            "",
+            "Images (*.jpg *.jpeg *.png *.bmp *.tif *.tiff)",
+        )
+        if path and os.path.exists(path):
+            self.captured_path = path.replace("\\", "/")
+            self.accept()
+
+    def closeEvent(self, event):
+        if hasattr(self, "_feed_timer") and self._feed_timer.isActive():
+            self._feed_timer.stop()
+        super().closeEvent(event)
+
+
 class UserProfileWidget(QFrame):
     """
     Modern flat user profile dropdown trigger matching Web OSM Portal:
@@ -1201,15 +1328,6 @@ class MainWindow(QMainWindow):
         self.btn_banner_config_project.clicked.connect(self._on_banner_configure_or_start_project)
         banner_layout.addWidget(self.btn_banner_config_project)
 
-        # Sequence OCR ON / OFF Toggle Button (always visible for instant 1-click toggle)
-        self.btn_banner_toggle_ocr = QPushButton("OCR: On Every Scan")
-        self.btn_banner_toggle_ocr.setIcon(get_svg_icon(SVG_OCR, "#ffffff", 14))
-        self.btn_banner_toggle_ocr.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_banner_toggle_ocr.setToolTip("Click to toggle Page Number Sequence OCR validation ON or OFF anytime")
-        self.btn_banner_toggle_ocr.clicked.connect(self._on_banner_toggle_ocr_clicked)
-        self._update_ocr_toggle_ui(True)
-        banner_layout.addWidget(self.btn_banner_toggle_ocr)
-
         # Active Session Action Buttons (initially hidden)
         self.btn_banner_correct = QPushButton("Correct Page")
         self.btn_banner_correct.setObjectName("btnBannerCorrect")
@@ -2276,6 +2394,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(toolbar)
 
         self.inline_page_viewer = PageViewerWidget()
+        self.inline_page_viewer.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.inline_page_viewer.customContextMenuRequested.connect(self._on_inline_preview_context_menu)
         layout.addWidget(self.inline_page_viewer, 1)
 
         self.btn_inline_zoom_out.clicked.connect(lambda: self.inline_page_viewer.zoom_out())
@@ -2346,13 +2466,28 @@ class MainWindow(QMainWindow):
             self._show_sidebar_page_inline(idx)
 
     def _on_sidebar_context_menu(self, pos: QPoint):
-        """Displays right-click context menu on sidebar page thumbnail to delete or view."""
+        """Displays right-click context menu on sidebar page thumbnail with all page actions."""
         item = self.sidebar_page_list.itemAt(pos)
         if not item:
             return
 
         idx = item.data(Qt.ItemDataRole.UserRole)
         if idx is None or not (0 <= idx < len(self.doc_manager.pages)):
+            return
+
+        self.sidebar_page_list.setCurrentItem(item)
+        self._show_page_context_menu(idx, self.sidebar_page_list.mapToGlobal(pos))
+
+    def _on_inline_preview_context_menu(self, pos: QPoint):
+        """Displays right-click context menu on the opened inline page preview."""
+        idx = getattr(self, "_inline_preview_idx", -1)
+        if not (0 <= idx < len(self.doc_manager.pages)):
+            return
+        self._show_page_context_menu(idx, self.inline_page_viewer.mapToGlobal(pos))
+
+    def _show_page_context_menu(self, idx: int, global_pos: QPoint):
+        """Shared context menu showing preview, rotate, rescan, and discard options."""
+        if not (0 <= idx < len(self.doc_manager.pages)):
             return
 
         page_num = self.doc_manager.pages[idx].page_num if idx < len(self.doc_manager.pages) else (idx + 1)
@@ -2399,11 +2534,15 @@ class MainWindow(QMainWindow):
 
         menu.addSeparator()
 
-        act_del = menu.addAction(f"Delete Page {page_num}")
-        act_del.setIcon(get_svg_icon(SVG_TRASH, "#dc2626", 14))
-        act_del.triggered.connect(lambda: self.delete_sidebar_page(idx))
+        act_rescan = menu.addAction(f"Rescan Page {page_num}")
+        act_rescan.setIcon(get_svg_icon(SVG_CAMERA, "#0f766e", 14))
+        act_rescan.triggered.connect(lambda: self.rescan_sidebar_page(idx))
 
-        menu.exec(self.sidebar_page_list.mapToGlobal(pos))
+        act_discard = menu.addAction(f"Discard Page {page_num}")
+        act_discard.setIcon(get_svg_icon(SVG_TRASH, "#dc2626", 14))
+        act_discard.triggered.connect(lambda: self.discard_sidebar_page(idx))
+
+        menu.exec(global_pos)
 
     def _view_sidebar_page_in_gallery(self, idx: int):
         """Compatibility wrapper that shows the page inline on the Live Camera Preview page."""
@@ -2412,7 +2551,9 @@ class MainWindow(QMainWindow):
     def _rotate_sidebar_page(self, idx: int, delta: int):
         if 0 <= idx < len(self.doc_manager.pages):
             self.doc_manager.rotate_page(idx, delta)
-            self.refresh_sidebar_pages(select_last=False)
+            self.refresh_sidebar_pages(select_last=False, incremental=False)
+            if 0 <= idx < self.sidebar_page_list.count():
+                self.sidebar_page_list.setCurrentRow(idx)
             if hasattr(self, "gallery_view") and self.gallery_view:
                 self.gallery_view.refresh_gallery(select_last=False)
             if (
@@ -2423,8 +2564,36 @@ class MainWindow(QMainWindow):
             ):
                 self._show_sidebar_page_inline(idx)
 
-    def delete_sidebar_page(self, page_idx: int):
-        """Deletes a page selected from the sidebar with confirmation."""
+    def rescan_sidebar_page(self, page_idx: int):
+        """Opens a live recapture dialog to rescan and replace a specific page in-place."""
+        if not (0 <= page_idx < len(self.doc_manager.pages)):
+            return
+
+        page_num = self.doc_manager.pages[page_idx].page_num
+        dlg = SidebarRescanDialog(main_window=self, page_num=page_num, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.captured_path:
+            return
+
+        new_path = dlg.captured_path
+        self.doc_manager.replace_page(page_idx, new_raw_path=new_path, new_processed_path=new_path)
+
+        # Keep active OSM live booklet & draft on-the-go PDF synchronized
+        if hasattr(self, "osm_view") and 0 <= page_idx < len(getattr(self.osm_view, "live_booklet_images", [])):
+            if hasattr(self.osm_view, "replace_booklet_page"):
+                self.osm_view.replace_booklet_page(page_idx + 1, new_path)
+
+        self.refresh_sidebar_pages(select_last=False, incremental=False)
+        if 0 <= page_idx < self.sidebar_page_list.count():
+            self.sidebar_page_list.setCurrentRow(page_idx)
+        if hasattr(self, "gallery_view") and self.gallery_view:
+            self.gallery_view.refresh_gallery(select_last=False)
+
+        self._clear_last_scan_fingerprint()
+        self._show_sidebar_page_inline(page_idx)
+        self.status_bar.showMessage(f"Page {page_num} rescanned & replaced.", 5000)
+
+    def discard_sidebar_page(self, page_idx: int):
+        """Discards a scanned page selected from the sidebar with confirmation."""
         if not (0 <= page_idx < len(self.doc_manager.pages)):
             return
 
@@ -2432,10 +2601,10 @@ class MainWindow(QMainWindow):
 
         from .osm_scanner_view import StyledConfirmDialog
         dlg = StyledConfirmDialog(
-            title="Confirm Delete",
-            headline=f"Delete Page {page_num}?",
-            description=f"This will permanently delete page #{page_num} from the current project session.",
-            confirm_text="Delete Page",
+            title="Confirm Discard",
+            headline=f"Discard Page {page_num}?",
+            description=f"This will discard page #{page_num} and remove it from the current session and draft PDF.",
+            confirm_text="Discard Page",
             cancel_text="Cancel",
             is_danger=True,
             parent=self.window() or self
@@ -2451,14 +2620,18 @@ class MainWindow(QMainWindow):
                 self.doc_manager.delete_page(page_idx)
 
             # Refresh sidebar, gallery, and OCR inspector views
-            self.refresh_sidebar_pages(select_last=False)
+            self.refresh_sidebar_pages(select_last=False, incremental=False)
             if hasattr(self, "gallery_view") and self.gallery_view:
                 self.gallery_view.refresh_gallery(select_last=False)
             if hasattr(self, "ocr_view") and self.ocr_view:
                 self.ocr_view.load_page(min(page_idx, max(0, len(self.doc_manager.pages) - 1)))
             self._sync_inline_preview_after_pages_changed()
             self._clear_last_scan_fingerprint()
-            self.status_bar.showMessage(f"Page {page_num} deleted.", 4000)
+            self.status_bar.showMessage(f"Page {page_num} discarded.", 4000)
+
+    def delete_sidebar_page(self, page_idx: int):
+        """Compatibility alias for discarding a sidebar page."""
+        self.discard_sidebar_page(page_idx)
 
     def _on_gallery_page_deleted(self, page_idx: int):
         """Synchronizes single-page deletion from Gallery across live booklet state, sidebar, and OCR inspector."""

@@ -34,7 +34,7 @@ from PyQt6.QtWidgets import (
     QLineEdit, QSpinBox, QCheckBox, QComboBox, QGroupBox, QFormLayout,
     QFileDialog, QMessageBox, QSplitter, QRadioButton, QButtonGroup,
     QFrame, QScrollArea, QToolTip, QTabWidget, QStyle, QApplication,
-    QSizePolicy
+    QSizePolicy, QMenu
 )
 
 try:
@@ -66,7 +66,7 @@ from czur_app.ui.icons import (
     get_svg_icon, enable_adaptive_tab_icons, SVG_FOLDER, SVG_BOOKLET, SVG_CAMERA, SVG_GALLERY,
     SVG_OCR, SVG_CONSOLE, SVG_USER_SHIELD, SVG_REFRESH, SVG_SETTINGS,
     SVG_DATABASE, SVG_SEARCH, SVG_PLUS, SVG_SAVE, SVG_CHEVRON_DOWN,
-    SVG_CHEVRON_RIGHT, SVG_CHEVRON_LEFT, SVG_CHECK, SVG_BARCODE, SVG_LAYOUT
+    SVG_CHEVRON_RIGHT, SVG_CHEVRON_LEFT, SVG_CHECK, SVG_BARCODE, SVG_LAYOUT, SVG_TRASH
 )
 
 logger = logging.getLogger("VisualTemplateEditor")
@@ -651,21 +651,10 @@ class TemplateLiveScanDialog(QDialog):
         h_layout.setContentsMargins(0, 0, 0, 0)
         h_layout.setSpacing(10)
 
-        title_col = QVBoxLayout()
-        title_col.setSpacing(2)
         lbl_title = QLabel("Live Booklet Sample Capture")
         lbl_title.setStyleSheet("font-size: 16px; font-weight: bold; color: #0f172a;")
-        lbl_sub = QLabel("Place the booklet under the scanner. Verify alignment on the live feed, then click 'Capture Sample Page' or press Space.")
-        lbl_sub.setStyleSheet("font-size: 12px; color: #64748b;")
-        title_col.addWidget(lbl_title)
-        title_col.addWidget(lbl_sub)
-        h_layout.addLayout(title_col)
-
+        h_layout.addWidget(lbl_title)
         h_layout.addStretch()
-
-        self.lbl_status_badge = QLabel("● Scanner Stream Active")
-        self.lbl_status_badge.setStyleSheet("color: #059669; font-weight: bold; font-size: 12px; background-color: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 12px; padding: 4px 12px;")
-        h_layout.addWidget(self.lbl_status_badge)
         layout.addWidget(header)
 
         # Live Camera Preview in Center
@@ -719,19 +708,7 @@ class TemplateLiveScanDialog(QDialog):
         self.chk_crop.setStyleSheet("font-weight: 600; color: #334155; font-size: 12px;")
         opts_layout.addWidget(self.chk_crop)
 
-        self.chk_fingers = QCheckBox("Finger Removal")
-        self.chk_fingers.setChecked(False)
-        self.chk_fingers.setStyleSheet("font-weight: 600; color: #334155; font-size: 12px;")
-        opts_layout.addWidget(self.chk_fingers)
-
         opts_layout.addStretch()
-
-        # Multi-page checkbox
-        self.chk_multi_scan = QCheckBox("Scan multiple pages sequentially")
-        self.chk_multi_scan.setChecked(False)
-        self.chk_multi_scan.setToolTip("Keep camera open after capture to scan Cover, Page 2, Page 3 etc.")
-        self.chk_multi_scan.setStyleSheet("font-weight: 600; color: #0f766e; font-size: 12px;")
-        opts_layout.addWidget(self.chk_multi_scan)
 
         layout.addWidget(opts_frame)
 
@@ -822,8 +799,8 @@ class TemplateLiveScanDialog(QDialog):
 
     def _start_fallback_cv_worker(self):
         if cv2 is None:
-            self.lbl_status_badge.setText("● OpenCV Unavailable")
-            self.lbl_status_badge.setStyleSheet("color: #ef4444; background-color: #fef2f2; border: 1px solid #fecaca; border-radius: 12px; padding: 4px 12px; font-weight: bold;")
+            if hasattr(self, "lbl_notify") and self.lbl_notify:
+                self.lbl_notify.setText("OpenCV camera fallback unavailable.")
             return
 
         self._fallback_running = True
@@ -873,12 +850,6 @@ class TemplateLiveScanDialog(QDialog):
                 self.btn_capture.setToolTip(
                     f"Object Detected{detail}: Remove hand or object from the document before capturing."
                 )
-            if hasattr(self, "lbl_status_badge") and self.lbl_status_badge:
-                self.lbl_status_badge.setText("⚠ Object Detected")
-                self.lbl_status_badge.setStyleSheet(
-                    "color: #b45309; font-weight: bold; font-size: 12px; background-color: #fef3c7; "
-                    "border: 1px solid #fcd34d; border-radius: 12px; padding: 4px 12px;"
-                )
             if hasattr(self, "lbl_notify") and self.lbl_notify:
                 self.lbl_notify.setText(
                     f"⚠ Object Detected{detail} — Remove hand or object to capture."
@@ -891,12 +862,6 @@ class TemplateLiveScanDialog(QDialog):
             if hasattr(self, "btn_capture") and self.btn_capture:
                 self.btn_capture.setEnabled(True)
                 self.btn_capture.setToolTip("Capture sample page (Space)")
-            if hasattr(self, "lbl_status_badge") and self.lbl_status_badge:
-                self.lbl_status_badge.setText("● Scanner Stream Active")
-                self.lbl_status_badge.setStyleSheet(
-                    "color: #059669; font-weight: bold; font-size: 12px; background-color: #ecfdf5; "
-                    "border: 1px solid #a7f3d0; border-radius: 12px; padding: 4px 12px;"
-                )
             if was_detected and hasattr(self, "lbl_notify") and self.lbl_notify:
                 self.lbl_notify.setText(
                     "Align the booklet with center laser / guidelines. Press Spacebar to capture."
@@ -986,7 +951,7 @@ class TemplateLiveScanDialog(QDialog):
         color_mode = self.combo_color_mode.currentData() or "raw_camera"
         auto_deskew = self.chk_deskew.isChecked()
         auto_crop = self.chk_crop.isChecked()
-        remove_fingers = self.chk_fingers.isChecked()
+        remove_fingers = False
 
         save_dir = os.path.join(os.getcwd(), "data", "template_samples", "live_scans").replace("\\", "/")
         os.makedirs(save_dir, exist_ok=True)
@@ -1023,25 +988,7 @@ class TemplateLiveScanDialog(QDialog):
             self.lbl_captured_count.setText(f"Captured: {total_c} page{'s' if total_c > 1 else ''}")
             self.lbl_notify.setText(f"✔ Page {total_c} captured successfully! ({os.path.basename(self.captured_file_paths[-1])})")
 
-            if not self.chk_multi_scan.isChecked():
-                self.accept()
-            else:
-                self.btn_cancel.setText("Finish & Edit Template")
-                self.btn_cancel.setStyleSheet("""
-                    QPushButton {
-                        background-color: #0f766e;
-                        color: #ffffff;
-                        font-weight: bold;
-                        font-size: 12px;
-                        padding: 8px 18px;
-                        border-radius: 6px;
-                    }
-                """)
-                try:
-                    self.btn_cancel.clicked.disconnect()
-                except Exception:
-                    pass
-                self.btn_cancel.clicked.connect(self.accept)
+            self.accept()
 
         except Exception as e:
             logger.error(f"Error processing live scan for template: {e}")
@@ -1061,6 +1008,104 @@ class TemplateLiveScanDialog(QDialog):
                 except Exception:
                     pass
         super().closeEvent(event)
+
+
+# =============================================================================
+# Pre-Save Confirmation Summary Dialog
+# =============================================================================
+class TemplateSaveSummaryDialog(QDialog):
+    """Displays a grouped read-only summary of all configured template details for confirmation before saving."""
+
+    def __init__(self, sections: List[Tuple[str, List[Tuple[str, str]]]], is_update: bool = False, parent=None):
+        super().__init__(parent)
+        action_word = "Update" if is_update else "Save"
+        self.setWindowTitle(f"Confirm Template Details")
+        self.setMinimumSize(560, 560)
+        self.resize(620, 690)
+        self.setStyleSheet("QDialog { background-color: #f8fafc; }")
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 16)
+        root.setSpacing(12)
+
+        hdr = QLabel(f"Confirm {action_word} Template")
+        hdr.setStyleSheet("font-size: 16px; font-weight: 700; color: #0f172a;")
+        sub = QLabel("Please review all template details below before saving.")
+        sub.setStyleSheet("font-size: 12px; color: #64748b;")
+        root.addWidget(hdr)
+        root.addWidget(sub)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        content = QWidget()
+        c_layout = QVBoxLayout(content)
+        c_layout.setContentsMargins(0, 0, 4, 0)
+        c_layout.setSpacing(10)
+
+        for section_title, rows in sections:
+            card = QFrame()
+            card.setStyleSheet("QFrame { background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; }")
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(12, 10, 12, 10)
+            card_layout.setSpacing(6)
+
+            sec_lbl = QLabel(section_title)
+            sec_lbl.setStyleSheet(
+                "font-size: 12.5px; font-weight: 700; color: #0f766e; border: none; "
+                "padding-bottom: 4px; border-bottom: 1px solid #e2e8f0;"
+            )
+            card_layout.addWidget(sec_lbl)
+
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(14)
+            grid.setVerticalSpacing(5)
+            grid.setColumnStretch(0, 0)
+            grid.setColumnStretch(1, 1)
+
+            for r_idx, (field_label, field_val) in enumerate(rows):
+                k_lbl = QLabel(f"{field_label}:")
+                k_lbl.setStyleSheet("font-size: 12px; font-weight: 600; color: #475569; border: none;")
+                v_lbl = QLabel(str(field_val))
+                v_lbl.setWordWrap(True)
+                v_lbl.setStyleSheet("font-size: 12px; font-weight: 600; color: #0f172a; border: none;")
+                grid.addWidget(k_lbl, r_idx, 0, Qt.AlignmentFlag.AlignTop)
+                grid.addWidget(v_lbl, r_idx, 1, Qt.AlignmentFlag.AlignTop)
+
+            card_layout.addLayout(grid)
+            c_layout.addWidget(card)
+
+        c_layout.addStretch()
+        scroll.setWidget(content)
+        root.addWidget(scroll, 1)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+        self.btn_back = QPushButton("Back to Edit")
+        self.btn_back.setMinimumHeight(36)
+        self.btn_back.setStyleSheet(
+            "QPushButton { background-color: #ffffff; color: #334155; border: 1px solid #cbd5e1; "
+            "font-weight: 600; padding: 6px 16px; border-radius: 6px; }"
+            "QPushButton:hover { background-color: #f1f5f9; }"
+        )
+        self.btn_back.clicked.connect(self.reject)
+
+        self.btn_confirm = QPushButton(f"Confirm && {action_word}")
+        self.btn_confirm.setIcon(get_svg_icon(SVG_SAVE, "#ffffff", 15))
+        self.btn_confirm.setMinimumHeight(36)
+        self.btn_confirm.setStyleSheet(
+            "QPushButton { background-color: #0f766e; color: #ffffff; border: none; "
+            "font-weight: 700; padding: 6px 18px; border-radius: 6px; }"
+            "QPushButton:hover { background-color: #0d655e; }"
+        )
+        self.btn_confirm.clicked.connect(self.accept)
+
+        btn_row.addStretch()
+        btn_row.addWidget(self.btn_back)
+        btn_row.addWidget(self.btn_confirm)
+        root.addLayout(btn_row)
 
 
 # =============================================================================
@@ -1236,6 +1281,8 @@ class VisualTemplateEditorDialog(QDialog):
         # Canvas Widget
         self.canvas = TemplateDrawingCanvas()
         self.canvas.roi_changed.connect(self._on_canvas_roi_changed)
+        self.canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.canvas.customContextMenuRequested.connect(self._on_canvas_context_menu)
         canvas_layout.addWidget(self.canvas, 1)
 
         # Live Results Feedback Banner
@@ -1254,68 +1301,7 @@ class VisualTemplateEditorDialog(QDialog):
         right_layout.setContentsMargins(4, 0, 4, 0)
         right_layout.setSpacing(8)
 
-        # Template Switcher Card (Clean & Sleek)
-        selector_card = QFrame()
-        selector_card.setStyleSheet("background-color: #ffffff; border-radius: 8px; border: 1px solid #e2e8e6; padding: 6px;")
-        sel_layout = QVBoxLayout(selector_card)
-        sel_layout.setContentsMargins(8, 6, 8, 6)
-        sel_layout.setSpacing(6)
-
-        sel_row = QHBoxLayout()
-        sel_lbl = QLabel("Template:")
-        sel_lbl.setStyleSheet("font-weight: bold; color: #111827; font-size: 12px;")
-        self.combo_select_template = QComboBox()
-        self.combo_select_template.setMinimumHeight(32)
-        self.combo_select_template.setStyleSheet(f"""
-            QComboBox {{
-                background-color: #ffffff;
-                color: #111827;
-                font-weight: bold;
-                font-size: 12px;
-                padding: 4px 28px 4px 10px;
-                border: 1px solid #d1d5db;
-                border-radius: 6px;
-            }}
-            QComboBox:hover {{
-                border-color: #0f766e;
-                background-color: #f0fdf4;
-            }}
-            QComboBox::drop-down {{
-                subcontrol-origin: padding;
-                subcontrol-position: top right;
-                width: 24px;
-                border: none;
-                background: transparent;
-            }}
-            QComboBox::down-arrow {{
-                image: url({CHEVRON_DOWN_LIGHT});
-                width: 13px;
-                height: 13px;
-            }}
-            QComboBox::down-arrow:hover {{
-                image: url({CHEVRON_DOWN_LIGHT_HOVER});
-            }}
-            QComboBox QAbstractItemView {{
-                background-color: #ffffff;
-                color: #111827;
-                selection-background-color: #ccfbf1;
-                selection-color: #0f766e;
-                border: 1px solid #e2e8e6;
-            }}
-        """)
-        self.combo_select_template.currentIndexChanged.connect(self._on_template_selector_changed)
-
-        sel_row.addWidget(sel_lbl)
-        sel_row.addWidget(self.combo_select_template, 1)
-        sel_layout.addLayout(sel_row)
-
-        self.lbl_mode_badge = QLabel("Editing Template")
-        self.lbl_mode_badge.setStyleSheet("font-size: 11px; font-weight: bold; color: #0f766e; padding: 3px 8px; background-color: #f0fdf4; border: 1px solid #ccfbf1; border-radius: 4px;")
-        sel_layout.addWidget(self.lbl_mode_badge)
-
-        right_layout.addWidget(selector_card)
-
-        # Draw Tools Card (Right Panel, matching Teal/White App Theme; none selected by default)
+        # Draw Tools Card (Right Panel top block, matching Teal/White App Theme; none selected by default)
         draw_card = QFrame()
         draw_card.setStyleSheet("QFrame { background-color: #ffffff; border-radius: 8px; border: 1px solid #e2e8e6; }")
         draw_card_layout = QVBoxLayout(draw_card)
@@ -1500,7 +1486,7 @@ class VisualTemplateEditorDialog(QDialog):
         self.combo_page_size = QComboBox()
         self.combo_page_size.addItems(["A4", "Letter", "Legal", "Custom Crop"])
         self.combo_page_size.setMinimumHeight(32)
-        form_booklet.addRow("Page Preset:", self.combo_page_size)
+        form_booklet.addRow("Page Preset:*", self.combo_page_size)
 
         row_pages = QHBoxLayout()
         row_pages.setSpacing(6)
@@ -1511,15 +1497,7 @@ class VisualTemplateEditorDialog(QDialog):
         self.spin_total_pages.setFixedSize(80, 32)
         self.spin_total_pages.valueChanged.connect(self._on_total_or_skip_changed)
 
-        self.btn_auto_default = QPushButton("Auto-Set Defaults")
-        self.btn_auto_default.setIcon(get_svg_icon(SVG_REFRESH, "#ffffff", 14))
-        self.btn_auto_default.setMinimumHeight(32)
-        self.btn_auto_default.setStyleSheet("background-color: #065f46; color: white; font-weight: bold; padding: 4px 10px; border-radius: 4px;")
-        self.btn_auto_default.setToolTip("Auto-configure page range, skip cover, confidential blur, DPI, and brightness for the current total pages")
-        self.btn_auto_default.clicked.connect(lambda: self._apply_auto_defaults_for_current_pages())
-
         row_pages.addWidget(self.spin_total_pages)
-        row_pages.addWidget(self.btn_auto_default)
         row_pages.addStretch()
         form_booklet.addRow("Total Pages:*", row_pages)
 
@@ -1560,7 +1538,7 @@ class VisualTemplateEditorDialog(QDialog):
         self.spin_skip_pages.setFixedSize(80, 32)
         self.spin_skip_pages.setToolTip("Number of unnumbered cover/instruction pages to skip from start before counting page 1")
         self.spin_skip_pages.valueChanged.connect(self._on_total_or_skip_changed)
-        form_booklet.addRow("Skip Cover Pages:", self.spin_skip_pages)
+        form_booklet.addRow("Skip Cover Pages:*", self.spin_skip_pages)
 
         # Page Number Range
         range_box = QHBoxLayout()
@@ -1611,7 +1589,7 @@ class VisualTemplateEditorDialog(QDialog):
         self.chk_has_page_no.setChecked(True)
         self.chk_has_page_no.setStyleSheet("font-weight: 600; padding: 2px 0;")
         self.chk_has_page_no.toggled.connect(self._toggle_page_no_availability)
-        form_ocr.addRow("Detection Toggle:", self.chk_has_page_no)
+        form_ocr.addRow("Detection Toggle:*", self.chk_has_page_no)
 
         self.combo_ocr_system = QComboBox()
         self.combo_ocr_system.setMinimumHeight(32)
@@ -1626,7 +1604,7 @@ class VisualTemplateEditorDialog(QDialog):
         self.txt_page_no_pos.setMinimumHeight(32)
         self.txt_page_no_pos.setToolTip("Page Number Detection Box (x,y,w,h). Drag blue box on canvas to adjust.")
         self.txt_page_no_pos.textChanged.connect(self._on_txt_page_no_changed)
-        form_ocr.addRow("Page Number Box:", self.txt_page_no_pos)
+        form_ocr.addRow("Page Number Box:*", self.txt_page_no_pos)
 
         # Right Page Number Box (hidden from UI per user request, preserved internally for compatibility)
         self.txt_right_page_no_pos = QLineEdit()
@@ -1661,14 +1639,14 @@ class VisualTemplateEditorDialog(QDialog):
         self.chk_has_barcode.setChecked(True)
         self.chk_has_barcode.setStyleSheet("font-weight: 600; padding: 2px 0;")
         self.chk_has_barcode.toggled.connect(self._toggle_barcode_availability)
-        form_bc.addRow("Candidate Barcode:", self.chk_has_barcode)
+        form_bc.addRow("Candidate Barcode:*", self.chk_has_barcode)
 
         self.txt_barcode_pos = QLineEdit()
         self.txt_barcode_pos.setPlaceholderText("Draw Barcode box on canvas (x,y,w,h)")
         self.txt_barcode_pos.setMinimumHeight(32)
         self.txt_barcode_pos.setToolTip("Candidate barcode box (x,y,w,h). Drag amber box on canvas to adjust.")
         self.txt_barcode_pos.textChanged.connect(self._on_txt_barcode_changed)
-        form_bc.addRow("Barcode Box:", self.txt_barcode_pos)
+        form_bc.addRow("Barcode Box:*", self.txt_barcode_pos)
 
         mask_sep = QLabel("Confidential Masking (Cover Redaction)")
         mask_sep.setStyleSheet("font-size: 13px; font-weight: bold; color: #f43f5e; margin-top: 10px; margin-bottom: 2px;")
@@ -1685,11 +1663,11 @@ class VisualTemplateEditorDialog(QDialog):
         self.btn_blur_full = QPushButton("Full Page")
         self.btn_blur_full.setToolTip("Set confidential mask to cover the entire page")
         self.btn_blur_full.setStyleSheet("background-color: #ffffff; color: #0f766e; font-weight: bold; padding: 4px 10px; font-size: 11px; border-radius: 6px; border: 1px solid #a7f3d0;")
-        self.btn_blur_full.clicked.connect(lambda: self.txt_blur_pos.setText("FULL"))
+        self.btn_blur_full.clicked.connect(self._on_full_page_blur_clicked)
 
         blur_row.addWidget(self.txt_blur_pos, 1)
         blur_row.addWidget(self.btn_blur_full)
-        form_bc.addRow("Mask Area:", blur_row)
+        form_bc.addRow("Mask Area:*", blur_row)
 
         self.spin_blur_pages = QSpinBox()
         self.spin_blur_pages.setRange(0, 10)
@@ -1698,7 +1676,7 @@ class VisualTemplateEditorDialog(QDialog):
         self.spin_blur_pages.setFixedSize(80, 32)
         self.spin_blur_pages.setToolTip("Number of starting pages to apply confidential masking (e.g. 1 for cover page only)")
         self.spin_blur_pages.valueChanged.connect(self._on_blur_pages_changed)
-        form_bc.addRow("Mask Pages Count:", self.spin_blur_pages)
+        form_bc.addRow("Mask Pages Count:*", self.spin_blur_pages)
 
         bc_scroll.setWidget(bc_container)
         tab_barcode_layout.addWidget(bc_scroll)
@@ -1839,37 +1817,8 @@ class VisualTemplateEditorDialog(QDialog):
     # Selector & Data Population
     # -------------------------------------------------------------
     def _populate_template_selector(self):
-        self._is_populating = True
-        self.combo_select_template.clear()
-        self.combo_select_template.addItem(get_svg_icon(SVG_PLUS, "#0f766e", 16), "[Create New Template]", -1)
-
-        db = get_db_connection()
-        templates = db.get_templates()
-        selected_idx = 0
-        target_id = self.template_data.get("template_id")
-
-        for idx, tpl in enumerate(templates):
-            item_text = str(tpl['template_name'])
-            self.combo_select_template.addItem(get_svg_icon(SVG_LAYOUT, "#94a3b8", 16), item_text, tpl["template_id"])
-            if target_id and tpl["template_id"] == target_id:
-                selected_idx = idx + 1
-
-        self.combo_select_template.setCurrentIndex(selected_idx)
-        self._is_populating = False
-
-    def _on_template_selector_changed(self, index: int):
-        if self._is_populating or index < 0:
-            return
-
-        tpl_id = self.combo_select_template.currentData()
-        if tpl_id == -1 or tpl_id is None:
-            self._reset_to_new_template()
-        else:
-            db = get_db_connection()
-            tpl = db.get_template_by_id(tpl_id)
-            if tpl:
-                self.template_data = dict(tpl)
-                self._load_initial_data()
+        """Top template selector card removed; kept as no-op for backward compatibility."""
+        return
 
     def _reset_to_new_template(self):
         self.template_data = {
@@ -1892,9 +1841,6 @@ class VisualTemplateEditorDialog(QDialog):
         }
         self.sample_page_files = []
         self._init_empty_sample_pages()
-        self._is_populating = True
-        self.combo_select_template.setCurrentIndex(0)
-        self._is_populating = False
         self._load_initial_data()
 
     def _load_initial_data(self):
@@ -1964,18 +1910,25 @@ class VisualTemplateEditorDialog(QDialog):
             self.txt_blur_pos.setText("")
             self.canvas.roi_blur = None
 
-        has_pno = bool(self.template_data.get("has_page_number", True))
-        self.chk_has_page_no.setChecked(has_pno)
-        self._toggle_page_no_availability(has_pno)
+        raw_ocr_mode = str(self.template_data.get("ocr_validation_mode") or "").strip()
+        has_pno_raw = self.template_data.get("has_page_number", True)
+        has_pno = False if (has_pno_raw is False or has_pno_raw == 0 or str(has_pno_raw).strip() == "0") else True
+        if raw_ocr_mode == "off" or not has_pno:
+            ocr_mode = "off"
+            has_pno = False
+        else:
+            ocr_mode = raw_ocr_mode if raw_ocr_mode in ("on_scan", "after_booklet") else "on_scan"
 
-        ocr_mode = self.template_data.get("ocr_validation_mode")
-        if not ocr_mode:
-            ocr_mode = "on_scan" if has_pno else "off"
+        self.chk_has_page_no.blockSignals(True)
+        self.chk_has_page_no.setChecked(has_pno)
+        self.chk_has_page_no.blockSignals(False)
+
         idx_ocr = self.combo_ocr_system.findData(ocr_mode)
         if idx_ocr >= 0:
             self.combo_ocr_system.blockSignals(True)
             self.combo_ocr_system.setCurrentIndex(idx_ocr)
             self.combo_ocr_system.blockSignals(False)
+        self._on_ocr_system_changed(self.combo_ocr_system.currentIndex())
 
         has_bc = bool(self.template_data.get("has_barcode", True))
         self.chk_has_barcode.setChecked(has_bc)
@@ -2065,13 +2018,9 @@ class VisualTemplateEditorDialog(QDialog):
         # Update UI state & button captions
         self._clear_draw_tool_selection()
         if tpl_id:
-            self.lbl_mode_badge.setText(f"Editing Template: {name}")
-            self.lbl_mode_badge.setStyleSheet("font-size: 12px; font-weight: bold; color: #0f766e; padding: 4px 8px; background-color: #f0fdf4; border: 1px solid #ccfbf1; border-radius: 4px;")
             self.btn_save.setText("Update Template")
             self.btn_save_as_new.setVisible(True)
         else:
-            self.lbl_mode_badge.setText("Creating New Template")
-            self.lbl_mode_badge.setStyleSheet("font-size: 12px; font-weight: bold; color: #0f766e; padding: 4px 8px; background-color: #f0fdf4; border: 1px solid #ccfbf1; border-radius: 4px;")
             self.btn_save.setText("Save Template")
             self.btn_save_as_new.setVisible(False)
 
@@ -2095,6 +2044,15 @@ class VisualTemplateEditorDialog(QDialog):
                     btn.setChecked(False)
                     btn.blockSignals(False)
             self._set_canvas_mode(mode)
+            mode_tab_map = {
+                TemplateDrawingCanvas.MODE_PAGE_CROP: 0,
+                TemplateDrawingCanvas.MODE_PAGE_NO: 1,
+                TemplateDrawingCanvas.MODE_RIGHT_PAGE_NO: 1,
+                TemplateDrawingCanvas.MODE_BARCODE: 2,
+                TemplateDrawingCanvas.MODE_BLUR: 2,
+            }
+            if mode in mode_tab_map and hasattr(self, "tab_widget"):
+                self.tab_widget.setCurrentIndex(mode_tab_map[mode])
         else:
             if not any(b.isChecked() for b, _m, _r, _c in getattr(self, "_draw_tool_modes", [])):
                 self._set_canvas_mode(TemplateDrawingCanvas.MODE_NONE)
@@ -2238,6 +2196,11 @@ class VisualTemplateEditorDialog(QDialog):
             self.canvas.set_brightness(0)
 
         self.lbl_feedback.setText(f"Auto-Set All Defaults for {pages}-Page Booklet: 300 DPI, 90% Quality, +0 Brightness, Skip {skip}, Range 1-{max(1, pages-skip)}.")
+
+    def _on_full_page_blur_clicked(self):
+        self.txt_blur_pos.setText("FULL")
+        if self.spin_blur_pages.value() < 1:
+            self.spin_blur_pages.setValue(1)
 
     def _on_blur_pages_changed(self, val: int):
         if val >= 1:
@@ -2411,6 +2374,101 @@ class VisualTemplateEditorDialog(QDialog):
                 last_fname = os.path.basename(self.sample_page_files[self.current_sample_page_idx])
                 self.lbl_feedback.setText(f"✔ Live scan captured & loaded: {last_fname}! You can now draw detection boxes.")
 
+    def _on_canvas_context_menu(self, pos: QPoint):
+        """Shows a context menu with Rescan and Discard options when right-clicking a scanned preview."""
+        if not self.sample_page_files or not self.canvas.pixmap or self.canvas.pixmap.isNull():
+            return
+
+        page_num = self.current_sample_page_idx + 1
+        menu = QMenu(self)
+        menu.setStyleSheet("""
+            QMenu {
+                background-color: #ffffff;
+                color: #111827;
+                border: 1px solid #d1d5db;
+                border-radius: 6px;
+                padding: 4px;
+                font-size: 12px;
+            }
+            QMenu::item {
+                padding: 6px 20px 6px 10px;
+                border-radius: 4px;
+            }
+            QMenu::item:selected {
+                background-color: #f0fdf4;
+                color: #0f766e;
+                font-weight: 600;
+            }
+            QMenu::separator {
+                height: 1px;
+                background-color: #e5e7eb;
+                margin: 4px 6px;
+            }
+        """)
+
+        act_rescan = menu.addAction(f"Rescan Page {page_num}")
+        act_rescan.setIcon(get_svg_icon(SVG_CAMERA, "#0f766e", 14))
+        act_rescan.triggered.connect(self._rescan_current_sample_page)
+
+        act_replace = menu.addAction("Replace from File...")
+        act_replace.setIcon(get_svg_icon(SVG_FOLDER, "#0f766e", 14))
+        act_replace.triggered.connect(self._replace_current_sample_page_from_file)
+
+        menu.addSeparator()
+
+        act_discard = menu.addAction(f"Discard Page {page_num}")
+        act_discard.setIcon(get_svg_icon(SVG_TRASH, "#dc2626", 14))
+        act_discard.triggered.connect(self._discard_current_sample_page)
+
+        menu.exec(self.canvas.mapToGlobal(pos))
+
+    def _rescan_current_sample_page(self):
+        """Rescans and replaces the currently previewed sample page via Live Scan."""
+        if not self.sample_page_files:
+            self._on_live_scan_clicked()
+            return
+        idx = max(0, min(self.current_sample_page_idx, len(self.sample_page_files) - 1))
+        mw = self._get_main_window()
+        dlg = TemplateLiveScanDialog(main_window=mw, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.captured_file_paths:
+            repl = [p.replace("\\", "/") for p in dlg.captured_file_paths]
+            self.sample_page_files[idx : idx + 1] = repl
+            self.current_sample_page_idx = idx
+            self._update_sample_page_display()
+            fname = os.path.basename(self.sample_page_files[idx])
+            self.lbl_feedback.setText(f"✔ Page {idx + 1} rescanned: {fname}")
+
+    def _replace_current_sample_page_from_file(self):
+        """Replaces the currently previewed sample page with an image selected from disk."""
+        if not self.sample_page_files:
+            self._browse_sample_image()
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            f"Replace Sample Page {self.current_sample_page_idx + 1}",
+            "",
+            "Images (*.jpg *.jpeg *.png *.bmp *.tif *.tiff)",
+        )
+        if not path or not os.path.exists(path):
+            return
+        idx = max(0, min(self.current_sample_page_idx, len(self.sample_page_files) - 1))
+        self.sample_page_files[idx] = path.replace("\\", "/")
+        self._update_sample_page_display()
+        self.lbl_feedback.setText(f"✔ Page {idx + 1} replaced with {os.path.basename(path)}")
+
+    def _discard_current_sample_page(self):
+        """Discards the currently previewed sample page from the template editor."""
+        if not self.sample_page_files:
+            return
+        idx = max(0, min(self.current_sample_page_idx, len(self.sample_page_files) - 1))
+        self.sample_page_files.pop(idx)
+        self.current_sample_page_idx = min(idx, max(0, len(self.sample_page_files) - 1))
+        self._update_sample_page_display()
+        if self.sample_page_files:
+            self.lbl_feedback.setText(f"Sample page discarded ({len(self.sample_page_files)} remaining).")
+        else:
+            self.lbl_feedback.setText("Sample page discarded. Click 'Live Scan' or 'Load Sample' to add a sample booklet page.")
+
     def _on_canvas_roi_changed(self, mode: str, roi: tuple):
         roi_str = f"{roi[0]},{roi[1]},{roi[2]},{roi[3]}"
         if mode == TemplateDrawingCanvas.MODE_PAGE_CROP:
@@ -2504,11 +2562,11 @@ class VisualTemplateEditorDialog(QDialog):
                 raw_text = full_res.get("full_text", "").strip()
 
             if det_page is not None:
-                msg = f"Page Number Detected: {det_page}\nRaw OCR Text: '{raw_text}'\nConfidence: {conf:.2f} ({int(conf * 100)}%)\nEngine: EasyOCR"
-                self.lbl_feedback.setText(f"EasyOCR Detected Page: {det_page} (conf: {conf:.2f})")
+                msg = f"Page Number Detected: {det_page}"
+                self.lbl_feedback.setText(f"EasyOCR Detected Page: {det_page}")
                 QMessageBox.information(self, "Page Number EasyOCR Test Result", msg)
             elif raw_text:
-                msg = f"EasyOCR Recognized Text: '{raw_text}'\n(No clean page number digit extracted)\nConfidence: {conf:.2f}"
+                msg = f"EasyOCR Recognized Text: '{raw_text}'"
                 self.lbl_feedback.setText(f"EasyOCR Text: {raw_text}")
                 QMessageBox.information(self, "Page Number EasyOCR Test Result", msg)
             else:
@@ -2558,15 +2616,165 @@ class VisualTemplateEditorDialog(QDialog):
                 QMessageBox.warning(self, "Barcode Read Test", "No barcode detected in the selected box.\nEnsure the box surrounds the full barcode bars and margins.")
 
     # -------------------------------------------------------------
-    # Save Template to Database
+    # Validation & Save Template to Database
     # -------------------------------------------------------------
-    def _save_template(self, as_new: bool = False):
+    def _validate_template_inputs(self, as_new: bool = False) -> bool:
+        """Validates all required fields across tabs before creating/saving a template."""
+        def _fail(msg: str, tab_idx: Optional[int] = None, widget: Optional[QWidget] = None) -> bool:
+            if tab_idx is not None and hasattr(self, "tab_widget"):
+                self.tab_widget.setCurrentIndex(tab_idx)
+            if widget is not None:
+                widget.setFocus()
+            QMessageBox.warning(self, "Validation", msg)
+            return False
+
         name = self.txt_tpl_name.text().strip()
         if not name:
-            self.tab_widget.setCurrentIndex(0)
-            self.txt_tpl_name.setFocus()
-            QMessageBox.warning(self, "Validation", "Template Name is required. Please enter a template name.")
+            return _fail("Template Name is required. Please enter a template name.", 0, self.txt_tpl_name)
+
+        existing_id = self.template_data.get("template_id")
+        is_creating_new = bool(as_new or not existing_id)
+        if is_creating_new and not self.sample_page_files:
+            return _fail(
+                "Sample Image is required when creating a template. Please click 'Live Scan' or 'Load Sample' first."
+            )
+
+        preset = self.combo_page_size.currentText().strip()
+        if not preset:
+            return _fail("Page Preset is required.", 0, self.combo_page_size)
+        if preset == "Custom Crop" and not self.txt_crop_margin.text().strip():
+            return _fail(
+                "Page Boundary box is required for Custom Crop preset. Draw 'Page Boundary' on the sample image.",
+                0,
+                self.combo_page_size,
+            )
+
+        total_p = self.spin_total_pages.value()
+        skip_p = self.spin_skip_pages.value()
+        r_start = self.spin_range_start.value()
+        r_end = self.spin_range_end.value()
+        if total_p < 1:
+            return _fail("Total Pages is required and must be at least 1.", 0, self.spin_total_pages)
+        if skip_p >= total_p:
+            return _fail("Skip Cover Pages must be less than Total Pages.", 0, self.spin_skip_pages)
+        if r_start < 1 or r_end < 1 or r_start > r_end:
+            return _fail("Valid Page Range is required (start page must be <= end page).", 0, self.spin_range_start)
+        if r_end > total_p:
+            return _fail(f"Page Range end ({r_end}) cannot exceed Total Pages ({total_p}).", 0, self.spin_range_end)
+
+        if self.combo_pages_per_image.currentData() is None:
+            return _fail("Capture Format is required.", 0, self.combo_pages_per_image)
+
+        ocr_mode = self.combo_ocr_system.currentData()
+        if not ocr_mode:
+            return _fail("Sequence OCR Mode is required.", 1, self.combo_ocr_system)
+        if self.chk_has_page_no.isChecked() and ocr_mode != "off":
+            pno_txt = self.txt_page_no_pos.text().strip()
+            if not pno_txt or BarcodeReader.parse_roi(pno_txt) is None:
+                return _fail(
+                    "Page Number Box is required. Draw 'Page Number' on the sample image or enter valid x,y,w,h coordinates.",
+                    1,
+                    self.txt_page_no_pos,
+                )
+
+        if self.chk_has_barcode.isChecked():
+            bc_txt = self.txt_barcode_pos.text().strip()
+            if not bc_txt or BarcodeReader.parse_roi(bc_txt) is None:
+                return _fail(
+                    "Barcode Box is required. Draw 'Barcode' on the sample image or enter valid x,y,w,h coordinates.",
+                    2,
+                    self.txt_barcode_pos,
+                )
+
+        blur_txt = self.txt_blur_pos.text().strip().upper()
+        is_valid_blur = blur_txt in ("FULL", "FULL_PAGE", "ALL", "ALL_PAGE", "PAGE") or (
+            BarcodeReader.parse_roi(blur_txt) is not None if blur_txt else False
+        )
+        if not blur_txt or not is_valid_blur:
+            return _fail(
+                "Mask Area is required. Draw 'Confidential Mask' on the sample image or click 'Full Page'.",
+                2,
+                self.txt_blur_pos,
+            )
+        if self.spin_blur_pages.value() < 1:
+            return _fail("Mask Pages Count is required and must be at least 1.", 2, self.spin_blur_pages)
+
+        if self.combo_tpl_dpi.currentData() is None:
+            return _fail("Resolution (DPI) is required.", 3, self.combo_tpl_dpi)
+        if self.combo_tpl_brightness_pages.currentData() == "CUSTOM" and not self.txt_tpl_brightness_pages.text().strip():
+            return _fail(
+                "Target Pages is required when 'Custom Pages...' is selected.",
+                3,
+                self.txt_tpl_brightness_pages,
+            )
+
+        return True
+
+    def _build_summary_sections(self) -> List[Tuple[str, List[Tuple[str, str]]]]:
+        """Collects human-readable configuration sections for pre-save confirmation."""
+        pages_per_img = self.combo_pages_per_image.currentData() or 1
+        is_two = (pages_per_img == 2)
+        preset = self.combo_page_size.currentText().strip()
+        crop_txt = self.txt_crop_margin.text().strip()
+        preset_disp = f"{preset} (Boundary: {crop_txt})" if crop_txt else preset
+
+        booklet_rows = [
+            ("Template Name", self.txt_tpl_name.text().strip()),
+            ("Sample Pages", f"{len(self.sample_page_files)} page(s) loaded" if self.sample_page_files else "None"),
+            ("Page Preset", preset_disp),
+            ("Total Pages", str(self.spin_total_pages.value())),
+            ("Capture Format", self.combo_pages_per_image.currentText()),
+            ("Skip Cover Pages", str(self.spin_skip_pages.value())),
+            ("Page Range", f"{self.spin_range_start.value()} to {self.spin_range_end.value()}"),
+        ]
+        if is_two:
+            booklet_rows.append(("Auto-Split Spread", "Yes" if self.chk_auto_split_pages.isChecked() else "No"))
+            booklet_rows.append(("Inside Cover on Left", "Yes" if self.chk_first_spread_inside_cover.isChecked() else "No"))
+
+        has_pno = self.chk_has_page_no.isChecked()
+        pno_rows = [
+            ("Page Number Available", "Yes" if has_pno else "No"),
+            ("Sequence OCR Mode", self.combo_ocr_system.currentText()),
+            ("Page Number Box", self.txt_page_no_pos.text().strip() if has_pno else "Disabled"),
+        ]
+
+        has_bc = self.chk_has_barcode.isChecked()
+        bc_mask_rows = [
+            ("Candidate Barcode", "Yes" if has_bc else "No"),
+            ("Barcode Box", self.txt_barcode_pos.text().strip() if has_bc else "Disabled"),
+            ("Mask Area", self.txt_blur_pos.text().strip()),
+            ("Mask Pages Count", f"{self.spin_blur_pages.value()} page(s)"),
+        ]
+
+        b_pages_code = self.combo_tpl_brightness_pages.currentData()
+        b_pages_disp = (
+            f"Custom ({self.txt_tpl_brightness_pages.text().strip()})"
+            if b_pages_code == "CUSTOM"
+            else self.combo_tpl_brightness_pages.currentText()
+        )
+        quality_rows = [
+            ("Resolution (DPI)", self.combo_tpl_dpi.currentText()),
+            ("Brightness", f"{self.spin_tpl_brightness.value():+d}"),
+            ("Target Pages", b_pages_disp),
+        ]
+
+        return [
+            ("Booklet Settings", booklet_rows),
+            ("Page Number & OCR", pno_rows),
+            ("Barcode & Confidential Masking", bc_mask_rows),
+            ("Quality & Extraction Tuning", quality_rows),
+        ]
+
+    def _confirm_save_summary(self, is_update: bool = False) -> bool:
+        """Shows all configured template details for final confirmation before persisting."""
+        sections = self._build_summary_sections()
+        dlg = TemplateSaveSummaryDialog(sections=sections, is_update=is_update, parent=self)
+        return dlg.exec() == QDialog.DialogCode.Accepted
+
+    def _save_template(self, as_new: bool = False):
+        if not self._validate_template_inputs(as_new=as_new):
             return
+        name = self.txt_tpl_name.text().strip()
 
         total_p = self.spin_total_pages.value()
         skip_p = self.spin_skip_pages.value()
@@ -2615,6 +2823,10 @@ class VisualTemplateEditorDialog(QDialog):
 
         existing_id = self.template_data.get("template_id")
         target_tpl_id = existing_id if (not as_new and existing_id) else None
+        is_update = bool(not as_new and existing_id)
+
+        if not self._confirm_save_summary(is_update=is_update):
+            return
 
         # Persist loaded sample booklet images to permanent storage
         persisted_sample_files = []
