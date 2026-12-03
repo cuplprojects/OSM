@@ -95,6 +95,122 @@ class TestSidebarInlinePreview(unittest.TestCase):
         self.win.keyPressEvent(esc_evt)
         self.assertIs(self.win.camera_preview_stack.currentWidget(), self.win.camera_view)
 
+    def test_discard_selected_page_one_keeps_page_two_and_syncs_sidebar(self):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QDialog
+
+        img1 = np.full((600, 450, 3), 240, dtype=np.uint8)
+        cv2.putText(img1, "FIRST PAGE", (50, 280), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (10, 10, 10), 3)
+        img2 = np.full((600, 450, 3), 220, dtype=np.uint8)
+        cv2.putText(img2, "SECOND PAGE", (50, 280), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (10, 10, 10), 3)
+
+        p1 = self.win.doc_manager.add_scanned_image(img1)[0]
+        p2 = self.win.doc_manager.add_scanned_image(img2)[0]
+        self.win.refresh_sidebar_pages(select_last=True, incremental=False)
+        self.assertEqual(self.win.sidebar_page_list.count(), 2)
+
+        # Open Page 1 in inline preview
+        self.win._on_sidebar_page_clicked(self.win.sidebar_page_list.item(0))
+        self.assertEqual(self.win._inline_preview_idx, 0)
+
+        # Discard Page 1 -> Page 1 is removed, old Page 2 becomes Page 1, sidebar shows 1 item
+        with patch("czur_app.ui.osm_scanner_view.StyledConfirmDialog.exec", return_value=QDialog.DialogCode.Accepted):
+            self.win.discard_sidebar_page(0)
+
+        self.assertEqual(len(self.win.doc_manager.pages), 1)
+        self.assertIs(self.win.doc_manager.pages[0], p2)
+        self.assertNotIn(p1, self.win.doc_manager.pages)
+        self.assertEqual(self.win.sidebar_page_list.count(), 1)
+        self.assertEqual(self.win.lbl_sidebar_pages_title.text(), "Pages (1)")
+
+    def test_discard_and_rescan_places_next_scan_at_discarded_position(self):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QDialog
+
+        img1 = np.full((600, 450, 3), 240, dtype=np.uint8)
+        cv2.putText(img1, "ORIG P1", (60, 280), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (10, 10, 10), 3)
+        img2 = np.full((600, 450, 3), 230, dtype=np.uint8)
+        cv2.putText(img2, "ORIG P2", (60, 280), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (10, 10, 10), 3)
+        img_new = np.full((600, 450, 3), 210, dtype=np.uint8)
+        cv2.putText(img_new, "REPL P1", (60, 280), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (10, 10, 10), 3)
+
+        p1 = self.win.doc_manager.add_scanned_image(img1)[0]
+        p2 = self.win.doc_manager.add_scanned_image(img2)[0]
+        self.win.refresh_sidebar_pages(select_last=True, incremental=False)
+        self.win._show_sidebar_page_inline(0)
+
+        # Discard & Rescan Page 1
+        with patch("czur_app.ui.osm_scanner_view.StyledConfirmDialog.exec", return_value=QDialog.DialogCode.Accepted):
+            self.win.discard_and_rescan_sidebar_page(0)
+
+        self.assertEqual(len(self.win.doc_manager.pages), 1)
+        self.assertIs(self.win.doc_manager.pages[0], p2)
+        self.assertEqual(self.win._pending_rescan_insert_idx, 0)
+        self.assertIs(self.win.camera_preview_stack.currentWidget(), self.win.camera_view)
+
+        # Scan replacement page -> must land at index 0 (Page 1), shifting p2 to Page 2
+        repl_pages = self.win.doc_manager.add_scanned_image(img_new)
+        self.win._dispatch_captured_pages(repl_pages, is_dup=False, show_popup=False)
+
+        self.assertEqual(len(self.win.doc_manager.pages), 2)
+        self.assertIs(self.win.doc_manager.pages[0], repl_pages[0])
+        self.assertIs(self.win.doc_manager.pages[1], p2)
+        self.assertEqual(self.win.doc_manager.pages[0].page_num, 1)
+        self.assertEqual(self.win.doc_manager.pages[1].page_num, 2)
+        self.assertEqual(self.win.sidebar_page_list.currentRow(), 0)
+        self.assertIsNone(self.win._pending_rescan_insert_idx)
+
+    def test_osm_discard_page_two_immediately_updates_sidebar_and_preview(self):
+        img1 = np.full((600, 450, 3), 240, dtype=np.uint8)
+        img2 = np.full((600, 450, 3), 225, dtype=np.uint8)
+        p1 = self.win.doc_manager.add_scanned_image(img1)[0]
+        p2 = self.win.doc_manager.add_scanned_image(img2)[0]
+        self.win.osm_view._live_session_active = True
+        self.win.osm_view.live_booklet_images = [p1.processed_path, p2.processed_path]
+        self.win.osm_view._live_session_pdf_images = [p1.processed_path, p2.processed_path]
+        self.win.refresh_sidebar_pages(select_last=True, incremental=False)
+        self.win._show_sidebar_page_inline(1)
+
+        # Discarding Page 2 from live correction must immediately remove Page 2 from sidebar & preview
+        self.win.osm_view.discard_page(2, sync_doc_manager=True)
+
+        self.assertEqual(len(self.win.doc_manager.pages), 1)
+        self.assertEqual(self.win.sidebar_page_list.count(), 1)
+        self.assertEqual(self.win.lbl_sidebar_pages_title.text(), "Pages (1)")
+        self.assertEqual(self.win._inline_preview_idx, 0)
+        self.assertEqual(self.win.lbl_inline_preview_title.text(), "Page 1 of 1")
+
+    def test_context_menu_targets_selected_sidebar_and_opened_preview_page(self):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QMenu
+
+        img1 = np.full((600, 450, 3), 240, dtype=np.uint8)
+        img2 = np.full((600, 450, 3), 225, dtype=np.uint8)
+        self.win.doc_manager.add_scanned_image(img1)
+        self.win.doc_manager.add_scanned_image(img2)
+        self.win.refresh_sidebar_pages(select_last=True, incremental=False)
+
+        captured_menus = []
+
+        def fake_menu_exec(menu_self, _pos):
+            captured_menus.append([a.text() for a in menu_self.actions() if a.text()])
+            return None
+
+        # Select Page 1 in sidebar & open menu on Page 1
+        item0 = self.win.sidebar_page_list.item(0)
+        rect0 = self.win.sidebar_page_list.visualItemRect(item0)
+        with patch.object(QMenu, "exec", fake_menu_exec):
+            self.win._on_sidebar_context_menu(rect0.center())
+        self.assertIn("Discard Page 1", captured_menus[-1])
+        self.assertIn("Discard & Rescan Page 1", captured_menus[-1])
+
+        # Open Page 2 preview & right-click preview -> actions target Page 2 only
+        self.win._show_sidebar_page_inline(1)
+        with patch.object(QMenu, "exec", fake_menu_exec):
+            self.win._on_inline_preview_context_menu(self.win.inline_page_viewer.rect().center())
+        self.assertIn("Discard Page 2", captured_menus[-1])
+        self.assertIn("Discard & Rescan Page 2", captured_menus[-1])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -468,6 +468,8 @@ class MainWindow(QMainWindow):
         self._object_detected_desc = ""
         self._last_obj_check_ts = 0.0
         self._last_scanned_frame_fingerprint = None
+        self._pending_rescan_insert_idx: Optional[int] = None
+        self._pending_rescan_page_num: Optional[int] = None
 
         # Page-turn auto detector (Strict Zero-Movement Stillness & Clarity Detector, OFF by default)
         self.auto_page_turn_enabled = False
@@ -2461,32 +2463,39 @@ class MainWindow(QMainWindow):
 
     def _on_sidebar_page_clicked(self, item: QListWidgetItem):
         self.open_sidebar()
-        idx = item.data(Qt.ItemDataRole.UserRole)
-        if idx is not None:
+        idx = self.sidebar_page_list.row(item)
+        if idx < 0:
+            idx = item.data(Qt.ItemDataRole.UserRole)
+        if idx is not None and 0 <= idx < len(self.doc_manager.pages):
             self._show_sidebar_page_inline(idx)
 
     def _on_sidebar_context_menu(self, pos: QPoint):
         """Displays right-click context menu on sidebar page thumbnail with all page actions."""
         item = self.sidebar_page_list.itemAt(pos)
+        if item is None:
+            item = self.sidebar_page_list.currentItem()
         if not item:
             return
 
-        idx = item.data(Qt.ItemDataRole.UserRole)
-        if idx is None or not (0 <= idx < len(self.doc_manager.pages)):
+        idx = self.sidebar_page_list.row(item)
+        if idx < 0 or idx >= len(self.doc_manager.pages):
+            idx_data = item.data(Qt.ItemDataRole.UserRole)
+            idx = idx_data if idx_data is not None else -1
+        if not (0 <= idx < len(self.doc_manager.pages)):
             return
 
-        self.sidebar_page_list.setCurrentItem(item)
-        self._show_page_context_menu(idx, self.sidebar_page_list.mapToGlobal(pos))
+        self.sidebar_page_list.setCurrentRow(idx)
+        self._show_page_context_menu(idx, self.sidebar_page_list.mapToGlobal(pos), from_preview=False)
 
     def _on_inline_preview_context_menu(self, pos: QPoint):
         """Displays right-click context menu on the opened inline page preview."""
         idx = getattr(self, "_inline_preview_idx", -1)
         if not (0 <= idx < len(self.doc_manager.pages)):
             return
-        self._show_page_context_menu(idx, self.inline_page_viewer.mapToGlobal(pos))
+        self._show_page_context_menu(idx, self.inline_page_viewer.mapToGlobal(pos), from_preview=True)
 
-    def _show_page_context_menu(self, idx: int, global_pos: QPoint):
-        """Shared context menu showing preview, rotate, rescan, and discard options."""
+    def _show_page_context_menu(self, idx: int, global_pos: QPoint, from_preview: bool = False):
+        """Shared context menu showing preview, rotate, discard & rescan, and discard options."""
         if not (0 <= idx < len(self.doc_manager.pages)):
             return
 
@@ -2518,29 +2527,29 @@ class MainWindow(QMainWindow):
             }
         """)
 
-        act_view = menu.addAction(f"Preview Page {page_num}")
-        act_view.setIcon(get_svg_icon(SVG_CAMERA, "#0f766e", 14))
-        act_view.triggered.connect(lambda: self._show_sidebar_page_inline(idx))
-
-        menu.addSeparator()
+        if not from_preview:
+            act_view = menu.addAction(f"Preview Page {page_num}")
+            act_view.setIcon(get_svg_icon(SVG_CAMERA, "#0f766e", 14))
+            act_view.triggered.connect(lambda _chk=False, i=idx: self._show_sidebar_page_inline(i))
+            menu.addSeparator()
 
         act_rot_l = menu.addAction("Rotate Left 90°")
         act_rot_l.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 14))
-        act_rot_l.triggered.connect(lambda: self._rotate_sidebar_page(idx, -90))
+        act_rot_l.triggered.connect(lambda _chk=False, i=idx: self._rotate_sidebar_page(i, -90))
 
         act_rot_r = menu.addAction("Rotate Right 90°")
         act_rot_r.setIcon(get_svg_icon(SVG_REFRESH, "#0f766e", 14))
-        act_rot_r.triggered.connect(lambda: self._rotate_sidebar_page(idx, 90))
+        act_rot_r.triggered.connect(lambda _chk=False, i=idx: self._rotate_sidebar_page(i, 90))
 
         menu.addSeparator()
 
-        act_rescan = menu.addAction(f"Rescan Page {page_num}")
-        act_rescan.setIcon(get_svg_icon(SVG_CAMERA, "#0f766e", 14))
-        act_rescan.triggered.connect(lambda: self.rescan_sidebar_page(idx))
+        act_discard_rescan = menu.addAction(f"Discard && Rescan Page {page_num}")
+        act_discard_rescan.setIcon(get_svg_icon(SVG_CAMERA, "#0f766e", 14))
+        act_discard_rescan.triggered.connect(lambda _chk=False, i=idx: self.discard_and_rescan_sidebar_page(i))
 
         act_discard = menu.addAction(f"Discard Page {page_num}")
         act_discard.setIcon(get_svg_icon(SVG_TRASH, "#dc2626", 14))
-        act_discard.triggered.connect(lambda: self.discard_sidebar_page(idx))
+        act_discard.triggered.connect(lambda _chk=False, i=idx: self.discard_sidebar_page(i))
 
         menu.exec(global_pos)
 
@@ -2592,6 +2601,56 @@ class MainWindow(QMainWindow):
         self._show_sidebar_page_inline(page_idx)
         self.status_bar.showMessage(f"Page {page_num} rescanned & replaced.", 5000)
 
+    def discard_and_rescan_sidebar_page(self, page_idx: int):
+        """Discards the selected page and queues the next scan to take its exact position."""
+        if not (0 <= page_idx < len(self.doc_manager.pages)):
+            return
+
+        page_num = self.doc_manager.pages[page_idx].page_num
+
+        from .osm_scanner_view import StyledConfirmDialog
+        dlg = StyledConfirmDialog(
+            title="Discard & Rescan",
+            headline=f"Discard Page {page_num} and rescan?",
+            description=(
+                f"Page #{page_num} will be discarded now. "
+                f"When you scan the replacement page next, it will be placed at Page #{page_num}."
+            ),
+            confirm_text="Discard & Rescan",
+            cancel_text="Cancel",
+            is_danger=True,
+            parent=self.window() or self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        if hasattr(self, "osm_view") and 0 <= page_idx < len(getattr(self.osm_view, "live_booklet_images", [])):
+            if hasattr(self.osm_view, "discard_and_rescan_page"):
+                self.osm_view.discard_and_rescan_page(page_idx + 1, sync_doc_manager=True)
+            else:
+                self.doc_manager.delete_page(page_idx)
+        else:
+            self.doc_manager.delete_page(page_idx)
+
+        self._pending_rescan_insert_idx = min(page_idx, len(self.doc_manager.pages))
+        self._pending_rescan_page_num = page_num
+
+        self.refresh_sidebar_pages(select_last=False, incremental=False)
+        if len(self.doc_manager.pages) > 0:
+            sel_idx = min(page_idx, len(self.doc_manager.pages) - 1)
+            self.sidebar_page_list.setCurrentRow(sel_idx)
+        if hasattr(self, "gallery_view") and self.gallery_view:
+            self.gallery_view.refresh_gallery(select_last=False, incremental=False)
+        if hasattr(self, "ocr_view") and self.ocr_view:
+            self.ocr_view.load_page(min(page_idx, max(0, len(self.doc_manager.pages) - 1)))
+
+        self._close_inline_page_preview()
+        self._clear_last_scan_fingerprint()
+        self.status_bar.showMessage(
+            f"Page {page_num} discarded. Place the replacement page under the scanner and press SCAN (Space) to save as Page {page_num}.",
+            7000,
+        )
+
     def discard_sidebar_page(self, page_idx: int):
         """Discards a scanned page selected from the sidebar with confirmation."""
         if not (0 <= page_idx < len(self.doc_manager.pages)):
@@ -2619,10 +2678,15 @@ class MainWindow(QMainWindow):
             else:
                 self.doc_manager.delete_page(page_idx)
 
-            # Refresh sidebar, gallery, and OCR inspector views
+            # Refresh sidebar, gallery, and OCR inspector views (rebuild cleanly without stale items)
             self.refresh_sidebar_pages(select_last=False, incremental=False)
+            if len(self.doc_manager.pages) > 0:
+                next_sel = min(page_idx, len(self.doc_manager.pages) - 1)
+                self.sidebar_page_list.setCurrentRow(next_sel)
+                if getattr(self, "_inline_preview_idx", -1) >= 0:
+                    self._inline_preview_idx = next_sel
             if hasattr(self, "gallery_view") and self.gallery_view:
-                self.gallery_view.refresh_gallery(select_last=False)
+                self.gallery_view.refresh_gallery(select_last=False, incremental=False)
             if hasattr(self, "ocr_view") and self.ocr_view:
                 self.ocr_view.load_page(min(page_idx, max(0, len(self.doc_manager.pages) - 1)))
             self._sync_inline_preview_after_pages_changed()
@@ -2638,7 +2702,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "osm_view") and 0 <= page_idx < len(getattr(self.osm_view, "live_booklet_images", [])):
             if hasattr(self.osm_view, "discard_page"):
                 self.osm_view.discard_page(page_idx + 1, sync_doc_manager=False)
-        self.refresh_sidebar_pages(select_last=False)
+        self.refresh_sidebar_pages(select_last=False, incremental=False)
         if hasattr(self, "ocr_view") and self.ocr_view:
             self.ocr_view.load_page(min(page_idx, max(0, len(self.doc_manager.pages) - 1)))
         self._sync_inline_preview_after_pages_changed()
@@ -2647,9 +2711,11 @@ class MainWindow(QMainWindow):
 
     def _on_gallery_pages_cleared(self):
         """Clears all scanned pages and resets booklet/sequence/OCR/banner state across the entire app."""
+        self._pending_rescan_insert_idx = None
+        self._pending_rescan_page_num = None
         self._close_inline_page_preview()
         self._clear_last_scan_fingerprint()
-        self.refresh_sidebar_pages(select_last=False)
+        self.refresh_sidebar_pages(select_last=False, incremental=False)
         if hasattr(self, "ocr_view") and self.ocr_view:
             self.ocr_view.load_page(0)
         if hasattr(self, "page_turn_detector"):
@@ -2824,6 +2890,67 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    def _collect_duplicate_images(self, added_pages: List[Any]) -> List[Dict[str, Any]]:
+        """Collects all earlier scans matching the current duplicate capture plus the current scan."""
+        all_pages = list(getattr(self.doc_manager, "pages", []) or [])
+        n_added = len(added_pages)
+        prior_pages = all_pages[:-n_added] if n_added and len(all_pages) >= n_added else []
+        first_page = added_pages[0]
+        curr_path = getattr(first_page, "processed_path", None) or getattr(first_page, "raw_path", "")
+        curr_idx = len(all_pages)
+
+        curr_frame = getattr(self, "last_frame_raw", None)
+        if curr_frame is None and curr_path and os.path.exists(curr_path):
+            try:
+                import cv2
+                curr_frame = cv2.imread(curr_path)
+            except Exception:
+                curr_frame = None
+
+        matched_prior_indices = []
+        if prior_pages:
+            # Always include immediate predecessor when duplicate guard fired against prev_fp
+            matched_prior_indices.append(len(prior_pages) - 1)
+            if curr_frame is not None:
+                try:
+                    import cv2
+                    for idx_p in range(len(prior_pages) - 1):
+                        pg = prior_pages[idx_p]
+                        fp = getattr(pg, "_dup_fingerprint", None)
+                        if fp is None:
+                            p_src = getattr(pg, "raw_path", None) or getattr(pg, "processed_path", "")
+                            if p_src and os.path.exists(p_src):
+                                p_img = cv2.imread(p_src)
+                                fp = CZURImageProcessor.compute_frame_fingerprint(p_img)
+                                pg._dup_fingerprint = fp
+                        if fp is not None:
+                            is_match, _ = CZURImageProcessor.is_duplicate_scan_frame(curr_frame, fp)
+                            if is_match:
+                                matched_prior_indices.append(idx_p)
+                except Exception:
+                    pass
+
+        matched_prior_indices = sorted(set(matched_prior_indices))
+        dup_items: List[Dict[str, Any]] = []
+        for pos, idx_p in enumerate(matched_prior_indices):
+            pg = prior_pages[idx_p]
+            p_path = getattr(pg, "processed_path", None) or getattr(pg, "raw_path", "")
+            if p_path:
+                dup_items.append({
+                    "scan_idx": idx_p + 1,
+                    "image_path": p_path,
+                    "label": f"Scan #{idx_p + 1} ({'Original' if pos == 0 else 'Duplicate'})",
+                    "is_current": False,
+                })
+        if curr_path:
+            dup_items.append({
+                "scan_idx": curr_idx,
+                "image_path": curr_path,
+                "label": f"Scan #{curr_idx} (Current Duplicate)",
+                "is_current": True,
+            })
+        return dup_items
+
     def _open_duplicate_correction_dialog(self, added_pages: List[Any]):
         """Opens SequenceCorrectionDialog in Standard Scanning when the same page is scanned twice."""
         if not added_pages:
@@ -2838,6 +2965,7 @@ class MainWindow(QMainWindow):
             if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config")
             else {}
         )
+        dup_images = self._collect_duplicate_images(added_pages)
         dlg = SequenceCorrectionDialog(
             image_path=img_path,
             scan_idx=scan_idx,
@@ -2852,6 +2980,7 @@ class MainWindow(QMainWindow):
             right_page_no_roi=tpl.get("right_page_no_position") if tpl else None,
             template_config=tpl,
             parent=self,
+            duplicate_images=dup_images,
         )
         res = dlg.exec()
         if res == QDialog.DialogCode.Accepted and dlg.result_action in ("DISCARD", "RESCAN", "RECAPTURE"):
@@ -2862,8 +2991,9 @@ class MainWindow(QMainWindow):
                     self.doc_manager.delete_page(idx)
             self._clear_last_scan_fingerprint()
             if hasattr(self, "gallery_view") and self.gallery_view:
-                self.gallery_view.refresh_gallery(select_last=True)
-            self.refresh_sidebar_pages(select_last=True)
+                self.gallery_view.refresh_gallery(select_last=True, incremental=False)
+            self.refresh_sidebar_pages(select_last=True, incremental=False)
+            self._sync_inline_preview_after_pages_changed()
             if dlg.result_action == "DISCARD":
                 self.status_bar.showMessage("Duplicate scan discarded.", 5000)
             else:
@@ -2879,6 +3009,19 @@ class MainWindow(QMainWindow):
         """Routes newly captured pages to OSM live session or Standard Scanning and opens correction popup on duplicates."""
         if is_dup:
             self._notify_duplicate_detected()
+
+        # If a previous "Discard & Rescan" armed a target slot, place the new scan(s) at that exact position
+        pending_insert_idx = getattr(self, "_pending_rescan_insert_idx", None)
+        if pending_insert_idx is not None and new_pages:
+            self._pending_rescan_insert_idx = None
+            self._pending_rescan_page_num = None
+            pending_insert_idx = max(0, min(pending_insert_idx, max(0, len(self.doc_manager.pages) - len(new_pages))))
+            for offset, pg in enumerate(new_pages):
+                if pg in self.doc_manager.pages:
+                    cur_i = self.doc_manager.pages.index(pg)
+                    target_i = min(pending_insert_idx + offset, len(self.doc_manager.pages) - 1)
+                    if cur_i != target_i:
+                        self.doc_manager.move_page(cur_i, target_i)
 
         live_active = hasattr(self, "osm_view") and getattr(self.osm_view, "_live_session_active", False)
         if live_active:
@@ -2896,6 +3039,7 @@ class MainWindow(QMainWindow):
                         single_page_override_path,
                         is_visual_duplicate=is_dup,
                         suppress_popup=not show_popup,
+                        insert_at_idx=pending_insert_idx,
                     )
                 else:
                     already_split = len(new_pages) > 1
@@ -2906,13 +3050,20 @@ class MainWindow(QMainWindow):
                             suppress_popup=(idx_p > 0 or not show_popup),
                             defer_pdf=(idx_p < len(new_pages) - 1),
                             skip_auto_split=already_split,
+                            insert_at_idx=(pending_insert_idx + idx_p) if pending_insert_idx is not None else None,
                         )
 
+        use_incremental = (pending_insert_idx is None)
         if hasattr(self, "gallery_view") and self.gallery_view:
-            self.gallery_view.refresh_gallery(select_last=True, incremental=True)
+            self.gallery_view.refresh_gallery(select_last=(pending_insert_idx is None), incremental=use_incremental)
         if new_pages:
             self.open_sidebar()
-            self.refresh_sidebar_pages(select_last=True, incremental=True)
+            self.refresh_sidebar_pages(select_last=(pending_insert_idx is None), incremental=use_incremental)
+            if pending_insert_idx is not None and 0 <= pending_insert_idx < self.sidebar_page_list.count():
+                self.sidebar_page_list.setCurrentRow(pending_insert_idx)
+                it = self.sidebar_page_list.item(pending_insert_idx)
+                if it:
+                    self.sidebar_page_list.scrollToItem(it)
 
         if is_dup and show_popup and not live_active and new_pages:
             self._open_duplicate_correction_dialog(new_pages)

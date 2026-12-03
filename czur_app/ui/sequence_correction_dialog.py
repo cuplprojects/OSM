@@ -7,8 +7,11 @@ or accept warnings on the go.
 
 import os
 import re
+import logging
 import pathlib
-from typing import Optional, Tuple, Dict, Any
+from typing import Optional, Tuple, Dict, Any, List
+
+logger = logging.getLogger("SequenceCorrectionDialog")
 
 _ASSETS_DIR = (pathlib.Path(__file__).parent.parent / "assets").resolve().as_posix()
 
@@ -20,8 +23,8 @@ except ImportError:
     np = None
 
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QSpinBox, QScrollArea, QFrame, QSplitter, QWidget,
+    QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
+    QSpinBox, QScrollArea, QFrame, QSplitter, QWidget, QStackedWidget,
     QGraphicsView, QGraphicsScene, QGraphicsPixmapItem,
     QMessageBox, QSizePolicy, QCheckBox
 )
@@ -207,7 +210,8 @@ class SequenceCorrectionDialog(QDialog):
         page_no_roi: Optional[str] = None,
         right_page_no_roi: Optional[str] = None,
         template_config: Optional[Dict[str, Any]] = None,
-        parent: Optional[QWidget] = None
+        parent: Optional[QWidget] = None,
+        duplicate_images: Optional[List[Any]] = None,
     ):
         super().__init__(parent)
         self.image_path = image_path
@@ -222,6 +226,9 @@ class SequenceCorrectionDialog(QDialog):
         self.page_no_roi_str = page_no_roi
         self.template_config = template_config or {}
         self.right_page_no_roi_str = right_page_no_roi or self.template_config.get("right_page_no_position")
+        self.duplicate_images = self._normalize_duplicate_images(duplicate_images)
+        self.is_duplicate_comparison = (len(self.duplicate_images) >= 2)
+        self._dup_card_refs: List[Tuple[QLabel, QPixmap]] = []
 
         # Parse parsed ROI tuples (x, y, w, h)
         self.parsed_roi = BarcodeReader.parse_roi(page_no_roi) if page_no_roi else None
@@ -273,6 +280,56 @@ class SequenceCorrectionDialog(QDialog):
 
         self._setup_ui()
         self._load_document_image()
+        if self.is_duplicate_comparison:
+            self._populate_duplicate_grid()
+            self._set_view_mode("grid")
+
+    @staticmethod
+    def _normalize_duplicate_images(raw_items: Optional[List[Any]]) -> List[Dict[str, Any]]:
+        """Normalizes duplicate image entries into sorted unique dicts with scan_idx, image_path, label, is_current."""
+        if not raw_items:
+            return []
+        normalized: List[Dict[str, Any]] = []
+        seen = set()
+        for idx, item in enumerate(raw_items):
+            if isinstance(item, dict):
+                path = str(item.get("image_path") or item.get("path") or "").strip()
+                s_idx = item.get("scan_idx")
+                label = str(item.get("label") or "").strip()
+                is_curr = bool(item.get("is_current", False))
+            elif isinstance(item, (tuple, list)) and len(item) >= 2:
+                label = str(item[0] or "").strip()
+                path = str(item[1] or "").strip()
+                s_idx = None
+                is_curr = False
+            else:
+                path = str(item or "").strip()
+                s_idx = None
+                label = ""
+                is_curr = False
+
+            if not path:
+                continue
+            norm_key = (s_idx, os.path.normcase(os.path.abspath(path)))
+            if norm_key in seen:
+                continue
+            seen.add(norm_key)
+            if not label:
+                if is_curr and s_idx is not None:
+                    label = f"Scan #{s_idx} (Current Duplicate)"
+                elif idx == 0 and s_idx is not None:
+                    label = f"Scan #{s_idx} (Original)"
+                elif s_idx is not None:
+                    label = f"Scan #{s_idx} (Duplicate)"
+                else:
+                    label = f"Scan Copy #{len(normalized) + 1}"
+            normalized.append({
+                "scan_idx": s_idx,
+                "image_path": path,
+                "label": label,
+                "is_current": is_curr,
+            })
+        return normalized
 
     def _setup_ui(self):
         self.setObjectName("seqCorrectionDialog")
@@ -344,8 +401,12 @@ class SequenceCorrectionDialog(QDialog):
         text_layout.setSpacing(4)
 
         type_badge = f"<span style='background-color: #fef2f2; color: #b91c1c; font-weight: 700; padding: 2px 8px; border-radius: 9999px; font-size: 11px; border: 1px solid #fecaca;'>{self.seq_error_type}</span>"
+        dup_count_badge = (
+            f" &nbsp; <span style='background-color: #fffbeb; color: #b45309; font-weight: 700; padding: 2px 8px; border-radius: 9999px; font-size: 11px; border: 1px solid #fde68a;'>{len(self.duplicate_images)} Matching Images</span>"
+            if self.is_duplicate_comparison else ""
+        )
         spread_badge = " &nbsp; <span style='background-color: #f0fdfa; color: #0f766e; font-weight: 700; padding: 2px 8px; border-radius: 9999px; font-size: 11px; border: 1px solid #ccfbf1;'>Two-Page Spread</span>" if self.is_spread else ""
-        title_lbl = QLabel(f"<b>Sequence Validation Alert — Scan #{self.scan_idx} of {self.total_exp}</b> &nbsp; {type_badge}{spread_badge}")
+        title_lbl = QLabel(f"<b>Sequence Validation Alert — Scan #{self.scan_idx} of {self.total_exp}</b> &nbsp; {type_badge}{dup_count_badge}{spread_badge}")
         title_lbl.setStyleSheet("font-size: 14px; color: #0f172a; font-weight: 700;")
 
         desc_lbl = QLabel(f"<b>{self.status_msg}</b>")
@@ -381,10 +442,30 @@ class SequenceCorrectionDialog(QDialog):
         toolbar = QHBoxLayout()
         toolbar.setSpacing(6)
 
-        lbl_view_title = QLabel("<b>Scanned Page View</b>")
-        lbl_view_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #0f172a;")
-        toolbar.addWidget(lbl_view_title)
+        self.lbl_view_title = QLabel("<b>Scanned Page View</b>")
+        self.lbl_view_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #0f172a;")
+        toolbar.addWidget(self.lbl_view_title)
         toolbar.addStretch()
+
+        self.btn_toggle_dup_view = QPushButton("Single Zoom View")
+        self.btn_toggle_dup_view.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_toggle_dup_view.setStyleSheet("""
+            QPushButton {
+                background-color: #0f766e;
+                color: #ffffff;
+                padding: 4px 12px;
+                border-radius: 6px;
+                border: none;
+                font-size: 11.5px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background-color: #0d655e;
+            }
+        """)
+        self.btn_toggle_dup_view.setVisible(False)
+        self.btn_toggle_dup_view.clicked.connect(self._toggle_duplicate_view_mode)
+        toolbar.addWidget(self.btn_toggle_dup_view)
 
         btn_fit = QPushButton("Fit Page")
         btn_fit.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -540,15 +621,39 @@ class SequenceCorrectionDialog(QDialog):
         """)
         btn_flip_180.clicked.connect(lambda: self.rotate_image_and_refresh(180))
         toolbar.addWidget(btn_flip_180)
+        self._zoom_rot_buttons = [btn_fit, btn_in, btn_out, btn_act, btn_rot_left, btn_rot_right, btn_flip_180]
 
         left_layout.addLayout(toolbar)
 
+        self.view_stack = QStackedWidget()
+
         self.canvas = InteractiveImageCanvas()
         self.canvas.canvas_clicked.connect(self._on_canvas_clicked)
-        left_layout.addWidget(self.canvas, 1)
+        self.view_stack.addWidget(self.canvas)
 
-        lbl_hint = QLabel("💡 <b>Tip:</b> Click directly on the printed page number in the image above to snap the detection box onto it.")
-        lbl_hint.setStyleSheet("""
+        # Duplicate Comparison / Grid Container (for 2 side-by-side or >2 grid layout)
+        self.dup_grid_scroll = QScrollArea()
+        self.dup_grid_scroll.setObjectName("dupGridScroll")
+        self.dup_grid_scroll.setWidgetResizable(True)
+        self.dup_grid_scroll.setStyleSheet("""
+            QScrollArea#dupGridScroll {
+                background-color: #f1f5f9;
+                border: 1px solid #cbd5e1;
+                border-radius: 8px;
+            }
+        """)
+        self.dup_grid_container = QWidget()
+        self.dup_grid_container.setStyleSheet("background-color: #f1f5f9;")
+        self.dup_grid_layout = QGridLayout(self.dup_grid_container)
+        self.dup_grid_layout.setContentsMargins(10, 10, 10, 10)
+        self.dup_grid_layout.setSpacing(10)
+        self.dup_grid_scroll.setWidget(self.dup_grid_container)
+        self.view_stack.addWidget(self.dup_grid_scroll)
+
+        left_layout.addWidget(self.view_stack, 1)
+
+        self.lbl_hint = QLabel("💡 <b>Tip:</b> Click directly on the printed page number in the image above to snap the detection box onto it.")
+        self.lbl_hint.setStyleSheet("""
             font-size: 11.5px;
             color: #0f766e;
             background-color: #f0fdfa;
@@ -557,7 +662,7 @@ class SequenceCorrectionDialog(QDialog):
             border: 1px solid #ccfbf1;
             font-weight: 500;
         """)
-        left_layout.addWidget(lbl_hint)
+        left_layout.addWidget(self.lbl_hint)
 
         splitter.addWidget(left_widget)
 
@@ -1536,6 +1641,197 @@ class SequenceCorrectionDialog(QDialog):
             self.split_right_page = self.spin_right_page.value()
         self.accept()
 
+    def _populate_duplicate_grid(self):
+        """Builds side-by-side (2 images) or responsive grid (>2 images) cards for duplicate scans."""
+        while self.dup_grid_layout.count():
+            item = self.dup_grid_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self._dup_card_refs.clear()
+
+        items = self.duplicate_images
+        count = len(items)
+        if count < 2:
+            return
+
+        cols = 2 if count <= 4 else 3
+        for c in range(3):
+            self.dup_grid_layout.setColumnStretch(c, 1 if c < cols else 0)
+
+        rows = (count + cols - 1) // cols
+        for r in range(rows + 2):
+            self.dup_grid_layout.setRowStretch(r, 1 if (count <= 2 and r == 0) else 0)
+
+        for idx, entry in enumerate(items):
+            r = idx // cols
+            c = idx % cols
+            is_curr = bool(entry.get("is_current", False))
+
+            card = QFrame()
+            card.setObjectName("dupCompareCard")
+            border_col = "#ef4444" if is_curr else "#cbd5e1"
+            border_w = "2px" if is_curr else "1px"
+            card.setStyleSheet(f"""
+                QFrame#dupCompareCard {{
+                    background-color: #ffffff;
+                    border: {border_w} solid {border_col};
+                    border-radius: 8px;
+                }}
+                QFrame#dupCompareCard:hover {{
+                    border: 2px solid #0f766e;
+                }}
+            """)
+            if count <= 2:
+                card.setMinimumHeight(320)
+                card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            else:
+                card.setMinimumHeight(245)
+                card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding)
+
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(8, 8, 8, 8)
+            card_layout.setSpacing(6)
+
+            hdr = QHBoxLayout()
+            hdr.setSpacing(6)
+            badge = QLabel(entry.get("label") or f"Copy #{idx + 1}")
+            if is_curr:
+                badge.setStyleSheet(
+                    "background-color: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; "
+                    "border-radius: 9999px; padding: 2px 9px; font-size: 11px; font-weight: 700;"
+                )
+            else:
+                badge.setStyleSheet(
+                    "background-color: #f0fdfa; color: #0f766e; border: 1px solid #ccfbf1; "
+                    "border-radius: 9999px; padding: 2px 9px; font-size: 11px; font-weight: 700;"
+                )
+            hdr.addWidget(badge)
+            hdr.addStretch()
+
+            btn_inspect = QPushButton("Zoom / Inspect")
+            btn_inspect.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_inspect.setStyleSheet("""
+                QPushButton {
+                    background-color: #f8fafc;
+                    color: #334155;
+                    border: 1px solid #cbd5e1;
+                    border-radius: 5px;
+                    padding: 2px 8px;
+                    font-size: 10.5px;
+                    font-weight: 600;
+                }
+                QPushButton:hover {
+                    background-color: #f0fdfa;
+                    color: #0f766e;
+                    border-color: #0f766e;
+                }
+            """)
+            btn_inspect.clicked.connect(lambda _chk=False, e=entry: self._inspect_duplicate_card(e))
+            hdr.addWidget(btn_inspect)
+            card_layout.addLayout(hdr)
+
+            img_lbl = QLabel()
+            img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            img_lbl.setStyleSheet("background-color: #0f172a; border-radius: 6px; padding: 4px; color: #94a3b8;")
+            img_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            img_lbl.setMinimumHeight(180 if count > 2 else 260)
+
+            path = entry.get("image_path", "")
+            src_pix = QPixmap(path) if (path and os.path.exists(path)) else QPixmap()
+            if src_pix.isNull():
+                img_lbl.setText(f"Image not available\n{os.path.basename(path)}")
+            else:
+                self._dup_card_refs.append((img_lbl, src_pix))
+
+            card_layout.addWidget(img_lbl, 1)
+
+            fname_lbl = QLabel(os.path.basename(path) if path else "")
+            fname_lbl.setStyleSheet("font-size: 10.5px; color: #64748b;")
+            fname_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            card_layout.addWidget(fname_lbl)
+
+            self.dup_grid_layout.addWidget(card, r, c)
+
+        self._refresh_duplicate_card_pixmaps()
+
+    def _refresh_duplicate_card_pixmaps(self):
+        """Scales card thumbnails to fit current card bounds sharply without distortion."""
+        if not self._dup_card_refs:
+            return
+        count = len(self.duplicate_images)
+        cols = 2 if count <= 4 else 3
+        vp_w = max(self.dup_grid_scroll.viewport().width(), 640)
+        vp_h = max(self.dup_grid_scroll.viewport().height(), 460)
+        fallback_w = max(200, (vp_w - (cols + 1) * 16) // cols - 20)
+        fallback_h = max(175, (vp_h - 60) if count <= 2 else (vp_h - 60) // 2)
+
+        for img_lbl, src_pix in self._dup_card_refs:
+            if src_pix.isNull():
+                continue
+            target_w = max(img_lbl.width() - 8, 0) or fallback_w
+            target_h = max(img_lbl.height() - 8, 0) or fallback_h
+            scaled = src_pix.scaled(
+                target_w,
+                target_h,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            img_lbl.setPixmap(scaled)
+
+    def _set_view_mode(self, mode: str, inspect_label: Optional[str] = None):
+        """Switches left pane between 'grid' (2+ duplicates) and 'single' (zoom/ROI canvas)."""
+        is_grid = (mode == "grid") and self.is_duplicate_comparison
+        self.view_stack.setCurrentIndex(1 if is_grid else 0)
+        self.btn_toggle_dup_view.setVisible(self.is_duplicate_comparison)
+
+        for b in getattr(self, "_zoom_rot_buttons", []):
+            b.setVisible(not is_grid)
+
+        if is_grid:
+            count = len(self.duplicate_images)
+            if count == 2:
+                self.lbl_view_title.setText("<b>Duplicate Scan Comparison (2 Images Side-by-Side)</b>")
+            else:
+                self.lbl_view_title.setText(f"<b>Duplicate Scans Grid ({count} Matching Images)</b>")
+            self.btn_toggle_dup_view.setText("Single Zoom View")
+            self.lbl_hint.setText(
+                "💡 <b>Tip:</b> Comparing duplicate scans side-by-side. Click <b>Zoom / Inspect</b> on any card to inspect closely."
+            )
+            self._refresh_duplicate_card_pixmaps()
+        else:
+            self.lbl_view_title.setText(f"<b>{inspect_label}</b>" if inspect_label else "<b>Scanned Page View</b>")
+            if self.is_duplicate_comparison:
+                n = len(self.duplicate_images)
+                self.btn_toggle_dup_view.setText("Side-by-Side (2)" if n == 2 else f"Compare Grid ({n})")
+            self.lbl_hint.setText(
+                "💡 <b>Tip:</b> Click directly on the printed page number in the image above to snap the detection box onto it."
+            )
+
+    def _toggle_duplicate_view_mode(self):
+        if self.view_stack.currentIndex() == 1:
+            self._load_document_image()
+            self._set_view_mode("single")
+        else:
+            self._set_view_mode("grid")
+
+    def _inspect_duplicate_card(self, entry: Dict[str, Any]):
+        """Opens a selected duplicate image card inside the full interactive zoom canvas."""
+        path = entry.get("image_path", "")
+        label = entry.get("label") or os.path.basename(path)
+        if path and self.image_path and os.path.abspath(path) == os.path.abspath(self.image_path):
+            self._load_document_image()
+        elif path and os.path.exists(path):
+            pix = QPixmap(path)
+            if not pix.isNull():
+                self.canvas.set_image(pix, None, None)
+        self._set_view_mode("single", inspect_label=f"Inspecting: {label}")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if getattr(self, "is_duplicate_comparison", False) and self.view_stack.currentIndex() == 1:
+            self._refresh_duplicate_card_pixmaps()
+
     def rotate_image_and_refresh(self, angle: int):
         """
         Rotates the document image on disk by angle (90, 180, 270)
@@ -1558,6 +1854,8 @@ class SequenceCorrectionDialog(QDialog):
             cv2.imwrite(self.image_path, rotated)
             self._load_document_image()
             self._reocr_current_rois()
+            if getattr(self, "is_duplicate_comparison", False):
+                self._populate_duplicate_grid()
         except Exception as e:
             logger.warning(f"Failed to rotate image: {e}")
 

@@ -6668,6 +6668,10 @@ class OSMScannerView(QWidget):
         # Reset scanning state
         self.live_booklet_images.clear()
         self.live_candidate_barcode = None
+        win = self.window()
+        if win and hasattr(win, "_pending_rescan_insert_idx"):
+            win._pending_rescan_insert_idx = None
+            win._pending_rescan_page_num = None
         self._booklet_batch_verified = False
         self.live_detected_pages = []
         self.live_sequence_errors = []
@@ -6755,6 +6759,7 @@ class OSMScannerView(QWidget):
         suppress_popup: bool = False,
         defer_pdf: bool = False,
         skip_auto_split: bool = False,
+        insert_at_idx: Optional[int] = None,
     ):
         """
         Called by the camera/scanner integration every time a new page image
@@ -6822,21 +6827,55 @@ class OSMScannerView(QWidget):
                 except Exception as e:
                     logger.warning(f"Auto-split facing spread check error: {e}")
 
-        self.live_booklet_images.append(image_path)
+        is_insert = insert_at_idx is not None and 0 <= insert_at_idx < len(self.live_booklet_images)
         if not hasattr(self, "live_detected_pages"):
             self.live_detected_pages = []
-        while len(self.live_detected_pages) < len(self.live_booklet_images):
-            self.live_detected_pages.append(None)
+        if is_insert:
+            row = insert_at_idx
+            self.live_booklet_images.insert(row, image_path)
+            while len(self.live_detected_pages) < len(self.live_booklet_images) - 1:
+                self.live_detected_pages.append(None)
+            self.live_detected_pages.insert(row, None)
+
+            if hasattr(self, "_live_page_data") and isinstance(self._live_page_data, dict):
+                shifted = {}
+                for k, v in self._live_page_data.items():
+                    if isinstance(k, int) and k >= (row + 1):
+                        vd = dict(v) if isinstance(v, dict) else v
+                        if isinstance(vd, dict):
+                            vd["scan_idx"] = k + 1
+                            vd["row"] = vd.get("row", k - 1) + 1
+                        shifted[k + 1] = vd
+                    else:
+                        shifted[k] = v
+                self._live_page_data = shifted
+
+            if hasattr(self, "live_sequence_errors"):
+                for err in self.live_sequence_errors:
+                    if isinstance(err.get("scan_idx"), int) and err["scan_idx"] >= (row + 1):
+                        err["scan_idx"] += 1
+                    if isinstance(err.get("row"), int) and err["row"] >= row:
+                        err["row"] += 1
+
+            scan_idx = row + 1
+            self.table_live_pages.insertRow(row)
+            for r_i in range(self.table_live_pages.rowCount()):
+                self.table_live_pages.setItem(r_i, 0, QTableWidgetItem(f"Page {r_i + 1}"))
+        else:
+            self.live_booklet_images.append(image_path)
+            while len(self.live_detected_pages) < len(self.live_booklet_images):
+                self.live_detected_pages.append(None)
+            scan_idx = len(self.live_booklet_images)
+            row = self.table_live_pages.rowCount()
+            self.table_live_pages.insertRow(row)
+            self.table_live_pages.setItem(row, 0, QTableWidgetItem(f"Page {scan_idx}"))
+
         if hasattr(self, "btn_correct_page_live"):
             self.btn_correct_page_live.setEnabled(True)
-        scan_idx = len(self.live_booklet_images)
         tpl = self._get_active_template_config()
         total_exp = int(tpl.get("total_pages", 32))
         skip_count = int(tpl.get("skip_pages", 1))
 
-        row = self.table_live_pages.rowCount()
-        self.table_live_pages.insertRow(row)
-        self.table_live_pages.setItem(row, 0, QTableWidgetItem(f"Page {scan_idx}"))
         self.table_live_pages.setItem(row, 1, QTableWidgetItem("..."))
         self.table_live_pages.setItem(row, 2, QTableWidgetItem("Analyzing page in background..."))
         self.table_live_pages.setItem(row, 3, QTableWidgetItem("-"))
@@ -6849,13 +6888,19 @@ class OSMScannerView(QWidget):
         pdf_item.setForeground(QColor("#f59e0b"))
         self.table_live_pages.setItem(row, 5, pdf_item)
 
-        self.lbl_live_counter.setText(f"<b>Progress:</b> {scan_idx} / {total_exp} Pages")
+        self.lbl_live_counter.setText(f"<b>Progress:</b> {len(self.live_booklet_images)} / {total_exp} Pages")
 
         # Update banner progress
         self._update_live_config_banner()
 
         # Build PDF on the go asynchronously in background (zero UI freeze), coalesced across spread halves
-        self._append_page_to_live_pdf(image_path, row, scan_idx, defer=defer_pdf)
+        self._append_page_to_live_pdf(
+            image_path,
+            row,
+            scan_idx,
+            defer=defer_pdf,
+            insert_at_idx=row if is_insert else None,
+        )
 
         # Notify listeners
         self.live_session_page_added.emit({
@@ -6869,6 +6914,7 @@ class OSMScannerView(QWidget):
         if is_visual_duplicate:
             exp_p = None if scan_idx <= skip_count else (scan_idx - skip_count)
             dup_status = "✖ Duplicate Scan: Same page scanned twice! (Identical to previous scan)"
+            dup_images = self._collect_duplicate_images_for_live_scan(row=row, det_page=None, is_visual=True, current_path=image_path)
             data = {
                 "row": row,
                 "scan_idx": scan_idx,
@@ -6884,6 +6930,7 @@ class OSMScannerView(QWidget):
                 "candidate_bc": None,
                 "total_exp": total_exp,
                 "image_path": image_path,
+                "duplicate_images": dup_images,
                 "suppress_popup": suppress_popup,
                 "force_popup": not suppress_popup,
             }
@@ -7019,8 +7066,8 @@ class OSMScannerView(QWidget):
                 QTimer.singleShot(400, lambda: self.verify_completed_booklet_sequence(auto_finalize=True))
             return
 
-        # Launch non-blocking background analysis thread with sequence history
-        prev_pages = [p for p in getattr(self, "live_detected_pages", []) if p is not None]
+        # Launch non-blocking background analysis thread with sequence history (prior rows only)
+        prev_pages = [p for i, p in enumerate(getattr(self, "live_detected_pages", [])) if p is not None and i < row]
         worker = LiveScanPageWorker(
             row=row,
             scan_idx=scan_idx,
@@ -7079,6 +7126,14 @@ class OSMScannerView(QWidget):
             self.live_detected_pages[row] = det_page
         else:
             self.live_detected_pages[row] = None
+
+        if seq_error_type == "DUPLICATE" and not data.get("duplicate_images"):
+            data["duplicate_images"] = self._collect_duplicate_images_for_live_scan(
+                row=row,
+                det_page=det_page,
+                is_visual=False,
+                current_path=data.get("image_path", ""),
+            )
 
         if not is_seq_valid and seq_error_type:
             if not hasattr(self, "live_sequence_errors"):
@@ -7237,6 +7292,70 @@ class OSMScannerView(QWidget):
         scan_idx = row + 1
         self.open_page_correction_workflow(target_page_idx=scan_idx)
 
+    def _collect_duplicate_images_for_live_scan(
+        self,
+        row: int,
+        det_page: Optional[int],
+        is_visual: bool,
+        current_path: str = "",
+    ) -> list:
+        """Collects all prior duplicate scans (visual or matching page number) plus current scan."""
+        images = list(getattr(self, "live_booklet_images", []) or [])
+        curr_path = current_path or (images[row] if 0 <= row < len(images) else "")
+        matched_indices = []
+
+        if det_page is not None:
+            detected = list(getattr(self, "live_detected_pages", []) or [])
+            for idx_p, p_val in enumerate(detected):
+                if idx_p != row and p_val == det_page and 0 <= idx_p < len(images):
+                    matched_indices.append(idx_p)
+
+        if is_visual and images:
+            if row > 0 and (row - 1) < len(images):
+                matched_indices.append(row - 1)
+            if curr_path and os.path.exists(curr_path):
+                try:
+                    import cv2
+                    from czur_app.czur_image_processor import CZURImageProcessor
+                    curr_img = cv2.imread(curr_path)
+                    if curr_img is not None:
+                        fp_cache = getattr(self, "_live_dup_fingerprints", {})
+                        self._live_dup_fingerprints = fp_cache
+                        for idx_p in range(min(row, len(images))):
+                            if idx_p in matched_indices:
+                                continue
+                            p_src = images[idx_p]
+                            fp = fp_cache.get(p_src)
+                            if fp is None and p_src and os.path.exists(p_src):
+                                fp = CZURImageProcessor.compute_frame_fingerprint(cv2.imread(p_src))
+                                fp_cache[p_src] = fp
+                            if fp is not None:
+                                is_match, _ = CZURImageProcessor.is_duplicate_scan_frame(curr_img, fp)
+                                if is_match:
+                                    matched_indices.append(idx_p)
+                except Exception:
+                    pass
+
+        matched_indices = sorted(set(matched_indices))
+        dup_items = []
+        for pos, idx_p in enumerate(matched_indices):
+            p_path = images[idx_p] if 0 <= idx_p < len(images) else ""
+            if p_path:
+                dup_items.append({
+                    "scan_idx": idx_p + 1,
+                    "image_path": p_path,
+                    "label": f"Scan #{idx_p + 1} ({'Original' if pos == 0 else 'Duplicate'})",
+                    "is_current": False,
+                })
+        if curr_path:
+            dup_items.append({
+                "scan_idx": row + 1,
+                "image_path": curr_path,
+                "label": f"Scan #{row + 1} (Current Duplicate)",
+                "is_current": True,
+            })
+        return dup_items
+
     def show_sequence_correction_dialog(self, data: dict, parent: Optional[QWidget] = None):
         """Displays interactive sequence correction dialog with document image for manual verification."""
         win = self.window()
@@ -7265,7 +7384,8 @@ class OSMScannerView(QWidget):
                 page_no_roi=pno_roi,
                 right_page_no_roi=r_pno_roi,
                 template_config=tpl,
-                parent=dialog_parent
+                parent=dialog_parent,
+                duplicate_images=data.get("duplicate_images"),
             )
             res = dlg.exec()
             if res == QDialog.DialogCode.Accepted:
@@ -7624,6 +7744,11 @@ class OSMScannerView(QWidget):
         self.live_session_page_analyzed.emit(seq_res)
         self.lbl_live_status.setText(f"<span style='color: #22c55e; font-weight: bold;'>[OK] Page {page_idx} replaced and re-validated!</span>")
         self._update_live_config_banner()
+        win = self.window()
+        if win and hasattr(win, "refresh_sidebar_pages"):
+            win.refresh_sidebar_pages(select_last=False, incremental=False)
+        if win and hasattr(win, "_sync_inline_preview_after_pages_changed"):
+            win._sync_inline_preview_after_pages_changed()
         return seq_res
 
     def open_page_correction_workflow(self, target_page_idx: Optional[int] = None):
@@ -7832,6 +7957,9 @@ class OSMScannerView(QWidget):
         win = self.window()
         if win and hasattr(win, "_clear_last_scan_fingerprint"):
             win._clear_last_scan_fingerprint()
+        if win and for_rescan:
+            win._pending_rescan_insert_idx = min(row, len(self.live_booklet_images))
+            win._pending_rescan_page_num = scan_idx
         if hasattr(win, "lbl_banner_detail"):
             if for_rescan:
                 win.lbl_banner_detail.setText(
@@ -7849,8 +7977,18 @@ class OSMScannerView(QWidget):
                     win.status_bar.showMessage(f"Page {scan_idx} discarded.", 4000)
             if hasattr(win, "btn_banner_correct"):
                 win.btn_banner_correct.setVisible(False)
-        if hasattr(win, "gallery_view"):
-            win.gallery_view.refresh_gallery(select_last=True)
+        if hasattr(win, "gallery_view") and win.gallery_view:
+            win.gallery_view.refresh_gallery(select_last=False, incremental=False)
+        if win and hasattr(win, "refresh_sidebar_pages"):
+            win.refresh_sidebar_pages(select_last=False, incremental=False)
+            if len(getattr(win.doc_manager, "pages", [])) > 0:
+                next_sel = min(row, len(win.doc_manager.pages) - 1)
+                if hasattr(win, "sidebar_page_list") and 0 <= next_sel < win.sidebar_page_list.count():
+                    win.sidebar_page_list.setCurrentRow(next_sel)
+                if getattr(win, "_inline_preview_idx", -1) >= 0:
+                    win._inline_preview_idx = next_sel
+        if win and hasattr(win, "_sync_inline_preview_after_pages_changed"):
+            win._sync_inline_preview_after_pages_changed()
 
     def accept_page_warning(self, scan_idx: int):
         """Operator explicitly overrides and accepts warning without altering page image or PDF."""
@@ -7877,9 +8015,9 @@ class OSMScannerView(QWidget):
                 win.btn_banner_correct.setVisible(False)
             win.status_bar.showMessage(f"Page {scan_idx} warning accepted. Ready for next scan.", 4000)
 
-    def _append_page_to_live_pdf(self, image_path: str, row: int, scan_idx: int, sync: bool = False, defer: bool = False):
+    def _append_page_to_live_pdf(self, image_path: str, row: int, scan_idx: int, sync: bool = False, defer: bool = False, insert_at_idx: Optional[int] = None):
         """
-        Appends the newly scanned image to the accumulated image list and
+        Appends (or inserts) the newly scanned image to the accumulated image list and
         asynchronously regenerates the in-progress draft PDF in a background thread.
         Never blocks the camera feed or the scan shutter.
         """
@@ -7891,7 +8029,10 @@ class OSMScannerView(QWidget):
         if not hasattr(self, "_live_session_pdf_images"):
             self._live_session_pdf_images = []
         if image_path not in self._live_session_pdf_images:
-            self._live_session_pdf_images.append(image_path)
+            if insert_at_idx is not None and 0 <= insert_at_idx < len(self._live_session_pdf_images):
+                self._live_session_pdf_images.insert(insert_at_idx, image_path)
+            else:
+                self._live_session_pdf_images.append(image_path)
 
         pages_so_far = len(self._live_session_pdf_images)
 
@@ -8231,6 +8372,10 @@ class OSMScannerView(QWidget):
 
         self.live_booklet_images.clear()
         self.live_candidate_barcode = None
+        win = self.window()
+        if win and hasattr(win, "_pending_rescan_insert_idx"):
+            win._pending_rescan_insert_idx = None
+            win._pending_rescan_page_num = None
         self.live_detected_pages = []
         win = self.window()
         if win and hasattr(win, "_clear_last_scan_fingerprint"):

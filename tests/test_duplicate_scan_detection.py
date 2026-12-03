@@ -166,6 +166,147 @@ class TestDuplicateScanDetection(unittest.TestCase):
         finally:
             osm.close()
 
+    def test_sequence_dialog_shows_side_by_side_for_two_and_grid_for_more_than_two(self):
+        from czur_app.ui.sequence_correction_dialog import SequenceCorrectionDialog
+
+        paths = []
+        for idx in range(5):
+            p = os.path.join(self.test_dir, f"dup_grid_{idx + 1}.jpg").replace("\\", "/")
+            cv2.imwrite(p, _make_page_image("Page 1 Sheet", seed_offset=0))
+            paths.append(p)
+
+        # Case A: 2 duplicate images -> side-by-side (1 row x 2 cols)
+        dup2 = [
+            {"scan_idx": 1, "image_path": paths[0], "label": "Scan #1 (Original)", "is_current": False},
+            {"scan_idx": 2, "image_path": paths[1], "label": "Scan #2 (Current Duplicate)", "is_current": True},
+        ]
+        dlg2 = SequenceCorrectionDialog(
+            image_path=paths[1],
+            scan_idx=2,
+            total_exp=2,
+            expected_page=2,
+            detected_page=1,
+            status="✖ Duplicate Scan",
+            seq_error_type="DUPLICATE",
+            duplicate_images=dup2,
+        )
+        try:
+            self.assertTrue(dlg2.is_duplicate_comparison)
+            self.assertEqual(dlg2.view_stack.currentIndex(), 1)
+            self.assertEqual(dlg2.dup_grid_layout.count(), 2)
+            self.assertIn("2 Images Side-by-Side", dlg2.lbl_view_title.text())
+            p0 = dlg2.dup_grid_layout.getItemPosition(0)[:2]
+            p1 = dlg2.dup_grid_layout.getItemPosition(1)[:2]
+            self.assertEqual(p0, (0, 0))
+            self.assertEqual(p1, (0, 1))
+
+            # Switch to single zoom and back to comparison grid
+            dlg2._inspect_duplicate_card(dup2[0])
+            self.assertEqual(dlg2.view_stack.currentIndex(), 0)
+            dlg2._toggle_duplicate_view_mode()
+            self.assertEqual(dlg2.view_stack.currentIndex(), 1)
+        finally:
+            dlg2.close()
+
+        # Case B: >2 duplicate images (5 copies) -> 3-column grid layout with all 5 images
+        dup5 = [
+            {
+                "scan_idx": i + 1,
+                "image_path": paths[i],
+                "label": f"Scan #{i + 1} ({'Original' if i == 0 else ('Current Duplicate' if i == 4 else 'Duplicate')})",
+                "is_current": (i == 4),
+            }
+            for i in range(5)
+        ]
+        dlg5 = SequenceCorrectionDialog(
+            image_path=paths[4],
+            scan_idx=5,
+            total_exp=5,
+            expected_page=5,
+            detected_page=1,
+            status="✖ Duplicate Scan",
+            seq_error_type="DUPLICATE",
+            duplicate_images=dup5,
+        )
+        try:
+            self.assertTrue(dlg5.is_duplicate_comparison)
+            self.assertEqual(dlg5.view_stack.currentIndex(), 1)
+            self.assertEqual(dlg5.dup_grid_layout.count(), 5)
+            self.assertIn("5 Matching Images", dlg5.lbl_view_title.text())
+            positions = [dlg5.dup_grid_layout.getItemPosition(i)[:2] for i in range(5)]
+            self.assertEqual(positions, [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1)])
+        finally:
+            dlg5.close()
+
+    def test_main_window_passes_all_two_and_three_duplicate_images(self):
+        from PyQt6.QtWidgets import QDialog
+        from czur_app.ui.sequence_correction_dialog import SequenceCorrectionDialog
+
+        win = MainWindow()
+        try:
+            win.doc_manager = self.dm
+            win.block_low_light = False
+            win.play_beep_enabled = False
+            win.has_active_camera = lambda: True
+
+            page_img = _make_page_image("Page 1 Sheet", seed_offset=0)
+            win.last_frame_raw = page_img.copy()
+
+            captured_dups = []
+
+            def fake_exec(dlg_self):
+                captured_dups.append(list(dlg_self.duplicate_images))
+                dlg_self.result_action = "IGNORE"
+                return QDialog.DialogCode.Accepted
+
+            with patch.object(CZURImageProcessor, "detect_object_or_hand", return_value=(False, "none", "Clear", 0)), \
+                 patch.object(SequenceCorrectionDialog, "exec", fake_exec):
+                win.trigger_capture(show_popup=True)  # Scan 1
+                win.trigger_capture(show_popup=True)  # Scan 2 (dup -> IGNORE keeps it)
+                win.trigger_capture(show_popup=True)  # Scan 3 (dup -> matches 1, 2, 3)
+
+            self.assertEqual(len(captured_dups), 2)
+            self.assertEqual(len(captured_dups[0]), 2)
+            self.assertEqual(len(captured_dups[1]), 3)
+        finally:
+            win.close()
+
+    def test_osm_live_page_number_duplicate_collects_three_matching_scans(self):
+        osm = OSMScannerView(self.dm)
+        osm._suppress_dialogs = True
+        try:
+            imgs = []
+            for i in range(3):
+                p = os.path.join(self.test_dir, f"osm_dup_{i + 1}.jpg").replace("\\", "/")
+                cv2.imwrite(p, _make_page_image(f"Sample {i + 1}", seed_offset=0))
+                imgs.append(p)
+            osm.live_booklet_images = imgs
+            osm.live_detected_pages = [1, 1]
+            osm.live_sequence_errors = []
+            osm.table_live_pages.setRowCount(3)
+
+            data = {
+                "row": 2,
+                "scan_idx": 3,
+                "det_page": 1,
+                "exp_page": 3,
+                "raw_text": "1",
+                "conf": 0.95,
+                "status": "✖ Sequence Mismatch",
+                "is_seq_valid": False,
+                "seq_error_type": "MISMATCH",
+                "details": "",
+                "is_skipped": False,
+                "candidate_bc": None,
+                "total_exp": 4,
+                "image_path": imgs[2],
+            }
+            osm._on_live_page_analyzed(data)
+            self.assertEqual(data["seq_error_type"], "DUPLICATE")
+            self.assertEqual(len(data.get("duplicate_images", [])), 3)
+        finally:
+            osm.close()
+
 
 if __name__ == "__main__":
     unittest.main()
