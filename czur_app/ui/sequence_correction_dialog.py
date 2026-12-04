@@ -28,14 +28,16 @@ from PyQt6.QtWidgets import (
     QGraphicsView, QGraphicsScene, QGraphicsPixmapItem,
     QMessageBox, QSizePolicy, QCheckBox
 )
-from PyQt6.QtCore import Qt, QPointF, QRectF, QSize, pyqtSignal, QByteArray
-from PyQt6.QtGui import QImage, QPixmap, QPainter, QColor, QPen, QFont, QBrush, QIcon
+from PyQt6.QtCore import Qt, QPointF, QRectF, QSize, QEvent, QTimer, pyqtSignal, QByteArray
+from PyQt6.QtGui import QImage, QPixmap, QPainter, QColor, QPen, QFont, QBrush, QIcon, QKeySequence, QShortcut
 from PyQt6.QtSvg import QSvgRenderer
 
 from services.page_number_validator import PageNumberValidator
 from services.barcode_reader import BarcodeReader
 
 SVG_ALERT_TRIANGLE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>"""
+SVG_CHEVRON_LEFT = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>"""
+SVG_CHEVRON_RIGHT = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"""
 
 
 def get_svg_icon(svg_str: str, color: str = "#ef4444", size: int = 24) -> QIcon:
@@ -229,6 +231,7 @@ class SequenceCorrectionDialog(QDialog):
         self.duplicate_images = self._normalize_duplicate_images(duplicate_images)
         self.is_duplicate_comparison = (len(self.duplicate_images) >= 2)
         self._dup_card_refs: List[Tuple[QLabel, QPixmap]] = []
+        self._current_inspect_idx: int = 0
 
         # Parse parsed ROI tuples (x, y, w, h)
         self.parsed_roi = BarcodeReader.parse_roi(page_no_roi) if page_no_roi else None
@@ -277,6 +280,7 @@ class SequenceCorrectionDialog(QDialog):
         self.setMinimumSize(1020, 700)
         self.resize(1180, 800)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMaximizeButtonHint)
+        self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
 
         self._setup_ui()
         self._load_document_image()
@@ -627,9 +631,68 @@ class SequenceCorrectionDialog(QDialog):
 
         self.view_stack = QStackedWidget()
 
+        # Page 0: Edge-to-edge preview card with circular translucent side arrow overlays
+        self.single_preview_wrapper = QFrame()
+        self.single_preview_wrapper.setObjectName("singlePreviewFrame")
+        self.single_preview_wrapper.setStyleSheet("""
+            QFrame#singlePreviewFrame {
+                background-color: #f3f4f6;
+                border: 1px solid #d1d5db;
+                border-radius: 8px;
+            }
+        """)
+        self.single_preview_wrapper.installEventFilter(self)
+        single_wrap_layout = QHBoxLayout(self.single_preview_wrapper)
+        single_wrap_layout.setContentsMargins(0, 0, 0, 0)
+        single_wrap_layout.setSpacing(0)
+
         self.canvas = InteractiveImageCanvas()
+        self.canvas.setStyleSheet("background-color: transparent; border: none;")
         self.canvas.canvas_clicked.connect(self._on_canvas_clicked)
-        self.view_stack.addWidget(self.canvas)
+        single_wrap_layout.addWidget(self.canvas, 1)
+
+        side_nav_style = """
+            QPushButton {
+                background-color: rgba(75, 85, 99, 0.56);
+                border: none;
+                border-radius: 21px;
+            }
+            QPushButton:hover {
+                background-color: rgba(55, 65, 81, 0.80);
+            }
+            QPushButton:pressed {
+                background-color: rgba(31, 41, 55, 0.92);
+            }
+            QPushButton:disabled {
+                background-color: rgba(156, 163, 175, 0.28);
+            }
+        """
+        self.btn_dup_prev = QPushButton(self.single_preview_wrapper)
+        self.btn_dup_prev.setIcon(get_svg_icon(SVG_CHEVRON_LEFT, "#ffffff", 20))
+        self.btn_dup_prev.setIconSize(QSize(20, 20))
+        self.btn_dup_prev.setToolTip("Previous Image (Left Arrow)")
+        self.btn_dup_prev.setFixedSize(42, 42)
+        self.btn_dup_prev.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_dup_prev.setStyleSheet(side_nav_style)
+        self.btn_dup_prev.setVisible(False)
+        self.btn_dup_prev.clicked.connect(lambda: self._inspect_adjacent_duplicate(-1))
+
+        self.btn_dup_next = QPushButton(self.single_preview_wrapper)
+        self.btn_dup_next.setIcon(get_svg_icon(SVG_CHEVRON_RIGHT, "#ffffff", 20))
+        self.btn_dup_next.setIconSize(QSize(20, 20))
+        self.btn_dup_next.setToolTip("Next Image (Right Arrow)")
+        self.btn_dup_next.setFixedSize(42, 42)
+        self.btn_dup_next.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_dup_next.setStyleSheet(side_nav_style)
+        self.btn_dup_next.setVisible(False)
+        self.btn_dup_next.clicked.connect(lambda: self._inspect_adjacent_duplicate(1))
+
+        self._sc_dup_prev = QShortcut(QKeySequence(Qt.Key.Key_Left), self)
+        self._sc_dup_prev.activated.connect(self._on_shortcut_prev_duplicate)
+        self._sc_dup_next = QShortcut(QKeySequence(Qt.Key.Key_Right), self)
+        self._sc_dup_next.activated.connect(self._on_shortcut_next_duplicate)
+
+        self.view_stack.addWidget(self.single_preview_wrapper)
 
         # Duplicate Comparison / Grid Container (for 2 side-by-side or >2 grid layout)
         self.dup_grid_scroll = QScrollArea()
@@ -666,10 +729,11 @@ class SequenceCorrectionDialog(QDialog):
 
         splitter.addWidget(left_widget)
 
-        # RIGHT PANE: Correction Controls Panel
-        right_scroll = QScrollArea()
+        # RIGHT PANE: Compact Correction Controls Panel (maximizes image/grid space on left)
+        self.right_scroll = QScrollArea()
+        right_scroll = self.right_scroll
         right_scroll.setWidgetResizable(True)
-        right_scroll.setFixedWidth(380)
+        right_scroll.setFixedWidth(270)
         right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         right_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         right_scroll.setStyleSheet("""
@@ -700,8 +764,8 @@ class SequenceCorrectionDialog(QDialog):
         right_container = QWidget()
         right_container.setStyleSheet("background-color: transparent;")
         right_layout = QVBoxLayout(right_container)
-        right_layout.setContentsMargins(0, 0, 4, 0)
-        right_layout.setSpacing(10)
+        right_layout.setContentsMargins(0, 0, 2, 0)
+        right_layout.setSpacing(8)
 
         # Nudge button unified styling
         nudge_btn_style = """
@@ -711,7 +775,7 @@ class SequenceCorrectionDialog(QDialog):
                 border: 1px solid #cbd5e1;
                 font-size: 11px;
                 font-weight: 600;
-                padding: 4px 8px;
+                padding: 4px 4px;
                 border-radius: 5px;
             }
             QPushButton:hover {
@@ -735,8 +799,8 @@ class SequenceCorrectionDialog(QDialog):
             }
         """)
         crop_layout = QVBoxLayout(crop_box)
-        crop_layout.setContentsMargins(12, 10, 12, 10)
-        crop_layout.setSpacing(8)
+        crop_layout.setContentsMargins(10, 8, 10, 8)
+        crop_layout.setSpacing(6)
 
         lbl_crop_hdr = QLabel("<b>Page Number ROI Close-up:</b>")
         lbl_crop_hdr.setStyleSheet("font-size: 12px; color: #0f172a; font-weight: 700;")
@@ -1783,7 +1847,15 @@ class SequenceCorrectionDialog(QDialog):
         """Switches left pane between 'grid' (2+ duplicates) and 'single' (zoom/ROI canvas)."""
         is_grid = (mode == "grid") and self.is_duplicate_comparison
         self.view_stack.setCurrentIndex(1 if is_grid else 0)
-        self.btn_toggle_dup_view.setVisible(self.is_duplicate_comparison)
+        # Never show "Single Zoom View" button while on Grid/Compare view; cards already have Zoom / Inspect.
+        self.btn_toggle_dup_view.setVisible(self.is_duplicate_comparison and (not is_grid))
+        if hasattr(self, "btn_dup_prev") and hasattr(self, "btn_dup_next"):
+            show_nav = self.is_duplicate_comparison and (not is_grid)
+            self.btn_dup_prev.setVisible(show_nav)
+            self.btn_dup_next.setVisible(show_nav)
+            if show_nav:
+                self.btn_dup_prev.setEnabled(self._current_inspect_idx > 0)
+                self.btn_dup_next.setEnabled(self._current_inspect_idx < len(self.duplicate_images) - 1)
 
         for b in getattr(self, "_zoom_rot_buttons", []):
             b.setVisible(not is_grid)
@@ -1794,7 +1866,6 @@ class SequenceCorrectionDialog(QDialog):
                 self.lbl_view_title.setText("<b>Duplicate Scan Comparison (2 Images Side-by-Side)</b>")
             else:
                 self.lbl_view_title.setText(f"<b>Duplicate Scans Grid ({count} Matching Images)</b>")
-            self.btn_toggle_dup_view.setText("Single Zoom View")
             self.lbl_hint.setText(
                 "💡 <b>Tip:</b> Comparing duplicate scans side-by-side. Click <b>Zoom / Inspect</b> on any card to inspect closely."
             )
@@ -1807,16 +1878,73 @@ class SequenceCorrectionDialog(QDialog):
             self.lbl_hint.setText(
                 "💡 <b>Tip:</b> Click directly on the printed page number in the image above to snap the detection box onto it."
             )
+            self._reposition_side_nav_buttons()
+            QTimer.singleShot(0, self._reposition_side_nav_buttons)
+
+    def _reposition_side_nav_buttons(self):
+        """Centers the floating left/right circular arrow overlays vertically along the preview edges."""
+        if not (hasattr(self, "single_preview_wrapper") and hasattr(self, "btn_dup_prev") and hasattr(self, "btn_dup_next")):
+            return
+        w = self.single_preview_wrapper.width()
+        h = self.single_preview_wrapper.height()
+        if w <= 0 or h <= 0:
+            return
+        bw = self.btn_dup_prev.width()
+        bh = self.btn_dup_prev.height()
+        cy = max(8, (h - bh) // 2)
+        margin_x = 18
+        sb = self.canvas.verticalScrollBar()
+        right_sb_w = sb.width() if (sb and sb.isVisible()) else 0
+        self.btn_dup_prev.move(margin_x, cy)
+        self.btn_dup_next.move(max(margin_x, w - bw - margin_x - right_sb_w), cy)
+        self.btn_dup_prev.raise_()
+        self.btn_dup_next.raise_()
+
+    def _on_shortcut_prev_duplicate(self):
+        if self.is_duplicate_comparison and self.view_stack.currentIndex() == 0:
+            if not isinstance(self.focusWidget(), QSpinBox):
+                self._inspect_adjacent_duplicate(-1)
+
+    def _on_shortcut_next_duplicate(self):
+        if self.is_duplicate_comparison and self.view_stack.currentIndex() == 0:
+            if not isinstance(self.focusWidget(), QSpinBox):
+                self._inspect_adjacent_duplicate(1)
+
+    def eventFilter(self, watched, event):
+        if watched is getattr(self, "single_preview_wrapper", None) and event.type() == QEvent.Type.Resize:
+            self._reposition_side_nav_buttons()
+        return super().eventFilter(watched, event)
 
     def _toggle_duplicate_view_mode(self):
         if self.view_stack.currentIndex() == 1:
-            self._load_document_image()
-            self._set_view_mode("single")
+            idx = max(0, min(self._current_inspect_idx, len(self.duplicate_images) - 1)) if self.duplicate_images else 0
+            if self.duplicate_images:
+                self._inspect_duplicate_card(self.duplicate_images[idx])
+            else:
+                self._load_document_image()
+                self._set_view_mode("single")
         else:
             self._set_view_mode("grid")
 
+    def _inspect_adjacent_duplicate(self, delta: int):
+        """Steps Previous / Next directly between duplicate images while staying in Zoom / Inspect view."""
+        if not self.duplicate_images:
+            return
+        new_idx = max(0, min(self._current_inspect_idx + delta, len(self.duplicate_images) - 1))
+        if new_idx != self._current_inspect_idx or self.view_stack.currentIndex() != 0:
+            self._inspect_duplicate_card(self.duplicate_images[new_idx])
+
     def _inspect_duplicate_card(self, entry: Dict[str, Any]):
         """Opens a selected duplicate image card inside the full interactive zoom canvas."""
+        if entry in self.duplicate_images:
+            self._current_inspect_idx = self.duplicate_images.index(entry)
+        else:
+            path_target = entry.get("image_path", "")
+            for i, item in enumerate(self.duplicate_images):
+                if item.get("image_path") == path_target:
+                    self._current_inspect_idx = i
+                    break
+
         path = entry.get("image_path", "")
         label = entry.get("label") or os.path.basename(path)
         if path and self.image_path and os.path.abspath(path) == os.path.abspath(self.image_path):
@@ -1825,12 +1953,22 @@ class SequenceCorrectionDialog(QDialog):
             pix = QPixmap(path)
             if not pix.isNull():
                 self.canvas.set_image(pix, None, None)
-        self._set_view_mode("single", inspect_label=f"Inspecting: {label}")
+        pos_txt = f" ({self._current_inspect_idx + 1} of {len(self.duplicate_images)})" if len(self.duplicate_images) >= 2 else ""
+        self._set_view_mode("single", inspect_label=f"Inspecting: {label}{pos_txt}")
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not (self.windowState() & Qt.WindowState.WindowMaximized):
+            self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
+        if getattr(self, "is_duplicate_comparison", False) and self.view_stack.currentIndex() == 1:
+            self._refresh_duplicate_card_pixmaps()
+        self._reposition_side_nav_buttons()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if getattr(self, "is_duplicate_comparison", False) and self.view_stack.currentIndex() == 1:
             self._refresh_duplicate_card_pixmaps()
+        self._reposition_side_nav_buttons()
 
     def rotate_image_and_refresh(self, angle: int):
         """

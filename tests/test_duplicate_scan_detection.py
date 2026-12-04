@@ -191,6 +191,9 @@ class TestDuplicateScanDetection(unittest.TestCase):
             duplicate_images=dup2,
         )
         try:
+            from PyQt6.QtCore import Qt
+            self.assertTrue(bool(dlg2.windowState() & Qt.WindowState.WindowMaximized))
+            self.assertLessEqual(dlg2.right_scroll.maximumWidth(), 280)
             self.assertTrue(dlg2.is_duplicate_comparison)
             self.assertEqual(dlg2.view_stack.currentIndex(), 1)
             self.assertEqual(dlg2.dup_grid_layout.count(), 2)
@@ -199,10 +202,38 @@ class TestDuplicateScanDetection(unittest.TestCase):
             p1 = dlg2.dup_grid_layout.getItemPosition(1)[:2]
             self.assertEqual(p0, (0, 0))
             self.assertEqual(p1, (0, 1))
+            # Grid view hides "Single Zoom View" toggle and Prev/Next buttons
+            self.assertTrue(dlg2.btn_toggle_dup_view.isHidden())
+            self.assertTrue(dlg2.btn_dup_prev.isHidden())
+            self.assertTrue(dlg2.btn_dup_next.isHidden())
 
-            # Switch to single zoom and back to comparison grid
+            # Clicking Zoom / Inspect opens single zoom with Previous/Next and Compare toggle
             dlg2._inspect_duplicate_card(dup2[0])
             self.assertEqual(dlg2.view_stack.currentIndex(), 0)
+            self.assertFalse(dlg2.btn_toggle_dup_view.isHidden())
+            self.assertIs(dlg2.btn_dup_prev.parentWidget(), dlg2.single_preview_wrapper)
+            self.assertIs(dlg2.btn_dup_next.parentWidget(), dlg2.single_preview_wrapper)
+            dlg2.single_preview_wrapper.resize(900, 600)
+            dlg2._reposition_side_nav_buttons()
+            self.assertFalse(dlg2.btn_dup_prev.icon().isNull())
+            self.assertFalse(dlg2.btn_dup_next.icon().isNull())
+            self.assertLess(dlg2.btn_dup_prev.x(), 40)
+            self.assertGreater(dlg2.btn_dup_next.x(), 800)
+            self.assertEqual(dlg2.btn_dup_prev.y(), dlg2.btn_dup_next.y())
+            self.assertFalse(dlg2.btn_dup_prev.isHidden())
+            self.assertFalse(dlg2.btn_dup_next.isHidden())
+            self.assertFalse(dlg2.btn_dup_prev.isEnabled())
+            self.assertTrue(dlg2.btn_dup_next.isEnabled())
+            self.assertIn("(1 of 2)", dlg2.lbl_view_title.text())
+
+            # Step to Next directly inside Zoom / Inspect without returning to grid
+            dlg2.btn_dup_next.click()
+            self.assertEqual(dlg2._current_inspect_idx, 1)
+            self.assertTrue(dlg2.btn_dup_prev.isEnabled())
+            self.assertFalse(dlg2.btn_dup_next.isEnabled())
+            self.assertIn("(2 of 2)", dlg2.lbl_view_title.text())
+
+            # Return to comparison view
             dlg2._toggle_duplicate_view_mode()
             self.assertEqual(dlg2.view_stack.currentIndex(), 1)
         finally:

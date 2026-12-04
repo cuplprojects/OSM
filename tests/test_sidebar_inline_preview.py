@@ -202,14 +202,14 @@ class TestSidebarInlinePreview(unittest.TestCase):
         with patch.object(QMenu, "exec", fake_menu_exec):
             self.win._on_sidebar_context_menu(rect0.center())
         self.assertIn("Discard Page 1", captured_menus[-1])
-        self.assertIn("Discard & Rescan Page 1", captured_menus[-1])
+        self.assertIn("Discard && Rescan Page 1", captured_menus[-1])
 
         # Open Page 2 preview & right-click preview -> actions target Page 2 only
         self.win._show_sidebar_page_inline(1)
         with patch.object(QMenu, "exec", fake_menu_exec):
             self.win._on_inline_preview_context_menu(self.win.inline_page_viewer.rect().center())
         self.assertIn("Discard Page 2", captured_menus[-1])
-        self.assertIn("Discard & Rescan Page 2", captured_menus[-1])
+        self.assertIn("Discard && Rescan Page 2", captured_menus[-1])
 
 
 if __name__ == "__main__":
