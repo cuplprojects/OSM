@@ -1197,27 +1197,6 @@ class CZURImageProcessor:
             return None
 
     @staticmethod
-    def are_fingerprints_duplicate(
-        fp_a: Optional["np.ndarray"],
-        fp_b: Optional["np.ndarray"],
-        change_threshold: float = 0.02,
-        diff_threshold: int = 25,
-    ) -> Tuple[bool, float]:
-        """Compares two precomputed frame fingerprints for visual duplicate detection."""
-        if fp_a is None or fp_b is None or cv2 is None or np is None:
-            return False, 1.0
-        if fp_a.shape != fp_b.shape:
-            return False, 1.0
-
-        mean_delta = float(np.mean(fp_a)) - float(np.mean(fp_b))
-        clamped_delta = max(-20.0, min(20.0, mean_delta))
-        adj_a = np.clip(fp_a.astype(np.int16) - int(round(clamped_delta)), 0, 255).astype(np.uint8)
-
-        page_diff = cv2.absdiff(adj_a, fp_b)
-        change_ratio = float(np.count_nonzero(page_diff > diff_threshold)) / float(fp_a.size)
-        return (change_ratio < change_threshold), change_ratio
-
-    @staticmethod
     def is_duplicate_scan_frame(
         curr_frame: "np.ndarray",
         prev_fingerprint: Optional["np.ndarray"],
@@ -1231,162 +1210,16 @@ class CZURImageProcessor:
         if curr_frame is None or prev_fingerprint is None or cv2 is None or np is None:
             return False, 1.0
         curr_fp = CZURImageProcessor.compute_frame_fingerprint(curr_frame)
-        return CZURImageProcessor.are_fingerprints_duplicate(
-            curr_fp,
-            prev_fingerprint,
-            change_threshold=change_threshold,
-            diff_threshold=diff_threshold,
-        )
+        if curr_fp is None or curr_fp.shape != prev_fingerprint.shape:
+            return False, 1.0
 
-    @staticmethod
-    def _load_image_for_fingerprint(path: str) -> Optional["np.ndarray"]:
-        """Loads an image path safely (including non-ASCII paths) for fingerprint extraction."""
-        if not path or not os.path.exists(path) or cv2 is None or np is None:
-            return None
-        try:
-            img = cv2.imread(path)
-            if img is None:
-                data = np.fromfile(path, dtype=np.uint8)
-                img = cv2.imdecode(data, cv2.IMREAD_COLOR)
-            return img
-        except Exception:
-            return None
+        mean_delta = float(np.mean(curr_fp)) - float(np.mean(prev_fingerprint))
+        clamped_delta = max(-20.0, min(20.0, mean_delta))
+        adj_curr = np.clip(curr_fp.astype(np.int16) - int(round(clamped_delta)), 0, 255).astype(np.uint8)
 
-    @staticmethod
-    def collect_all_duplicate_entries(
-        records: List[Dict[str, Any]],
-        force_link_pairs: Optional[List[Tuple[int, int]]] = None,
-        change_threshold: float = 0.02,
-    ) -> List[Dict[str, Any]]:
-        """
-        Clusters all duplicate pages across an entire scan list by BOTH detected page numbers
-        and visual frame fingerprints (covering Book/Facing Spread splits, single pages, and
-        multi-copy duplicates).
-
-        Returns a flat ordered list grouping each duplicated page's Original first followed by
-        all of its duplicate occurrences (`is_original`, `is_duplicate`, `dup_group_id`, ...).
-        """
-        n = len(records)
-        if n < 2:
-            return []
-
-        parent = list(range(n))
-
-        def _find(x: int) -> int:
-            while parent[x] != x:
-                parent[x] = parent[parent[x]]
-                x = parent[x]
-            return x
-
-        def _union(a: int, b: int) -> None:
-            ra, rb = _find(a), _find(b)
-            if ra != rb:
-                if ra < rb:
-                    parent[rb] = ra
-                else:
-                    parent[ra] = rb
-
-        # 1. Explicit caller links (e.g., paired full-spread halves or immediate frame guard)
-        for pair in (force_link_pairs or []):
-            if isinstance(pair, (tuple, list)) and len(pair) == 2:
-                ia, ib = int(pair[0]), int(pair[1])
-                if 0 <= ia < n and 0 <= ib < n and ia != ib:
-                    _union(ia, ib)
-
-        # 2. OCR Detected Page Number grouping (for non-cover pages with numeric detection)
-        by_det_page: Dict[int, List[int]] = {}
-        for i, rec in enumerate(records):
-            det_p = rec.get("detected_page")
-            if det_p is not None and not rec.get("is_cover", False):
-                try:
-                    dp_int = int(det_p)
-                except (TypeError, ValueError):
-                    dp_int = None
-                if dp_int is not None:
-                    by_det_page.setdefault(dp_int, []).append(i)
-        for indices in by_det_page.values():
-            if len(indices) >= 2:
-                first_i = indices[0]
-                for other_i in indices[1:]:
-                    _union(first_i, other_i)
-
-        # 3. Visual fingerprint matching across all records (caches computed fingerprints back on rec)
-        fps: List[Optional["np.ndarray"]] = []
-        for rec in records:
-            fp = rec.get("fingerprint")
-            if fp is None:
-                src_path = str(rec.get("fp_path") or rec.get("image_path") or "").strip()
-                img = CZURImageProcessor._load_image_for_fingerprint(src_path)
-                if img is not None:
-                    fp = CZURImageProcessor.compute_frame_fingerprint(img)
-                    rec["fingerprint"] = fp
-            fps.append(fp)
-
-        for i in range(n):
-            fp_i = fps[i]
-            if fp_i is None:
-                continue
-            det_i = records[i].get("detected_page") if not records[i].get("is_cover", False) else None
-            for j in range(i + 1, n):
-                if _find(i) == _find(j):
-                    continue
-                det_j = records[j].get("detected_page") if not records[j].get("is_cover", False) else None
-                # Never visually merge two pages whose OCR-detected page numbers explicitly differ,
-                # or a skipped cover page with a numbered content page.
-                if det_i is not None and det_j is not None and str(det_i) != str(det_j):
-                    continue
-                if bool(records[i].get("is_cover", False)) != bool(records[j].get("is_cover", False)) and (
-                    det_i is not None or det_j is not None
-                ):
-                    continue
-                fp_j = fps[j]
-                if fp_j is None:
-                    continue
-                is_match, _ = CZURImageProcessor.are_fingerprints_duplicate(
-                    fp_i, fp_j, change_threshold=change_threshold
-                )
-                if is_match:
-                    _union(i, j)
-
-        # 4. Assemble connected components of size >= 2 ordered by earliest scan_idx
-        clusters: Dict[int, List[int]] = {}
-        for i in range(n):
-            clusters.setdefault(_find(i), []).append(i)
-
-        dup_clusters = [sorted(idxs, key=lambda idx: int(records[idx].get("scan_idx", idx + 1)))
-                        for idxs in clusters.values() if len(idxs) >= 2]
-        dup_clusters.sort(key=lambda idxs: int(records[idxs[0]].get("scan_idx", idxs[0] + 1)))
-
-        result: List[Dict[str, Any]] = []
-        for g_idx, comp in enumerate(dup_clusters, start=1):
-            group_page = None
-            for idx_r in comp:
-                dp = records[idx_r].get("detected_page")
-                if dp is not None:
-                    group_page = dp
-                    break
-            group_label = f"Page {group_page}" if group_page is not None else f"Duplicate Group #{g_idx}"
-
-            for pos, idx_r in enumerate(comp):
-                rec = records[idx_r]
-                s_idx = int(rec.get("scan_idx", idx_r + 1))
-                is_orig = (pos == 0)
-                is_curr = bool(rec.get("is_current", False)) and not is_orig
-                role = "Original" if is_orig else ("Current Duplicate" if is_curr else "Duplicate")
-                det_p = rec.get("detected_page") if rec.get("detected_page") is not None else group_page
-                prefix = f"Page {det_p} • " if det_p is not None else ""
-                result.append({
-                    "scan_idx": s_idx,
-                    "image_path": str(rec.get("image_path") or ""),
-                    "label": f"{prefix}Scan #{s_idx} ({role})",
-                    "is_current": bool(rec.get("is_current", False)),
-                    "is_original": is_orig,
-                    "is_duplicate": not is_orig,
-                    "dup_group_id": g_idx,
-                    "dup_group_label": group_label,
-                    "detected_page": det_p,
-                })
-        return result
+        page_diff = cv2.absdiff(adj_curr, prev_fingerprint)
+        change_ratio = float(np.count_nonzero(page_diff > diff_threshold)) / float(curr_fp.size)
+        return (change_ratio < change_threshold), change_ratio
 
 
 class PageTurnDetector:
