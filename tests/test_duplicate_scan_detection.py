@@ -91,9 +91,105 @@ class TestDuplicateScanDetection(unittest.TestCase):
                 # Choosing DISCARD in the correction dialog removes the duplicate page
                 self.assertEqual(len(win.doc_manager.pages), 1)
 
-                # After discard cleared fingerprint, scanning again works cleanly
+                # Strictly re-scanning the same untouched sheet again STILL catches it as duplicate
+                win.trigger_capture(show_popup=True)
+                self.assertEqual(len(opened_dialogs), 2)
+                self.assertEqual(len(win.doc_manager.pages), 1)
+
+                # Turning to a genuinely different next page succeeds cleanly without popup
+                next_img = _make_page_image("Page 2 Distinct", seed_offset=25)
+                cv2.rectangle(next_img, (100, 400), (580, 720), (20, 20, 20), 4)
+                win.last_frame_raw = next_img
+                win.trigger_capture(show_popup=True)
+                self.assertEqual(len(opened_dialogs), 2)
+                self.assertEqual(len(win.doc_manager.pages), 2)
+        finally:
+            win.close()
+
+    def test_book_mode_duplicate_spread_shows_all_pages_and_discards_all_or_single_card(self):
+        from PyQt6.QtWidgets import QDialog
+        from czur_app.ui.sequence_correction_dialog import SequenceCorrectionDialog
+
+        win = MainWindow()
+        try:
+            win.doc_manager = self.dm
+            win.block_low_light = False
+            win.play_beep_enabled = False
+            win.has_active_camera = lambda: True
+            idx_book = win.combo_scan_mode.findData("book")
+            if idx_book >= 0:
+                win.combo_scan_mode.setCurrentIndex(idx_book)
+
+            def _make_spread(left_lbl: str, right_lbl: str) -> np.ndarray:
+                left = _make_page_image(left_lbl, seed_offset=0)
+                right = _make_page_image(right_lbl, seed_offset=18)
+                cv2.circle(right, (350, 560), 110, (30, 30, 30), 4)
+                return np.hstack([left, right])
+
+            spread_2_3 = _make_spread("Page 2 Left", "Page 3 Right")
+            win.last_frame_raw = spread_2_3.copy()
+
+            opened = []
+
+            def fake_exec_discard_all(dlg_self):
+                opened.append(list(dlg_self.duplicate_images))
+                dlg_self.result_action = "DISCARD"
+                return QDialog.DialogCode.Accepted
+
+            with patch.object(CZURImageProcessor, "detect_object_or_hand", return_value=(False, "none", "Clear", 0)), \
+                 patch.object(SequenceCorrectionDialog, "exec", fake_exec_discard_all):
+                # Scan Page 2 & 3 once -> split into 2 halves
                 win.trigger_capture(show_popup=True)
                 self.assertEqual(len(win.doc_manager.pages), 2)
+
+                # Scan Page 2 & 3 again -> must collect ALL 4 occurrences (P2 Orig + Dup, P3 Orig + Dup)
+                # and DISCARD must remove BOTH duplicate halves leaving 2 originals
+                win.trigger_capture(show_popup=True)
+                self.assertEqual(len(opened), 1)
+                self.assertEqual(len(opened[0]), 4)
+                dup_scans = [d for d in opened[0] if d.get("is_duplicate")]
+                self.assertEqual(len(dup_scans), 2)
+                self.assertEqual(len(win.doc_manager.pages), 2)
+
+            # Now test individual card right-click delete + Discard & Rescan
+            opened.clear()
+
+            def fake_exec_delete_cards_one_by_one(dlg_self):
+                opened.append(list(dlg_self.duplicate_images))
+                dup_entries = dlg_self.get_discard_duplicate_entries()
+                # Delete Page 2 Duplicate individually (without confirmation popup) -> 2 occurrences remain (Page 3 group)
+                dlg_self.delete_duplicate_card(dup_entries[0], confirm=False)
+                self.assertEqual(len(dlg_self.duplicate_images), 2)
+                # Delete Page 3 Duplicate individually -> resolves dialog cleanly
+                rem_dups = dlg_self.get_discard_duplicate_entries()
+                dlg_self.delete_duplicate_card(rem_dups[0], confirm=False)
+                return QDialog.DialogCode.Accepted
+
+            with patch.object(CZURImageProcessor, "detect_object_or_hand", return_value=(False, "none", "Clear", 0)), \
+                 patch.object(SequenceCorrectionDialog, "exec", fake_exec_delete_cards_one_by_one):
+                win.trigger_capture(show_popup=True)
+                self.assertEqual(len(opened), 1)
+                self.assertEqual(len(opened[0]), 4)
+                self.assertEqual(len(win.doc_manager.pages), 2)
+
+            # Finally test RESCAN discards all duplicate occurrences and accepts next spread cleanly
+            def fake_exec_rescan(dlg_self):
+                dlg_self.result_action = "RESCAN"
+                return QDialog.DialogCode.Accepted
+
+            with patch.object(CZURImageProcessor, "detect_object_or_hand", return_value=(False, "none", "Clear", 0)), \
+                 patch.object(SequenceCorrectionDialog, "exec", fake_exec_rescan):
+                win.trigger_capture(show_popup=True)
+                self.assertEqual(len(win.doc_manager.pages), 2)
+
+                left4 = _make_page_image("Page 4 New Left", seed_offset=35)
+                cv2.rectangle(left4, (80, 420), (540, 740), (15, 15, 15), 5)
+                right5 = _make_page_image("Page 5 New Right", seed_offset=45)
+                cv2.rectangle(right5, (100, 380), (580, 720), (15, 15, 15), 5)
+                spread_4_5 = np.hstack([left4, right5])
+                win.last_frame_raw = spread_4_5
+                win.trigger_capture(show_popup=True)
+                self.assertEqual(len(win.doc_manager.pages), 4)
         finally:
             win.close()
 

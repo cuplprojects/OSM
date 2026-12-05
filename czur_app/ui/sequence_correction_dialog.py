@@ -9,7 +9,7 @@ import os
 import re
 import logging
 import pathlib
-from typing import Optional, Tuple, Dict, Any, List
+from typing import Optional, Tuple, Dict, Any, List, Callable
 
 logger = logging.getLogger("SequenceCorrectionDialog")
 
@@ -26,10 +26,10 @@ from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
     QSpinBox, QScrollArea, QFrame, QSplitter, QWidget, QStackedWidget,
     QGraphicsView, QGraphicsScene, QGraphicsPixmapItem,
-    QMessageBox, QSizePolicy, QCheckBox
+    QMessageBox, QSizePolicy, QCheckBox, QMenu
 )
 from PyQt6.QtCore import Qt, QPointF, QRectF, QSize, QEvent, QTimer, pyqtSignal, QByteArray
-from PyQt6.QtGui import QImage, QPixmap, QPainter, QColor, QPen, QFont, QBrush, QIcon, QKeySequence, QShortcut
+from PyQt6.QtGui import QImage, QPixmap, QPainter, QColor, QPen, QFont, QBrush, QIcon, QKeySequence, QShortcut, QAction
 from PyQt6.QtSvg import QSvgRenderer
 
 from services.page_number_validator import PageNumberValidator
@@ -214,6 +214,7 @@ class SequenceCorrectionDialog(QDialog):
         template_config: Optional[Dict[str, Any]] = None,
         parent: Optional[QWidget] = None,
         duplicate_images: Optional[List[Any]] = None,
+        on_delete_preview_callback: Optional[Callable[[Dict[str, Any]], Optional[List[Dict[str, Any]]]]] = None,
     ):
         super().__init__(parent)
         self.image_path = image_path
@@ -230,6 +231,8 @@ class SequenceCorrectionDialog(QDialog):
         self.right_page_no_roi_str = right_page_no_roi or self.template_config.get("right_page_no_position")
         self.duplicate_images = self._normalize_duplicate_images(duplicate_images)
         self.is_duplicate_comparison = (len(self.duplicate_images) >= 2)
+        self.on_delete_preview_callback = on_delete_preview_callback
+        self.deleted_preview_scan_indices: List[int] = []
         self._dup_card_refs: List[Tuple[QLabel, QPixmap]] = []
         self._current_inspect_idx: int = 0
 
@@ -290,7 +293,7 @@ class SequenceCorrectionDialog(QDialog):
 
     @staticmethod
     def _normalize_duplicate_images(raw_items: Optional[List[Any]]) -> List[Dict[str, Any]]:
-        """Normalizes duplicate image entries into sorted unique dicts with scan_idx, image_path, label, is_current."""
+        """Normalizes duplicate image entries into sorted unique dicts with group & duplicate role metadata."""
         if not raw_items:
             return []
         normalized: List[Dict[str, Any]] = []
@@ -301,16 +304,35 @@ class SequenceCorrectionDialog(QDialog):
                 s_idx = item.get("scan_idx")
                 label = str(item.get("label") or "").strip()
                 is_curr = bool(item.get("is_current", False))
+                has_dup_flag = ("is_duplicate" in item)
+                has_orig_flag = ("is_original" in item)
+                is_orig = bool(item.get("is_original", False)) if has_orig_flag else (
+                    (not bool(item.get("is_duplicate"))) if has_dup_flag else (idx == 0 and not is_curr)
+                )
+                is_dup = bool(item.get("is_duplicate")) if has_dup_flag else (not is_orig)
+                dup_group_id = item.get("dup_group_id")
+                dup_group_label = item.get("dup_group_label")
+                det_p = item.get("detected_page")
             elif isinstance(item, (tuple, list)) and len(item) >= 2:
                 label = str(item[0] or "").strip()
                 path = str(item[1] or "").strip()
                 s_idx = None
                 is_curr = False
+                is_orig = (idx == 0)
+                is_dup = not is_orig
+                dup_group_id = None
+                dup_group_label = None
+                det_p = None
             else:
                 path = str(item or "").strip()
                 s_idx = None
                 label = ""
                 is_curr = False
+                is_orig = (idx == 0)
+                is_dup = not is_orig
+                dup_group_id = None
+                dup_group_label = None
+                det_p = None
 
             if not path:
                 continue
@@ -332,8 +354,36 @@ class SequenceCorrectionDialog(QDialog):
                 "image_path": path,
                 "label": label,
                 "is_current": is_curr,
+                "is_original": is_orig,
+                "is_duplicate": is_dup,
+                "dup_group_id": dup_group_id,
+                "dup_group_label": dup_group_label,
+                "detected_page": det_p,
             })
         return normalized
+
+    def get_discard_duplicate_entries(self) -> List[Dict[str, Any]]:
+        """Returns all duplicate (non-original) occurrence entries across every duplicated page."""
+        if not self.duplicate_images:
+            return []
+        dups = [e for e in self.duplicate_images if e.get("is_duplicate", False) and not e.get("is_original", False)]
+        if not dups and len(self.duplicate_images) >= 2:
+            # Fallback for custom callers without explicit is_duplicate flags: keep first item, discard rest
+            dups = [e for e in self.duplicate_images[1:]]
+        return dups
+
+    def get_discard_duplicate_indices(self) -> List[int]:
+        """Returns sorted descending 1-based scan indices of all duplicate instances to discard."""
+        indices = []
+        seen = set()
+        for e in self.get_discard_duplicate_entries():
+            s_idx = e.get("scan_idx")
+            if isinstance(s_idx, int) and s_idx >= 1 and s_idx not in seen:
+                seen.add(s_idx)
+                indices.append(s_idx)
+        if not indices and isinstance(self.scan_idx, int) and self.scan_idx >= 1:
+            indices.append(self.scan_idx)
+        return sorted(indices, reverse=True)
 
     def _setup_ui(self):
         self.setObjectName("seqCorrectionDialog")
@@ -649,6 +699,8 @@ class SequenceCorrectionDialog(QDialog):
         self.canvas = InteractiveImageCanvas()
         self.canvas.setStyleSheet("background-color: transparent; border: none;")
         self.canvas.canvas_clicked.connect(self._on_canvas_clicked)
+        self.canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.canvas.customContextMenuRequested.connect(self._on_single_preview_context_menu)
         single_wrap_layout.addWidget(self.canvas, 1)
 
         side_nav_style = """
@@ -1731,11 +1783,13 @@ class SequenceCorrectionDialog(QDialog):
             r = idx // cols
             c = idx % cols
             is_curr = bool(entry.get("is_current", False))
+            is_orig = bool(entry.get("is_original", False))
+            is_dup = bool(entry.get("is_duplicate", not is_orig))
 
             card = QFrame()
             card.setObjectName("dupCompareCard")
-            border_col = "#ef4444" if is_curr else "#cbd5e1"
-            border_w = "2px" if is_curr else "1px"
+            border_col = "#ef4444" if is_curr else ("#f59e0b" if is_dup else "#cbd5e1")
+            border_w = "2px" if (is_curr or is_dup) else "1px"
             card.setStyleSheet(f"""
                 QFrame#dupCompareCard {{
                     background-color: #ffffff;
@@ -1746,12 +1800,18 @@ class SequenceCorrectionDialog(QDialog):
                     border: 2px solid #0f766e;
                 }}
             """)
+            card.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            card.customContextMenuRequested.connect(
+                lambda pos, w=card, e=entry: self._on_card_context_menu(w, pos, e)
+            )
+            card.setToolTip("Right-click to Delete / Discard this specific preview card")
             if count <= 2:
                 card.setMinimumHeight(320)
-                card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+                card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
             else:
-                card.setMinimumHeight(245)
-                card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding)
+                card.setMinimumHeight(230)
+                card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.MinimumExpanding)
+            card.setMinimumWidth(140)
 
             card_layout = QVBoxLayout(card)
             card_layout.setContentsMargins(8, 8, 8, 8)
@@ -1760,20 +1820,27 @@ class SequenceCorrectionDialog(QDialog):
             hdr = QHBoxLayout()
             hdr.setSpacing(6)
             badge = QLabel(entry.get("label") or f"Copy #{idx + 1}")
+            badge.setWordWrap(True)
+            badge.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             if is_curr:
                 badge.setStyleSheet(
                     "background-color: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; "
-                    "border-radius: 9999px; padding: 2px 9px; font-size: 11px; font-weight: 700;"
+                    "border-radius: 9999px; padding: 2px 8px; font-size: 11px; font-weight: 700;"
+                )
+            elif is_dup:
+                badge.setStyleSheet(
+                    "background-color: #fffbeb; color: #b45309; border: 1px solid #fde68a; "
+                    "border-radius: 9999px; padding: 2px 8px; font-size: 11px; font-weight: 700;"
                 )
             else:
                 badge.setStyleSheet(
                     "background-color: #f0fdfa; color: #0f766e; border: 1px solid #ccfbf1; "
-                    "border-radius: 9999px; padding: 2px 9px; font-size: 11px; font-weight: 700;"
+                    "border-radius: 9999px; padding: 2px 8px; font-size: 11px; font-weight: 700;"
                 )
-            hdr.addWidget(badge)
-            hdr.addStretch()
+            hdr.addWidget(badge, 1)
 
-            btn_inspect = QPushButton("Zoom / Inspect")
+            btn_inspect = QPushButton("Zoom")
+            btn_inspect.setToolTip("Zoom / Inspect this preview")
             btn_inspect.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_inspect.setStyleSheet("""
                 QPushButton {
@@ -1798,8 +1865,13 @@ class SequenceCorrectionDialog(QDialog):
             img_lbl = QLabel()
             img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             img_lbl.setStyleSheet("background-color: #0f172a; border-radius: 6px; padding: 4px; color: #94a3b8;")
-            img_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-            img_lbl.setMinimumHeight(180 if count > 2 else 260)
+            img_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+            img_lbl.setMinimumWidth(120)
+            img_lbl.setMinimumHeight(165 if count > 2 else 250)
+            img_lbl.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            img_lbl.customContextMenuRequested.connect(
+                lambda pos, w=img_lbl, e=entry: self._on_card_context_menu(w, pos, e)
+            )
 
             path = entry.get("image_path", "")
             src_pix = QPixmap(path) if (path and os.path.exists(path)) else QPixmap()
@@ -1810,14 +1882,132 @@ class SequenceCorrectionDialog(QDialog):
 
             card_layout.addWidget(img_lbl, 1)
 
-            fname_lbl = QLabel(os.path.basename(path) if path else "")
-            fname_lbl.setStyleSheet("font-size: 10.5px; color: #64748b;")
+            fname_lbl = QLabel(
+                f"{os.path.basename(path)} • Right-click to delete"
+                if path else "Right-click to delete"
+            )
+            fname_lbl.setWordWrap(True)
+            fname_lbl.setStyleSheet("font-size: 10px; color: #64748b;")
             fname_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             card_layout.addWidget(fname_lbl)
 
             self.dup_grid_layout.addWidget(card, r, c)
 
         self._refresh_duplicate_card_pixmaps()
+
+    def refresh_duplicate_images(self, raw_items: Optional[List[Any]]):
+        """Updates the duplicate comparison items live and refreshes grid/zoom UI."""
+        self.duplicate_images = self._normalize_duplicate_images(raw_items)
+        self.is_duplicate_comparison = (len(self.duplicate_images) >= 2)
+        if self._current_inspect_idx >= len(self.duplicate_images):
+            self._current_inspect_idx = max(0, len(self.duplicate_images) - 1)
+        if self.is_duplicate_comparison:
+            self._populate_duplicate_grid()
+            if self.view_stack.currentIndex() == 1:
+                self._set_view_mode("grid")
+            elif self.duplicate_images:
+                self._inspect_duplicate_card(self.duplicate_images[self._current_inspect_idx])
+        else:
+            self._populate_duplicate_grid()
+            self._set_view_mode("single")
+
+    def _show_duplicate_entry_context_menu(self, global_pos, entry: Dict[str, Any]):
+        menu = QMenu(self)
+        menu.setStyleSheet("""
+            QMenu {
+                background-color: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 4px;
+                font-size: 12px;
+            }
+            QMenu::item {
+                padding: 6px 14px;
+                border-radius: 4px;
+                color: #0f172a;
+            }
+            QMenu::item:selected {
+                background-color: #fef2f2;
+                color: #b91c1c;
+            }
+        """)
+        s_idx = entry.get("scan_idx")
+        label = entry.get("label") or (f"Scan #{s_idx}" if s_idx else "This Preview")
+        act_del = QAction(f"Delete This Preview ({label})", menu)
+        act_del.triggered.connect(lambda _chk=False, e=entry: self.delete_duplicate_card(e, confirm=True))
+        menu.addAction(act_del)
+
+        if self.view_stack.currentIndex() == 1:
+            act_zoom = QAction("Zoom / Inspect Preview", menu)
+            act_zoom.triggered.connect(lambda _chk=False, e=entry: self._inspect_duplicate_card(e))
+            menu.addAction(act_zoom)
+        menu.exec(global_pos)
+
+    def _on_card_context_menu(self, widget: QWidget, pos, entry: Dict[str, Any]):
+        self._show_duplicate_entry_context_menu(widget.mapToGlobal(pos), entry)
+
+    def _on_single_preview_context_menu(self, pos):
+        if not self.is_duplicate_comparison or not self.duplicate_images:
+            return
+        idx = max(0, min(self._current_inspect_idx, len(self.duplicate_images) - 1))
+        self._show_duplicate_entry_context_menu(self.canvas.viewport().mapToGlobal(pos), self.duplicate_images[idx])
+
+    def delete_duplicate_card(self, entry: Dict[str, Any], confirm: bool = True) -> bool:
+        """Deletes a single preview occurrence from Combine Preview and refreshes remaining duplicates."""
+        s_idx = entry.get("scan_idx")
+        label = entry.get("label") or (f"Scan #{s_idx}" if s_idx is not None else "this preview")
+        if confirm:
+            confirmed = self._confirm_discard_dialog(
+                title="Delete Duplicate Preview",
+                headline=f"Delete preview '{label}'?",
+                description="Only this selected preview image will be permanently removed from the booklet/gallery."
+            )
+            if not confirmed:
+                return False
+
+        if isinstance(s_idx, int) and s_idx >= 1:
+            self.deleted_preview_scan_indices.append(s_idx)
+
+        if callable(self.on_delete_preview_callback):
+            updated = self.on_delete_preview_callback(entry)
+            if updated is not None:
+                self.refresh_duplicate_images(updated)
+                if not self.is_duplicate_comparison:
+                    self.result_action = "RESOLVED_BY_DELETE"
+                    self.accept()
+                return True
+
+        # Local fallback update if no host callback is attached
+        target_path = os.path.normcase(os.path.abspath(entry.get("image_path", ""))) if entry.get("image_path") else ""
+        remaining = []
+        for item in self.duplicate_images:
+            same_idx = (s_idx is not None and item.get("scan_idx") == s_idx)
+            item_path = os.path.normcase(os.path.abspath(item.get("image_path", ""))) if item.get("image_path") else ""
+            same_path = bool(target_path and item_path == target_path)
+            if same_idx or (s_idx is None and same_path):
+                continue
+            item_copy = dict(item)
+            if isinstance(s_idx, int) and isinstance(item_copy.get("scan_idx"), int) and item_copy["scan_idx"] > s_idx:
+                item_copy["scan_idx"] -= 1
+            remaining.append(item_copy)
+
+        # Prune singleton groups that no longer have duplicates
+        group_counts: Dict[Any, int] = {}
+        for item in remaining:
+            gid = item.get("dup_group_id")
+            if gid is not None:
+                group_counts[gid] = group_counts.get(gid, 0) + 1
+        if group_counts:
+            remaining = [
+                item for item in remaining
+                if item.get("dup_group_id") is None or group_counts.get(item.get("dup_group_id"), 0) >= 2
+            ]
+
+        self.refresh_duplicate_images(remaining)
+        if not self.is_duplicate_comparison:
+            self.result_action = "RESOLVED_BY_DELETE"
+            self.accept()
+        return True
 
     def _refresh_duplicate_card_pixmaps(self):
         """Scales card thumbnails to fit current card bounds sharply without distortion."""
@@ -1867,7 +2057,8 @@ class SequenceCorrectionDialog(QDialog):
             else:
                 self.lbl_view_title.setText(f"<b>Duplicate Scans Grid ({count} Matching Images)</b>")
             self.lbl_hint.setText(
-                "💡 <b>Tip:</b> Comparing duplicate scans side-by-side. Click <b>Zoom / Inspect</b> on any card to inspect closely."
+                "💡 <b>Tip:</b> Right-click any preview card to delete that specific image, "
+                "or click <b>Discard</b> / <b>Discard &amp; Rescan</b> to remove all duplicate occurrences."
             )
             self._refresh_duplicate_card_pixmaps()
         else:
@@ -2042,22 +2233,52 @@ class SequenceCorrectionDialog(QDialog):
         return msg_box.clickedButton() == btn_discard
 
     def _on_rescan_page(self):
-        """Action B: Confirms discard and rescan."""
+        """Action B: Confirms discarding all duplicate occurrences (or active scan) and rescan."""
+        dup_entries = self.get_discard_duplicate_entries() if self.is_duplicate_comparison else []
+        if len(dup_entries) > 1:
+            names = ", ".join(e.get("label") or f"Scan #{e.get('scan_idx')}" for e in dup_entries[:6])
+            if len(dup_entries) > 6:
+                names += f", +{len(dup_entries) - 6} more"
+            headline = f"Discard all {len(dup_entries)} duplicate occurrences and rescan?"
+            description = (
+                f"Duplicate occurrences to discard: {names}.\n\n"
+                "Original occurrences will be kept, all duplicate copies will be removed from the booklet, "
+                "and you can place the correct page(s) on the scanner to rescan."
+            )
+        else:
+            headline = f"Discard Scan #{self.scan_idx} and rescan this page?"
+            description = "This scan image will be removed from the draft booklet so you can place and capture the correct page from the scanner."
+
         confirmed = self._confirm_discard_dialog(
             title="Confirm Rescan",
-            headline=f"Discard Scan #{self.scan_idx} and rescan this page?",
-            description="This scan image will be removed from the draft booklet so you can place and capture the correct page from the scanner."
+            headline=headline,
+            description=description,
         )
         if confirmed:
             self.result_action = "RESCAN"
             self.accept()
 
     def _on_discard_only(self):
-        """Action F: Only discards this page without rescanning."""
+        """Action F: Confirms discarding all duplicate occurrences (or active scan) without rescanning."""
+        dup_entries = self.get_discard_duplicate_entries() if self.is_duplicate_comparison else []
+        if len(dup_entries) > 1:
+            names = ", ".join(e.get("label") or f"Scan #{e.get('scan_idx')}" for e in dup_entries[:6])
+            if len(dup_entries) > 6:
+                names += f", +{len(dup_entries) - 6} more"
+            headline = f"Discard all {len(dup_entries)} duplicate instances?"
+            description = (
+                f"Duplicate instances to discard: {names}.\n\n"
+                "Original pages will be kept and all duplicate instances will be permanently removed "
+                "without starting a rescan."
+            )
+        else:
+            headline = f"Discard Scan #{self.scan_idx}?"
+            description = "This page will be permanently removed from the current booklet and gallery without starting a rescan."
+
         confirmed = self._confirm_discard_dialog(
             title="Confirm Discard",
-            headline=f"Discard Scan #{self.scan_idx}?",
-            description="This page will be permanently removed from the current booklet and gallery without starting a rescan."
+            headline=headline,
+            description=description,
         )
         if confirmed:
             self.result_action = "DISCARD"

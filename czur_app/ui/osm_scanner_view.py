@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from typing import Dict, Any, List, Optional, Union, Tuple
 
 logger = logging.getLogger("OSM_ScannerView")
@@ -748,6 +749,11 @@ class BookletSequenceBatchWorker(QThread):
         errors: List[dict] = []
         page_results: List[dict] = []
         candidate_bc = None
+        fp_history: List[Optional[Any]] = []
+        try:
+            from czur_app.czur_image_processor import CZURImageProcessor
+        except Exception:
+            CZURImageProcessor = None
 
         for idx, img_path in enumerate(self.image_paths):
             scan_idx = idx + 1
@@ -780,6 +786,36 @@ class BookletSequenceBatchWorker(QThread):
                     "seq_error_type": "ERROR",
                     "details": str(e)
                 }
+
+            # Strict visual duplicate check across all prior pages in booklet (even when OCR is off/skipped/unreadable)
+            curr_fp = None
+            vis_dup_orig_idx = None
+            det_p_curr = seq_res.get("detected_page")
+            curr_is_skip = bool(seq_res.get("is_skipped", False))
+            if CZURImageProcessor is not None and img_path:
+                fp_img = CZURImageProcessor._load_image_for_fingerprint(img_path)
+                curr_fp = CZURImageProcessor.compute_frame_fingerprint(fp_img) if fp_img is not None else None
+                if curr_fp is not None:
+                    for prev_i, prev_fp in enumerate(fp_history):
+                        if prev_fp is None:
+                            continue
+                        prev_det = detected_pages[prev_i] if prev_i < len(detected_pages) else None
+                        prev_is_skip = (prev_i + 1) <= self.skip_count
+                        if det_p_curr is not None and prev_det is not None and str(det_p_curr) != str(prev_det):
+                            continue
+                        if curr_is_skip != prev_is_skip and (det_p_curr is not None or prev_det is not None):
+                            continue
+                        is_vis_match, _ = CZURImageProcessor.are_fingerprints_duplicate(curr_fp, prev_fp)
+                        if is_vis_match:
+                            vis_dup_orig_idx = prev_i
+                            break
+            fp_history.append(curr_fp)
+
+            if vis_dup_orig_idx is not None and seq_res.get("seq_error_type") != "DUPLICATE":
+                seq_res["is_seq_valid"] = False
+                seq_res["seq_error_type"] = "DUPLICATE"
+                seq_res["status"] = f"✖ Duplicate Scan (Identical to Scan #{vis_dup_orig_idx + 1})"
+                seq_res["details"] = f"This image visually duplicates Scan #{vis_dup_orig_idx + 1}."
 
             det_p = seq_res.get("detected_page")
             detected_pages.append(det_p)
@@ -6760,6 +6796,9 @@ class OSMScannerView(QWidget):
         defer_pdf: bool = False,
         skip_auto_split: bool = False,
         insert_at_idx: Optional[int] = None,
+        batch_id: Optional[str] = None,
+        batch_total: int = 1,
+        force_link_pairs: Optional[List[Tuple[int, int]]] = None,
     ):
         """
         Called by the camera/scanner integration every time a new page image
@@ -6808,20 +6847,28 @@ class OSMScannerView(QWidget):
                             right_path = f"{base}_pR{ext}"
                             cv2.imwrite(left_path, left_img)
                             cv2.imwrite(right_path, right_img)
-                            # Ingest Left Page then Right Page, coalescing PDF write to once per spread
+                            # Ingest Left Page then Right Page under one shared batch so both halves
+                            # participate in duplicate comparison & PDF generation coalesces cleanly.
+                            spread_batch_id = batch_id or f"spread_{time.time_ns()}"
                             self.on_live_scan_page_added(
                                 left_path,
                                 is_visual_duplicate=is_visual_duplicate,
                                 suppress_popup=suppress_popup,
                                 defer_pdf=True,
                                 skip_auto_split=True,
+                                batch_id=spread_batch_id,
+                                batch_total=2,
+                                force_link_pairs=force_link_pairs,
                             )
                             self.on_live_scan_page_added(
                                 right_path,
                                 is_visual_duplicate=is_visual_duplicate,
-                                suppress_popup=True,
+                                suppress_popup=suppress_popup,
                                 defer_pdf=defer_pdf,
                                 skip_auto_split=True,
+                                batch_id=spread_batch_id,
+                                batch_total=2,
+                                force_link_pairs=force_link_pairs,
                             )
                             return
                 except Exception as e:
@@ -6910,11 +6957,59 @@ class OSMScannerView(QWidget):
             "pdf_path": getattr(self, "_live_session_pdf_path", "")
         })
 
+        # Cache visual fingerprint for strict cross-page duplicate detection at every stage
+        if not hasattr(self, "_live_dup_fingerprints"):
+            self._live_dup_fingerprints = {}
+        curr_fp = None
+        if image_path and CZURImageProcessor is not None:
+            curr_fp = self._live_dup_fingerprints.get(image_path)
+            if curr_fp is None:
+                img_fp_src = CZURImageProcessor._load_image_for_fingerprint(image_path)
+                if img_fp_src is not None:
+                    curr_fp = CZURImageProcessor.compute_frame_fingerprint(img_fp_src)
+                    self._live_dup_fingerprints[image_path] = curr_fp
+        if not is_visual_duplicate and curr_fp is not None:
+            for prev_i, prev_path in enumerate(self.live_booklet_images):
+                if prev_i == row:
+                    continue
+                prev_fp = self._live_dup_fingerprints.get(prev_path)
+                if prev_fp is None and prev_path:
+                    p_img = CZURImageProcessor._load_image_for_fingerprint(prev_path)
+                    if p_img is not None:
+                        prev_fp = CZURImageProcessor.compute_frame_fingerprint(p_img)
+                        self._live_dup_fingerprints[prev_path] = prev_fp
+                if prev_fp is not None:
+                    matched_vis, _ = CZURImageProcessor.are_fingerprints_duplicate(curr_fp, prev_fp)
+                    if matched_vis:
+                        is_visual_duplicate = True
+                        break
+
+        if batch_id and batch_total > 1:
+            if not hasattr(self, "_pending_live_batches"):
+                self._pending_live_batches = {}
+            b_state = self._pending_live_batches.setdefault(batch_id, {
+                "expected": batch_total,
+                "completed": 0,
+                "rows": [],
+                "results": [],
+                "suppress_popup": suppress_popup,
+                "force_link_pairs": list(force_link_pairs or []),
+            })
+            b_state["rows"].append(row)
+            if force_link_pairs:
+                b_state["force_link_pairs"] = list(force_link_pairs)
+
         # Visual Same-Page Duplicate Detection (always catch identical scans regardless of OCR mode or cover page)
         if is_visual_duplicate:
             exp_p = None if scan_idx <= skip_count else (scan_idx - skip_count)
             dup_status = "✖ Duplicate Scan: Same page scanned twice! (Identical to previous scan)"
-            dup_images = self._collect_duplicate_images_for_live_scan(row=row, det_page=None, is_visual=True, current_path=image_path)
+            dup_images = self._collect_duplicate_images_for_live_scan(
+                row=row,
+                det_page=None,
+                is_visual=True,
+                current_path=image_path,
+                force_link_pairs=force_link_pairs,
+            )
             data = {
                 "row": row,
                 "scan_idx": scan_idx,
@@ -6925,14 +7020,16 @@ class OSMScannerView(QWidget):
                 "status": dup_status,
                 "is_seq_valid": False,
                 "seq_error_type": "DUPLICATE",
-                "details": "This scan appears visually identical to the previous scan. Discard, recapture, or confirm.",
+                "details": "This scan duplicates an earlier scan in this booklet. Choose Duplicate Preview / Discard / Rescan.",
                 "is_skipped": False,
                 "candidate_bc": None,
                 "total_exp": total_exp,
                 "image_path": image_path,
                 "duplicate_images": dup_images,
-                "suppress_popup": suppress_popup,
-                "force_popup": not suppress_popup,
+                "suppress_popup": True if (batch_id and batch_total > 1) else suppress_popup,
+                "force_popup": False if (batch_id and batch_total > 1) else (not suppress_popup),
+                "batch_id": batch_id,
+                "batch_pending": bool(batch_id and batch_total > 1),
             }
             if not hasattr(self, "live_sequence_errors"):
                 self.live_sequence_errors = []
@@ -6954,12 +7051,15 @@ class OSMScannerView(QWidget):
             if not hasattr(self, "_live_page_data"):
                 self._live_page_data = {}
             self._live_page_data[scan_idx] = data
-            self.live_session_page_analyzed.emit(data)
 
-            win = self.window()
-            has_mw_handler = bool(win and hasattr(win, "_on_osm_page_analyzed"))
-            if not suppress_popup and not has_mw_handler and not getattr(self, "_suppress_dialogs", False):
-                QTimer.singleShot(100, lambda d=data: self.show_sequence_correction_dialog(d))
+            if batch_id and batch_total > 1:
+                self._record_live_batch_completion(batch_id, data)
+            else:
+                self.live_session_page_analyzed.emit(data)
+                win = self.window()
+                has_mw_handler = bool(win and hasattr(win, "_on_osm_page_analyzed"))
+                if not suppress_popup and not has_mw_handler and not getattr(self, "_suppress_dialogs", False):
+                    QTimer.singleShot(100, lambda d=data: self.show_sequence_correction_dialog(d))
             return
 
         # Check active Sequence OCR system mode ('on_scan' vs 'after_booklet' vs 'off')
@@ -7008,7 +7108,11 @@ class OSMScannerView(QWidget):
             if not hasattr(self, "_live_page_data"):
                 self._live_page_data = {}
             self._live_page_data[scan_idx] = data
-            self.live_session_page_analyzed.emit(data)
+            if batch_id and batch_total > 1:
+                data["batch_id"] = batch_id
+                self._record_live_batch_completion(batch_id, data)
+            else:
+                self.live_session_page_analyzed.emit(data)
 
             if scan_idx >= total_exp and getattr(self, "_live_session_active", False):
                 self.lbl_live_status.setText(f"[OK] <b>All {total_exp} pages scanned!</b> Finalizing PDF...")
@@ -7059,7 +7163,11 @@ class OSMScannerView(QWidget):
             if not hasattr(self, "_live_page_data"):
                 self._live_page_data = {}
             self._live_page_data[scan_idx] = data
-            self.live_session_page_analyzed.emit(data)
+            if batch_id and batch_total > 1:
+                data["batch_id"] = batch_id
+                self._record_live_batch_completion(batch_id, data)
+            else:
+                self.live_session_page_analyzed.emit(data)
 
             if scan_idx >= total_exp and getattr(self, "_live_session_active", False):
                 self.lbl_live_status.setText(f"<b>All {total_exp} pages scanned!</b> Checking booklet page sequence...")
@@ -7078,14 +7186,84 @@ class OSMScannerView(QWidget):
             previous_detected_pages=prev_pages
         )
         gen = getattr(self, "_live_booklet_generation", 0)
-        worker.page_analyzed.connect(lambda d, g=gen: self._on_live_page_analyzed(d, generation=g))
+        worker.page_analyzed.connect(lambda d, g=gen, bid=batch_id: self._on_live_page_analyzed(d, generation=g, batch_id=bid))
         if not hasattr(self, '_active_live_workers'):
             self._active_live_workers = []
         self._active_live_workers.append(worker)
         worker.finished.connect(lambda: self._active_live_workers.remove(worker) if worker in self._active_live_workers else None)
         worker.start()
 
-    def _on_live_page_analyzed(self, data: dict, generation: Optional[int] = None):
+    def _record_live_batch_completion(self, batch_id: str, data: dict):
+        """Coalesces multi-page Book spread analyses into one consolidated alert with all duplicate occurrences."""
+        pending = getattr(self, "_pending_live_batches", {})
+        b_state = pending.get(batch_id)
+        if not b_state:
+            self.live_session_page_analyzed.emit(data)
+            return
+        b_state["completed"] += 1
+        b_state["results"].append(data)
+
+        if b_state["completed"] < b_state["expected"]:
+            partial = dict(data)
+            partial["batch_pending"] = True
+            partial["suppress_popup"] = True
+            partial["force_popup"] = False
+            self.live_session_page_analyzed.emit(partial)
+            return
+
+        pending.pop(batch_id, None)
+        results = sorted(b_state.get("results", []), key=lambda x: int(x.get("scan_idx", 0)))
+        curr_rows = {int(r.get("row", -1)) for r in results if int(r.get("row", -1)) >= 0}
+        force_links = list(b_state.get("force_link_pairs", []) or [])
+        all_dups = self._collect_duplicate_images_for_live_scan(
+            row=-1,
+            det_page=None,
+            is_visual=True,
+            current_path="",
+            curr_rows=curr_rows,
+            force_link_pairs=force_links,
+        )
+        err_items = [r for r in results if not r.get("is_seq_valid", True) and r.get("seq_error_type")]
+        dup_items_in_err = [r for r in err_items if r.get("seq_error_type") == "DUPLICATE"]
+        primary = dup_items_in_err[0] if dup_items_in_err else (err_items[0] if err_items else (results[-1] if results else data))
+
+        merged = dict(primary)
+        merged["batch_pending"] = False
+        batch_suppress = bool(b_state.get("suppress_popup", False))
+        if all_dups and len(all_dups) >= 2:
+            merged["is_seq_valid"] = False
+            merged["seq_error_type"] = "DUPLICATE"
+            dup_groups = len({d.get("dup_group_id") for d in all_dups if d.get("dup_group_id") is not None})
+            merged["status"] = (
+                f"✖ Duplicate Scans Detected across {dup_groups} Page(s) ({len(all_dups)} Occurrences)"
+                if dup_groups > 1 else
+                f"✖ Duplicate Scan Detected ({len(all_dups)} Matching Images)"
+            )
+            merged["duplicate_images"] = all_dups
+            merged["suppress_popup"] = batch_suppress
+            merged["force_popup"] = not batch_suppress
+            # Ensure primary scan exists in live_sequence_errors for banner recovery
+            if not hasattr(self, "live_sequence_errors"):
+                self.live_sequence_errors = []
+            if not any(e.get("scan_idx") == merged.get("scan_idx") for e in self.live_sequence_errors):
+                self.live_sequence_errors.append(merged)
+        else:
+            merged["suppress_popup"] = batch_suppress
+
+        self.live_session_page_analyzed.emit(merged)
+        win = self.window()
+        has_mw_handler = bool(win and hasattr(win, "_on_osm_page_analyzed"))
+        should_local_popup = (
+            not merged.get("is_seq_valid", True)
+            and not batch_suppress
+            and not has_mw_handler
+            and not getattr(self, "_suppress_dialogs", False)
+            and (merged.get("seq_error_type") == "DUPLICATE" or getattr(self, "auto_popup_sequence_alert", False))
+        )
+        if should_local_popup:
+            QTimer.singleShot(100, lambda d=merged: self.show_sequence_correction_dialog(d))
+
+    def _on_live_page_analyzed(self, data: dict, generation: Optional[int] = None, batch_id: Optional[str] = None):
         if generation is not None and generation != getattr(self, "_live_booklet_generation", 0):
             return
         row = data["row"]
@@ -7127,13 +7305,25 @@ class OSMScannerView(QWidget):
         else:
             self.live_detected_pages[row] = None
 
-        if seq_error_type == "DUPLICATE" and not data.get("duplicate_images"):
-            data["duplicate_images"] = self._collect_duplicate_images_for_live_scan(
+        # Cache visual fingerprint for this analyzed image
+        img_p_analyzed = data.get("image_path", "")
+        if img_p_analyzed and CZURImageProcessor is not None:
+            if not hasattr(self, "_live_dup_fingerprints"):
+                self._live_dup_fingerprints = {}
+            if img_p_analyzed not in self._live_dup_fingerprints:
+                img_src = CZURImageProcessor._load_image_for_fingerprint(img_p_analyzed)
+                if img_src is not None:
+                    self._live_dup_fingerprints[img_p_analyzed] = CZURImageProcessor.compute_frame_fingerprint(img_src)
+
+        if seq_error_type == "DUPLICATE":
+            all_dups = self._collect_duplicate_images_for_live_scan(
                 row=row,
                 det_page=det_page,
-                is_visual=False,
-                current_path=data.get("image_path", ""),
+                is_visual=True,
+                current_path=img_p_analyzed,
             )
+            if all_dups:
+                data["duplicate_images"] = all_dups
 
         if not is_seq_valid and seq_error_type:
             if not hasattr(self, "live_sequence_errors"):
@@ -7142,11 +7332,20 @@ class OSMScannerView(QWidget):
             self.lbl_live_status.setText(
                 f"<span style='color: #ef4444; font-weight: bold;'>[!] Page {scan_idx} Sequence Error:</span> {status}"
             )
-            # Show correction popup only if explicitly enabled by user (otherwise keep On-The-Go scanning fast and non-blocking)
-            should_popup = getattr(self, "auto_popup_sequence_alert", False) or (
-                hasattr(self, "chk_auto_popup_alert") and self.chk_auto_popup_alert.isChecked()
+            # If duplicate dialog is already open, refresh its card grid live with newly detected occurrences
+            active_dlg = getattr(self, "_active_seq_correction_dialog", None)
+            if active_dlg is not None and getattr(self, "_correction_dialog_active", False) and seq_error_type == "DUPLICATE":
+                try:
+                    active_dlg.refresh_duplicate_images(data.get("duplicate_images"))
+                except Exception:
+                    pass
+            # Show correction popup only if explicitly enabled by user (or strict duplicate detection)
+            should_popup = (
+                seq_error_type == "DUPLICATE"
+                or getattr(self, "auto_popup_sequence_alert", False)
+                or (hasattr(self, "chk_auto_popup_alert") and self.chk_auto_popup_alert.isChecked())
             )
-            if should_popup and not getattr(self, "_suppress_dialogs", False):
+            if not batch_id and should_popup and not getattr(self, "_suppress_dialogs", False):
                 QTimer.singleShot(150, lambda d=data: self.show_sequence_correction_dialog(d))
         else:
             self.lbl_live_status.setText(
@@ -7175,8 +7374,11 @@ class OSMScannerView(QWidget):
             self._live_page_data = {}
         self._live_page_data[scan_idx] = data
 
-        # Notify MainWindow and other listeners of sequence analysis result
-        self.live_session_page_analyzed.emit(data)
+        if batch_id and batch_id in getattr(self, "_pending_live_batches", {}):
+            data["batch_id"] = batch_id
+            self._record_live_batch_completion(batch_id, data)
+        else:
+            self.live_session_page_analyzed.emit(data)
 
         if scan_idx >= total_exp and getattr(self, "_live_session_active", False):
             # Auto-notify that all pages are in; prompt completion dialog
@@ -7298,63 +7500,92 @@ class OSMScannerView(QWidget):
         det_page: Optional[int],
         is_visual: bool,
         current_path: str = "",
+        curr_rows: Optional[set] = None,
+        force_link_pairs: Optional[List[Tuple[int, int]]] = None,
     ) -> list:
-        """Collects all prior duplicate scans (visual or matching page number) plus current scan."""
+        """Collects ALL original & duplicate occurrences across EVERY duplicated page in the live booklet."""
         images = list(getattr(self, "live_booklet_images", []) or [])
-        curr_path = current_path or (images[row] if 0 <= row < len(images) else "")
-        matched_indices = []
+        if not images:
+            return []
+        tpl = self._get_active_template_config() if hasattr(self, "_get_active_template_config") else {}
+        skip_count = int((tpl or {}).get("skip_pages", 1) or 0)
+        detected = list(getattr(self, "live_detected_pages", []) or [])
+        fp_cache = getattr(self, "_live_dup_fingerprints", {})
+        self._live_dup_fingerprints = fp_cache
 
-        if det_page is not None:
-            detected = list(getattr(self, "live_detected_pages", []) or [])
-            for idx_p, p_val in enumerate(detected):
-                if idx_p != row and p_val == det_page and 0 <= idx_p < len(images):
-                    matched_indices.append(idx_p)
+        active_curr_rows = set(curr_rows or set())
+        if row is not None and 0 <= row < len(images):
+            active_curr_rows.add(row)
 
-        if is_visual and images:
-            if row > 0 and (row - 1) < len(images):
-                matched_indices.append(row - 1)
-            if curr_path and os.path.exists(curr_path):
-                try:
-                    import cv2
-                    from czur_app.czur_image_processor import CZURImageProcessor
-                    curr_img = cv2.imread(curr_path)
-                    if curr_img is not None:
-                        fp_cache = getattr(self, "_live_dup_fingerprints", {})
-                        self._live_dup_fingerprints = fp_cache
-                        for idx_p in range(min(row, len(images))):
-                            if idx_p in matched_indices:
-                                continue
-                            p_src = images[idx_p]
-                            fp = fp_cache.get(p_src)
-                            if fp is None and p_src and os.path.exists(p_src):
-                                fp = CZURImageProcessor.compute_frame_fingerprint(cv2.imread(p_src))
-                                fp_cache[p_src] = fp
-                            if fp is not None:
-                                is_match, _ = CZURImageProcessor.is_duplicate_scan_frame(curr_img, fp)
-                                if is_match:
-                                    matched_indices.append(idx_p)
-                except Exception:
-                    pass
-
-        matched_indices = sorted(set(matched_indices))
-        dup_items = []
-        for pos, idx_p in enumerate(matched_indices):
-            p_path = images[idx_p] if 0 <= idx_p < len(images) else ""
-            if p_path:
-                dup_items.append({
-                    "scan_idx": idx_p + 1,
-                    "image_path": p_path,
-                    "label": f"Scan #{idx_p + 1} ({'Original' if pos == 0 else 'Duplicate'})",
-                    "is_current": False,
-                })
-        if curr_path:
-            dup_items.append({
-                "scan_idx": row + 1,
-                "image_path": curr_path,
-                "label": f"Scan #{row + 1} (Current Duplicate)",
-                "is_current": True,
+        records = []
+        for i, p_path in enumerate(images):
+            s_idx = i + 1
+            d_p = detected[i] if i < len(detected) else None
+            if i == row and det_page is not None:
+                d_p = det_page
+            records.append({
+                "scan_idx": s_idx,
+                "image_path": current_path if (i == row and current_path) else p_path,
+                "fingerprint": fp_cache.get(p_path),
+                "detected_page": d_p,
+                "is_cover": (s_idx <= skip_count),
+                "is_current": (i in active_curr_rows),
             })
-        return dup_items
+
+        links = list(force_link_pairs or [])
+        from czur_app.czur_image_processor import CZURImageProcessor
+        entries = CZURImageProcessor.collect_all_duplicate_entries(records, force_link_pairs=links)
+
+        # Persist cached fingerprints back
+        for rec in records:
+            if rec.get("fingerprint") is not None and rec.get("image_path"):
+                fp_cache[rec["image_path"]] = rec["fingerprint"]
+        return entries
+
+    def _delete_live_preview_from_dialog(self, entry: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+        """Deletes one specific preview occurrence from Combine Preview and returns remaining duplicates."""
+        s_idx = entry.get("scan_idx")
+        target_path = str(entry.get("image_path") or "").strip()
+        row_to_remove = None
+        if isinstance(s_idx, int) and 1 <= s_idx <= len(self.live_booklet_images):
+            row_to_remove = s_idx - 1
+        elif target_path:
+            norm_t = os.path.normcase(os.path.abspath(target_path))
+            for idx_i, p_i in enumerate(self.live_booklet_images):
+                if p_i and os.path.normcase(os.path.abspath(p_i)) == norm_t:
+                    row_to_remove = idx_i
+                    break
+        if row_to_remove is not None:
+            self._remove_live_page(row_to_remove + 1, for_rescan=False, sync_doc_manager=True)
+            win = self.window()
+            if win and hasattr(win, "gallery_view") and win.gallery_view:
+                win.gallery_view.refresh_gallery(select_last=True, incremental=False)
+            if win and hasattr(win, "refresh_sidebar_pages"):
+                win.refresh_sidebar_pages(select_last=True, incremental=False)
+            if win and hasattr(win, "_sync_inline_preview_after_pages_changed"):
+                win._sync_inline_preview_after_pages_changed()
+        return self._collect_duplicate_images_for_live_scan(row=-1, det_page=None, is_visual=True)
+
+    def discard_pages_batch(self, scan_indices: List[int], for_rescan: bool = False, sync_doc_manager: bool = True):
+        """Discards multiple duplicate scan indices (sorted descending) cleanly and updates PDF/rescan slot."""
+        unique_desc = sorted({int(i) for i in (scan_indices or []) if isinstance(i, int) and i >= 1}, reverse=True)
+        if not unique_desc:
+            return
+        lowest_idx = min(unique_desc)
+        for idx_s in unique_desc:
+            if 1 <= idx_s <= len(self.live_booklet_images):
+                self._remove_live_page(idx_s, for_rescan=for_rescan, sync_doc_manager=sync_doc_manager)
+        win = self.window()
+        if win:
+            if for_rescan:
+                win._pending_rescan_insert_idx = max(0, min(lowest_idx - 1, len(self.live_booklet_images)))
+                win._pending_rescan_page_num = lowest_idx
+            if hasattr(win, "gallery_view") and win.gallery_view:
+                win.gallery_view.refresh_gallery(select_last=True, incremental=False)
+            if hasattr(win, "refresh_sidebar_pages"):
+                win.refresh_sidebar_pages(select_last=True, incremental=False)
+            if hasattr(win, "_sync_inline_preview_after_pages_changed"):
+                win._sync_inline_preview_after_pages_changed()
 
     def show_sequence_correction_dialog(self, data: dict, parent: Optional[QWidget] = None):
         """Displays interactive sequence correction dialog with document image for manual verification."""
@@ -7369,6 +7600,18 @@ class OSMScannerView(QWidget):
             tpl = self._get_active_template_config()
             pno_roi = tpl.get("page_no_position")
             r_pno_roi = tpl.get("right_page_no_position")
+
+            row = int(data.get("row", max(0, data.get("scan_idx", 1) - 1)))
+            dup_images = self._collect_duplicate_images_for_live_scan(
+                row=row,
+                det_page=data.get("det_page"),
+                is_visual=True,
+                current_path=data.get("image_path", ""),
+            )
+            if not dup_images:
+                dup_images = data.get("duplicate_images")
+            else:
+                data["duplicate_images"] = dup_images
 
             dialog_parent = parent or self.window() or self
             dlg = SequenceCorrectionDialog(
@@ -7385,11 +7628,14 @@ class OSMScannerView(QWidget):
                 right_page_no_roi=r_pno_roi,
                 template_config=tpl,
                 parent=dialog_parent,
-                duplicate_images=data.get("duplicate_images"),
+                duplicate_images=dup_images,
+                on_delete_preview_callback=self._delete_live_preview_from_dialog,
             )
+            self._active_seq_correction_dialog = dlg
             res = dlg.exec()
             if res == QDialog.DialogCode.Accepted:
                 scan_idx = data.get("scan_idx", 1)
+                is_dup_action = (data.get("seq_error_type") == "DUPLICATE" or dlg.is_duplicate_comparison)
                 if dlg.result_action == "CORRECT":
                     self.apply_manual_page_correction(scan_idx, dlg.corrected_page_number)
                 elif dlg.result_action == "SPLIT":
@@ -7397,9 +7643,19 @@ class OSMScannerView(QWidget):
                 elif dlg.result_action == "CORRECT_SPREAD":
                     self.apply_manual_spread_correction(scan_idx, dlg.split_left_page, dlg.split_right_page)
                 elif dlg.result_action == "RESCAN":
-                    self.discard_and_rescan_page(scan_idx)
+                    if is_dup_action:
+                        self.discard_pages_batch(dlg.get_discard_duplicate_indices(), for_rescan=True)
+                    else:
+                        self.discard_and_rescan_page(scan_idx)
                 elif dlg.result_action == "DISCARD":
-                    self.discard_page(scan_idx)
+                    if is_dup_action:
+                        self.discard_pages_batch(dlg.get_discard_duplicate_indices(), for_rescan=False)
+                    else:
+                        self.discard_page(scan_idx)
+                elif dlg.result_action == "RESOLVED_BY_DELETE":
+                    self.lbl_live_status.setText(
+                        "<span style='color: #22c55e; font-weight: bold;'>[OK] Duplicate preview removed — no duplicate pages remaining.</span>"
+                    )
                 elif dlg.result_action == "RECAPTURE":
                     if hasattr(dlg, "recaptured_image_path") and dlg.recaptured_image_path:
                         self.replace_booklet_page(scan_idx, dlg.recaptured_image_path)
@@ -7410,6 +7666,7 @@ class OSMScannerView(QWidget):
                 elif dlg.result_action == "IGNORE":
                     self.accept_page_warning(scan_idx)
         finally:
+            self._active_seq_correction_dialog = None
             self._correction_dialog_active = False
 
     def apply_manual_page_correction(self, scan_idx: int, corrected_page: int):
@@ -8161,6 +8418,37 @@ class OSMScannerView(QWidget):
             if show_dialog:
                 QMessageBox.warning(self, "No Pages", "No scanned pages in current booklet.")
             return
+
+        # Strict duplicate check across ALL pages before any compilation/finalization
+        if show_dialog and not getattr(self, "_suppress_dialogs", False):
+            remaining_dups = self._collect_duplicate_images_for_live_scan(
+                row=-1, det_page=None, is_visual=True
+            )
+            if remaining_dups and len(remaining_dups) >= 2:
+                first_dup = next((d for d in remaining_dups if d.get("is_duplicate")), remaining_dups[-1])
+                dup_groups = len({d.get("dup_group_id") for d in remaining_dups if d.get("dup_group_id") is not None})
+                dup_payload = {
+                    "row": max(0, int(first_dup.get("scan_idx", 1)) - 1),
+                    "scan_idx": int(first_dup.get("scan_idx", 1)),
+                    "det_page": first_dup.get("detected_page"),
+                    "exp_page": first_dup.get("scan_idx"),
+                    "raw_text": "[Duplicate Check]",
+                    "conf": 1.0,
+                    "status": (
+                        f"✖ Duplicate Pages Detected ({dup_groups} Page(s), {len(remaining_dups)} Occurrences) — "
+                        "Resolve before finalizing PDF"
+                    ),
+                    "is_seq_valid": False,
+                    "seq_error_type": "DUPLICATE",
+                    "total_exp": len(self.live_booklet_images),
+                    "image_path": first_dup.get("image_path", ""),
+                    "duplicate_images": remaining_dups,
+                }
+                self.show_sequence_correction_dialog(dup_payload)
+                # Abort compilation if duplicates still exist after user interaction
+                post_dups = self._collect_duplicate_images_for_live_scan(row=-1, det_page=None, is_visual=True)
+                if post_dups and len(post_dups) >= 2:
+                    return False
 
         # If manually requested and not auto_finalize, prompt completion & correction dialog first
         if not auto_finalize and show_dialog and not getattr(self, "_suppress_dialogs", False):

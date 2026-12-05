@@ -263,8 +263,10 @@ class PostScanningCorrectionDialog(QDialog):
 
             # Classify category
             if err and (err.get("status") or err.get("error")):
-                category = "MISMATCH"
-                desc = err.get("status") or str(err.get("error"))
+                err_type = str(err.get("seq_error_type") or "").upper()
+                err_desc = err.get("status") or str(err.get("error"))
+                category = "DUPLICATE" if (err_type == "DUPLICATE" or "duplicate" in err_desc.lower()) else "MISMATCH"
+                desc = err_desc
             elif is_cover:
                 category = "VALID"
                 desc = "Cover Page (Skipped)"

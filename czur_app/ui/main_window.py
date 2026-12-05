@@ -1790,13 +1790,18 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
-            # Automatic Popup with Image for Sequence Correction
+            # Automatic Popup with Image for Sequence Correction (skip partial spread alerts until batch finishes)
             enable_corr = True
             if hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_manual_correction"):
                 enable_corr = self.osm_view.chk_enable_manual_correction.isChecked()
-            if data.get("force_popup"):
+            if data.get("force_popup") or seq_error_type == "DUPLICATE":
                 enable_corr = True
-            if enable_corr and not data.get("suppress_popup") and hasattr(self, "osm_view"):
+            if (
+                enable_corr
+                and not data.get("batch_pending")
+                and not data.get("suppress_popup")
+                and hasattr(self, "osm_view")
+            ):
                 from PyQt6.QtCore import QTimer
                 QTimer.singleShot(100, lambda d=data: self.osm_view.show_sequence_correction_dialog(d, parent=self))
         elif det_page is not None and is_seq_valid:
@@ -2857,16 +2862,56 @@ class MainWindow(QMainWindow):
             self.trigger_capture(show_popup=False)
 
     def _clear_last_scan_fingerprint(self):
-        """Resets cached frame fingerprint so a deleted/discarded page or new session can scan freely."""
+        """Resets cached immediate frame fingerprint and prunes dead page entries."""
         self._last_scanned_frame_fingerprint = None
+        pages = list(getattr(self.doc_manager, "pages", []) or [])
+        if not pages:
+            self._full_frame_history = []
+        elif hasattr(self, "_full_frame_history"):
+            active_set = set(pages)
+            self._full_frame_history = [
+                entry for entry in self._full_frame_history
+                if any(pg in active_set for pg in entry.get("pages", []))
+            ]
+
+    def _find_matching_full_frame_entries(self, frame) -> List[Dict[str, Any]]:
+        """Returns earlier active capture batches whose raw frame visually matches frame."""
+        if frame is None:
+            return []
+        pages = list(getattr(self.doc_manager, "pages", []) or [])
+        has_live = hasattr(self, "osm_view") and bool(getattr(self.osm_view, "live_booklet_images", []))
+        if not pages and not has_live:
+            self._last_scanned_frame_fingerprint = None
+            self._full_frame_history = []
+            return []
+
+        active_set = set(pages)
+        history = list(getattr(self, "_full_frame_history", []) or [])
+        kept_history = []
+        matches = []
+        curr_fp = CZURImageProcessor.compute_frame_fingerprint(frame)
+        if curr_fp is None:
+            return []
+        for entry in history:
+            entry_pages = [pg for pg in entry.get("pages", []) if pg in active_set]
+            if not entry_pages:
+                continue
+            cleaned = {"fp": entry.get("fp"), "pages": entry_pages}
+            kept_history.append(cleaned)
+            fp = cleaned.get("fp")
+            if fp is not None:
+                is_match, _ = CZURImageProcessor.are_fingerprints_duplicate(curr_fp, fp)
+                if is_match:
+                    matches.append(cleaned)
+        self._full_frame_history = kept_history
+        return matches
 
     def _is_duplicate_scan(self, frame) -> bool:
         """
-        Checks if frame visually matches the immediately preceding scanned page.
-        Returns True when the same untouched page is scanned twice in a row.
+        Strictly checks whether frame visually matches ANY previously scanned active page
+        (adjacent or earlier in the session/booklet).
         """
-        prev_fp = getattr(self, "_last_scanned_frame_fingerprint", None)
-        if prev_fp is None or frame is None:
+        if frame is None:
             return False
 
         has_existing = bool(getattr(self.doc_manager, "pages", [])) or (
@@ -2874,10 +2919,88 @@ class MainWindow(QMainWindow):
         )
         if not has_existing:
             self._last_scanned_frame_fingerprint = None
+            self._full_frame_history = []
             return False
 
-        is_dup, _ = CZURImageProcessor.is_duplicate_scan_frame(frame, prev_fp)
-        return is_dup
+        prev_fp = getattr(self, "_last_scanned_frame_fingerprint", None)
+        if prev_fp is not None:
+            is_dup, _ = CZURImageProcessor.is_duplicate_scan_frame(frame, prev_fp)
+            if is_dup:
+                return True
+
+        return bool(self._find_matching_full_frame_entries(frame))
+
+    def _check_and_record_capture_duplicates(
+        self,
+        new_pages: List[Any],
+        capture_frame=None,
+        pre_full_matches: Optional[List[Dict[str, Any]]] = None,
+        is_pre_dup: bool = False,
+    ) -> Tuple[bool, List[Tuple[Any, Any]], set]:
+        """
+        Records fingerprints for newly captured single or split pages and strictly checks
+        for visual duplicates across ALL existing pages in the document/booklet.
+        Returns (is_any_dup, matched_page_pairs, dup_page_set).
+        """
+        if not new_pages:
+            return bool(is_pre_dup), [], set()
+
+        all_pages = list(getattr(self.doc_manager, "pages", []) or [])
+        new_set = set(new_pages)
+        prior_pages = [pg for pg in all_pages if pg not in new_set]
+
+        # Record full raw capture frame mapped to its generated page(s)
+        if capture_frame is not None:
+            full_fp = CZURImageProcessor.compute_frame_fingerprint(capture_frame)
+            if full_fp is not None:
+                if not hasattr(self, "_full_frame_history"):
+                    self._full_frame_history = []
+                self._full_frame_history.append({"fp": full_fp, "pages": list(new_pages)})
+
+        # Pair split/single pages from any matching prior full-frame captures (e.g., Book mode Page 2 & 3)
+        matched_pairs: List[Tuple[Any, Any]] = []
+        dup_pages_found = set()
+        for entry in (pre_full_matches or []):
+            orig_pages = [pg for pg in entry.get("pages", []) if pg in prior_pages]
+            if len(orig_pages) == len(new_pages):
+                for orig_pg, new_pg in zip(orig_pages, new_pages):
+                    matched_pairs.append((orig_pg, new_pg))
+                    dup_pages_found.add(new_pg)
+
+        # Ensure per-page visual fingerprints are cached on every page & compare all new pages vs all prior pages
+        for pg in all_pages:
+            if getattr(pg, "_dup_fingerprint", None) is None:
+                p_src = getattr(pg, "processed_path", None) or getattr(pg, "raw_path", "")
+                p_img = CZURImageProcessor._load_image_for_fingerprint(p_src)
+                if p_img is not None:
+                    pg._dup_fingerprint = CZURImageProcessor.compute_frame_fingerprint(p_img)
+
+        for new_pg in new_pages:
+            fp_new = getattr(new_pg, "_dup_fingerprint", None)
+            if fp_new is None:
+                continue
+            for prior_pg in prior_pages:
+                fp_prior = getattr(prior_pg, "_dup_fingerprint", None)
+                if fp_prior is None:
+                    continue
+                is_match, _ = CZURImageProcessor.are_fingerprints_duplicate(fp_new, fp_prior)
+                if is_match:
+                    matched_pairs.append((prior_pg, new_pg))
+                    dup_pages_found.add(new_pg)
+
+        # Fallback link if pre-scan guard fired on immediate predecessor without pair match
+        if is_pre_dup and not matched_pairs and prior_pages:
+            if len(prior_pages) >= len(new_pages):
+                tail_prior = prior_pages[-len(new_pages):]
+                for orig_pg, new_pg in zip(tail_prior, new_pages):
+                    matched_pairs.append((orig_pg, new_pg))
+                    dup_pages_found.add(new_pg)
+            else:
+                matched_pairs.append((prior_pages[-1], new_pages[0]))
+                dup_pages_found.add(new_pages[0])
+
+        is_any_dup = bool(is_pre_dup or dup_pages_found)
+        return is_any_dup, matched_pairs, dup_pages_found
 
     def _notify_duplicate_detected(self):
         """Updates status bar and plays audible warning alert when a duplicate scan occurs."""
@@ -2890,82 +3013,108 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-    def _collect_duplicate_images(self, added_pages: List[Any]) -> List[Dict[str, Any]]:
-        """Collects all earlier scans matching the current duplicate capture plus the current scan."""
+    def _collect_duplicate_images(
+        self,
+        added_pages: List[Any],
+        matched_page_pairs: Optional[List[Tuple[Any, Any]]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Collects ALL original & duplicate occurrences across ALL duplicated pages."""
         all_pages = list(getattr(self.doc_manager, "pages", []) or [])
-        n_added = len(added_pages)
-        prior_pages = all_pages[:-n_added] if n_added and len(all_pages) >= n_added else []
-        first_page = added_pages[0]
-        curr_path = getattr(first_page, "processed_path", None) or getattr(first_page, "raw_path", "")
-        curr_idx = len(all_pages)
+        if not all_pages:
+            return []
 
-        curr_frame = getattr(self, "last_frame_raw", None)
-        if curr_frame is None and curr_path and os.path.exists(curr_path):
+        added_set = set(added_pages or [])
+        page_to_idx = {pg: idx for idx, pg in enumerate(all_pages)}
+
+        live_det = []
+        skip_count = 0
+        if hasattr(self, "osm_view") and self.osm_view is not None:
+            live_det = list(getattr(self.osm_view, "live_detected_pages", []) or [])
             try:
-                import cv2
-                curr_frame = cv2.imread(curr_path)
+                tpl = self.osm_view._get_active_template_config()
+                skip_count = int((tpl or {}).get("skip_pages", 0) or 0)
             except Exception:
-                curr_frame = None
+                skip_count = 0
 
-        matched_prior_indices = []
-        if prior_pages:
-            # Always include immediate predecessor when duplicate guard fired against prev_fp
-            matched_prior_indices.append(len(prior_pages) - 1)
-            if curr_frame is not None:
-                try:
-                    import cv2
-                    for idx_p in range(len(prior_pages) - 1):
-                        pg = prior_pages[idx_p]
-                        fp = getattr(pg, "_dup_fingerprint", None)
-                        if fp is None:
-                            p_src = getattr(pg, "raw_path", None) or getattr(pg, "processed_path", "")
-                            if p_src and os.path.exists(p_src):
-                                p_img = cv2.imread(p_src)
-                                fp = CZURImageProcessor.compute_frame_fingerprint(p_img)
-                                pg._dup_fingerprint = fp
-                        if fp is not None:
-                            is_match, _ = CZURImageProcessor.is_duplicate_scan_frame(curr_frame, fp)
-                            if is_match:
-                                matched_prior_indices.append(idx_p)
-                except Exception:
-                    pass
-
-        matched_prior_indices = sorted(set(matched_prior_indices))
-        dup_items: List[Dict[str, Any]] = []
-        for pos, idx_p in enumerate(matched_prior_indices):
-            pg = prior_pages[idx_p]
+        records = []
+        for idx, pg in enumerate(all_pages):
             p_path = getattr(pg, "processed_path", None) or getattr(pg, "raw_path", "")
-            if p_path:
-                dup_items.append({
-                    "scan_idx": idx_p + 1,
-                    "image_path": p_path,
-                    "label": f"Scan #{idx_p + 1} ({'Original' if pos == 0 else 'Duplicate'})",
-                    "is_current": False,
-                })
-        if curr_path:
-            dup_items.append({
-                "scan_idx": curr_idx,
-                "image_path": curr_path,
-                "label": f"Scan #{curr_idx} (Current Duplicate)",
-                "is_current": True,
+            fp = getattr(pg, "_dup_fingerprint", None)
+            det_p = live_det[idx] if idx < len(live_det) else None
+            records.append({
+                "scan_idx": idx + 1,
+                "image_path": p_path,
+                "fingerprint": fp,
+                "detected_page": det_p,
+                "is_cover": ((idx + 1) <= skip_count),
+                "is_current": (pg in added_set),
             })
-        return dup_items
 
-    def _open_duplicate_correction_dialog(self, added_pages: List[Any]):
-        """Opens SequenceCorrectionDialog in Standard Scanning when the same page is scanned twice."""
-        if not added_pages:
+        force_links: List[Tuple[int, int]] = []
+        for orig_pg, curr_pg in (matched_page_pairs or []):
+            ia = page_to_idx.get(orig_pg)
+            ib = page_to_idx.get(curr_pg)
+            if ia is not None and ib is not None and ia != ib:
+                force_links.append((ia, ib))
+
+        entries = CZURImageProcessor.collect_all_duplicate_entries(records, force_link_pairs=force_links)
+        for pg, rec in zip(all_pages, records):
+            if rec.get("fingerprint") is not None:
+                pg._dup_fingerprint = rec["fingerprint"]
+        return entries
+
+    def _delete_standard_preview_from_dialog(self, entry: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+        """Removes one exact preview card chosen by right-click delete in Standard Scanning mode."""
+        s_idx = entry.get("scan_idx")
+        target_path = str(entry.get("image_path") or "").strip()
+        del_idx = None
+        if isinstance(s_idx, int) and 1 <= s_idx <= len(self.doc_manager.pages):
+            del_idx = s_idx - 1
+        elif target_path:
+            norm_t = os.path.normcase(os.path.abspath(target_path))
+            for i, pg in enumerate(self.doc_manager.pages):
+                p_path = getattr(pg, "processed_path", None) or getattr(pg, "raw_path", "")
+                if p_path and os.path.normcase(os.path.abspath(p_path)) == norm_t:
+                    del_idx = i
+                    break
+        if del_idx is not None and 0 <= del_idx < len(self.doc_manager.pages):
+            self.doc_manager.delete_page(del_idx)
+            self._clear_last_scan_fingerprint()
+            if hasattr(self, "gallery_view") and self.gallery_view:
+                self.gallery_view.refresh_gallery(select_last=True, incremental=False)
+            self.refresh_sidebar_pages(select_last=True, incremental=False)
+            self._sync_inline_preview_after_pages_changed()
+        return self._collect_duplicate_images([])
+
+    def _open_duplicate_correction_dialog(
+        self,
+        added_pages: List[Any],
+        matched_page_pairs: Optional[List[Tuple[Any, Any]]] = None,
+    ):
+        """Opens SequenceCorrectionDialog in Standard Scanning with all duplicate occurrences across all pages."""
+        all_pages = list(getattr(self.doc_manager, "pages", []) or [])
+        if not added_pages and not all_pages:
             return
         from .sequence_correction_dialog import SequenceCorrectionDialog
 
-        first_page = added_pages[0]
-        img_path = getattr(first_page, "processed_path", None) or getattr(first_page, "raw_path", "")
-        scan_idx = len(self.doc_manager.pages)
+        dup_images = self._collect_duplicate_images(added_pages, matched_page_pairs=matched_page_pairs)
+        if not added_pages and len(dup_images) < 2:
+            return
+
+        ref_page = added_pages[0] if added_pages else all_pages[-1]
+        img_path = getattr(ref_page, "processed_path", None) or getattr(ref_page, "raw_path", "")
+        scan_idx = len(all_pages)
         tpl = (
             self.osm_view._get_active_template_config()
             if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config")
             else {}
         )
-        dup_images = self._collect_duplicate_images(added_pages)
+        dup_groups = len({d.get("dup_group_id") for d in dup_images if d.get("dup_group_id") is not None})
+        status_text = (
+            f"✖ Duplicate Scan: {dup_groups} Page(s) Duplicated ({len(dup_images)} Matching Images)"
+            if dup_groups > 1 else
+            "✖ Duplicate Scan: Same page scanned twice! (Identical to previous scan)"
+        )
         dlg = SequenceCorrectionDialog(
             image_path=img_path,
             scan_idx=scan_idx,
@@ -2974,30 +3123,48 @@ class MainWindow(QMainWindow):
             detected_page=None,
             raw_text="[Visual Duplicate Detected]",
             confidence=1.0,
-            status="✖ Duplicate Scan: Same page scanned twice! (Identical to previous scan)",
+            status=status_text,
             seq_error_type="DUPLICATE",
             page_no_roi=tpl.get("page_no_position") if tpl else None,
             right_page_no_roi=tpl.get("right_page_no_position") if tpl else None,
             template_config=tpl,
             parent=self,
             duplicate_images=dup_images,
+            on_delete_preview_callback=self._delete_standard_preview_from_dialog,
         )
         res = dlg.exec()
         if res == QDialog.DialogCode.Accepted and dlg.result_action in ("DISCARD", "RESCAN", "RECAPTURE"):
-            # Remove all pages created by this duplicate capture in reverse order
-            for pg in reversed(added_pages):
-                if pg in self.doc_manager.pages:
-                    idx = self.doc_manager.pages.index(pg)
-                    self.doc_manager.delete_page(idx)
+            # Discard ALL duplicate instances across every duplicated page
+            discard_indices = dlg.get_discard_duplicate_indices() if dlg.is_duplicate_comparison else []
+            removed_any = False
+            lowest_removed_idx = None
+            for s_idx in discard_indices:
+                row_del = s_idx - 1
+                if 0 <= row_del < len(self.doc_manager.pages):
+                    self.doc_manager.delete_page(row_del)
+                    removed_any = True
+                    lowest_removed_idx = row_del if lowest_removed_idx is None else min(lowest_removed_idx, row_del)
+            # Also ensure any remaining ungrouped added_pages are cleaned up if nothing was marked via metadata
+            if not removed_any:
+                for pg in reversed(added_pages or []):
+                    if pg in self.doc_manager.pages:
+                        idx = self.doc_manager.pages.index(pg)
+                        self.doc_manager.delete_page(idx)
+                        lowest_removed_idx = idx if lowest_removed_idx is None else min(lowest_removed_idx, idx)
+
             self._clear_last_scan_fingerprint()
+            if dlg.result_action in ("RESCAN", "RECAPTURE") and lowest_removed_idx is not None:
+                self._pending_rescan_insert_idx = max(0, min(lowest_removed_idx, len(self.doc_manager.pages)))
             if hasattr(self, "gallery_view") and self.gallery_view:
                 self.gallery_view.refresh_gallery(select_last=True, incremental=False)
             self.refresh_sidebar_pages(select_last=True, incremental=False)
             self._sync_inline_preview_after_pages_changed()
             if dlg.result_action == "DISCARD":
-                self.status_bar.showMessage("Duplicate scan discarded.", 5000)
+                self.status_bar.showMessage("All duplicate scan instances discarded.", 5000)
             else:
-                self.status_bar.showMessage("Duplicate scan discarded. Place the correct page and press SCAN (Space).", 6000)
+                self.status_bar.showMessage("All duplicate scan instances discarded. Place the correct page and press SCAN (Space).", 6000)
+        elif res == QDialog.DialogCode.Accepted and dlg.result_action == "RESOLVED_BY_DELETE":
+            self.status_bar.showMessage("Duplicate preview deleted — zero duplicate pages remaining.", 5000)
 
     def _dispatch_captured_pages(
         self,
@@ -3005,6 +3172,8 @@ class MainWindow(QMainWindow):
         is_dup: bool,
         show_popup: bool = True,
         single_page_override_path: Optional[str] = None,
+        matched_page_pairs: Optional[List[Tuple[Any, Any]]] = None,
+        dup_page_set: Optional[set] = None,
     ):
         """Routes newly captured pages to OSM live session or Standard Scanning and opens correction popup on duplicates."""
         if is_dup:
@@ -3034,23 +3203,39 @@ class MainWindow(QMainWindow):
                         f"Configuration check failed during scan:\n{cfg_err}\n\nPlease check project configuration."
                     )
             else:
+                all_pages = list(getattr(self.doc_manager, "pages", []) or [])
+                page_to_row = {pg: idx for idx, pg in enumerate(all_pages)}
+                live_links: List[Tuple[int, int]] = []
+                for orig_pg, curr_pg in (matched_page_pairs or []):
+                    ra = page_to_row.get(orig_pg)
+                    rb = page_to_row.get(curr_pg)
+                    if ra is not None and rb is not None and ra != rb:
+                        live_links.append((ra, rb))
+
                 if single_page_override_path and len(new_pages) <= 1:
                     self.osm_view.on_live_scan_page_added(
                         single_page_override_path,
                         is_visual_duplicate=is_dup,
                         suppress_popup=not show_popup,
                         insert_at_idx=pending_insert_idx,
+                        force_link_pairs=live_links,
                     )
                 else:
                     already_split = len(new_pages) > 1
+                    batch_id = f"cap_{time.time_ns()}" if already_split else None
+                    batch_total = len(new_pages) if already_split else 1
                     for idx_p, p in enumerate(new_pages):
+                        p_is_dup = bool((dup_page_set and p in dup_page_set) or is_dup)
                         self.osm_view.on_live_scan_page_added(
                             p.processed_path or p.raw_path,
-                            is_visual_duplicate=is_dup,
-                            suppress_popup=(idx_p > 0 or not show_popup),
+                            is_visual_duplicate=p_is_dup,
+                            suppress_popup=not show_popup,
                             defer_pdf=(idx_p < len(new_pages) - 1),
                             skip_auto_split=already_split,
                             insert_at_idx=(pending_insert_idx + idx_p) if pending_insert_idx is not None else None,
+                            batch_id=batch_id,
+                            batch_total=batch_total,
+                            force_link_pairs=live_links,
                         )
 
         use_incremental = (pending_insert_idx is None)
@@ -3066,7 +3251,7 @@ class MainWindow(QMainWindow):
                     self.sidebar_page_list.scrollToItem(it)
 
         if is_dup and show_popup and not live_active and new_pages:
-            self._open_duplicate_correction_dialog(new_pages)
+            self._open_duplicate_correction_dialog(new_pages, matched_page_pairs=matched_page_pairs)
 
     def trigger_capture(self, _checked: bool = False, show_popup: bool = True):
         """Execute capture of current document frame with illumination checking and template auto-rotation."""
@@ -3138,7 +3323,8 @@ class MainWindow(QMainWindow):
                 )
             return
 
-        # Check if scanning the exact same untouched page twice in a row
+        # Check if scanning a previously captured page/spread (adjacent or earlier)
+        pre_full_matches = self._find_matching_full_frame_entries(capture_frame)
         is_dup = self._is_duplicate_scan(capture_frame)
 
         self.is_capturing = True
@@ -3191,13 +3377,25 @@ class MainWindow(QMainWindow):
             # Audio confirmation beep AFTER photo is clicked & saved
             self.play_scan_beep()
 
-            # Update detector with last captured frame & record fingerprint for duplicate guard
+            # Update detector with last captured frame & record fingerprints for strict duplicate guard
             if self.last_frame_raw is not None:
                 if hasattr(self, "page_turn_detector"):
                     self.page_turn_detector.set_last_captured_frame(self.last_frame_raw)
             self._last_scanned_frame_fingerprint = CZURImageProcessor.compute_frame_fingerprint(capture_frame)
+            is_dup, matched_pairs, dup_page_set = self._check_and_record_capture_duplicates(
+                new_pages,
+                capture_frame=capture_frame,
+                pre_full_matches=pre_full_matches,
+                is_pre_dup=is_dup,
+            )
 
-            self._dispatch_captured_pages(new_pages, is_dup=is_dup, show_popup=show_popup)
+            self._dispatch_captured_pages(
+                new_pages,
+                is_dup=is_dup,
+                show_popup=show_popup,
+                matched_page_pairs=matched_pairs,
+                dup_page_set=dup_page_set,
+            )
             total_pages = len(self.doc_manager.pages)
             if not is_dup and not getattr(self.osm_view, "_live_session_active", False):
                 self.status_bar.showMessage(
@@ -3416,9 +3614,11 @@ class MainWindow(QMainWindow):
                         )
                         return
 
-                    # Check if scanning the exact same page twice in a row via hardware button
+                    # Check if scanning a previously captured page via hardware button
+                    pre_hw_matches = self._find_matching_full_frame_entries(chk_img)
                     is_hw_dup = self._is_duplicate_scan(chk_img)
                 else:
+                    pre_hw_matches = []
                     is_hw_dup = False
 
                 self.camera_view.trigger_flash()
@@ -3458,8 +3658,20 @@ class MainWindow(QMainWindow):
                     self.page_turn_detector.set_last_captured_frame(self.last_frame_raw)
                 fp_src = chk_img if ("chk_img" in locals() and chk_img is not None) else self.last_frame_raw
                 self._last_scanned_frame_fingerprint = CZURImageProcessor.compute_frame_fingerprint(fp_src)
+                is_hw_dup, hw_pairs, hw_dup_set = self._check_and_record_capture_duplicates(
+                    new_hw_pages,
+                    capture_frame=fp_src,
+                    pre_full_matches=locals().get("pre_hw_matches", []),
+                    is_pre_dup=bool(locals().get("is_hw_dup", False)),
+                )
 
-                self._dispatch_captured_pages(new_hw_pages, is_dup=bool(locals().get("is_hw_dup", False)), show_popup=True)
+                self._dispatch_captured_pages(
+                    new_hw_pages,
+                    is_dup=is_hw_dup,
+                    show_popup=True,
+                    matched_page_pairs=hw_pairs,
+                    dup_page_set=hw_dup_set,
+                )
                 total_pages = len(self.doc_manager.pages)
                 if new_hw_pages and hasattr(self, "camera_view"):
                     self.camera_view.trigger_flash()
@@ -3485,6 +3697,7 @@ class MainWindow(QMainWindow):
         )
         if out_path and os.path.exists(out_path):
             sdk_img = cv2.imdecode(np.fromfile(out_path, dtype=np.uint8), cv2.IMREAD_COLOR) if cv2 is not None and np is not None else None
+            pre_sdk_matches = self._find_matching_full_frame_entries(sdk_img) if sdk_img is not None else []
             is_sdk_dup = self._is_duplicate_scan(sdk_img) if sdk_img is not None else False
             active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
             auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
@@ -3502,12 +3715,20 @@ class MainWindow(QMainWindow):
                 self.page_turn_detector.set_last_captured_frame(self.last_frame_raw)
             fp_src = sdk_img if sdk_img is not None else self.last_frame_raw
             self._last_scanned_frame_fingerprint = CZURImageProcessor.compute_frame_fingerprint(fp_src)
+            is_sdk_dup, sdk_pairs, sdk_dup_set = self._check_and_record_capture_duplicates(
+                new_sdk_pages,
+                capture_frame=fp_src,
+                pre_full_matches=pre_sdk_matches,
+                is_pre_dup=is_sdk_dup,
+            )
 
             self._dispatch_captured_pages(
                 new_sdk_pages,
                 is_dup=is_sdk_dup,
                 show_popup=True,
                 single_page_override_path=(None if (is_book_mode and len(new_sdk_pages) > 1) else out_path),
+                matched_page_pairs=sdk_pairs,
+                dup_page_set=sdk_dup_set,
             )
             total_pages = len(self.doc_manager.pages)
             if new_sdk_pages and hasattr(self, "camera_view"):
@@ -3706,9 +3927,19 @@ class MainWindow(QMainWindow):
     # -------------------------------------------------------------
     # Document Export Handlers
     # -------------------------------------------------------------
+    def _ensure_no_unresolved_duplicates_for_export(self) -> bool:
+        """Strictly checks doc_manager.pages for any remaining duplicate pages before exporting PDF."""
+        dups = self._collect_duplicate_images([])
+        if len(dups) < 2:
+            return True
+        self._open_duplicate_correction_dialog([])
+        return len(self._collect_duplicate_images([])) < 2
+
     def _export_pdf(self):
         if not self.doc_manager.pages:
             QMessageBox.warning(self, "No Pages", "No scanned pages to export.")
+            return
+        if not self._ensure_no_unresolved_duplicates_for_export():
             return
 
         path, _ = QFileDialog.getSaveFileName(self, "Export Multi-Page PDF", "CZUR_Scan.pdf", "PDF Files (*.pdf)")
@@ -3725,6 +3956,8 @@ class MainWindow(QMainWindow):
     def _export_searchable_pdf(self):
         if not self.doc_manager.pages:
             QMessageBox.warning(self, "No Pages", "No scanned pages to export.")
+            return
+        if not self._ensure_no_unresolved_duplicates_for_export():
             return
 
         path, _ = QFileDialog.getSaveFileName(self, "Export Searchable PDF", "CZUR_Searchable_Scan.pdf", "PDF Files (*.pdf)")
