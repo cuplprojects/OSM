@@ -240,10 +240,10 @@ class TestDuplicateScanDetection(unittest.TestCase):
             osm.live_session_page_analyzed.connect(lambda d: events.append(d))
 
             with patch.object(CZURImageProcessor, "detect_object_or_hand", return_value=(False, "none", "Clear", 0)):
-                # Scan 1 (single cover using flat briefly, then book mode)
-                idx_flat = win.combo_scan_mode.findData("flat")
-                if idx_flat >= 0:
-                    win.combo_scan_mode.setCurrentIndex(idx_flat)
+                # Scan 1 (single cover using single/Split OFF briefly, then Split ON)
+                idx_single = win.combo_scan_mode.findData("single")
+                if idx_single >= 0:
+                    win.combo_scan_mode.setCurrentIndex(idx_single)
                 win.last_frame_raw = cover_img.copy()
                 win.trigger_capture(show_popup=True)
                 self.assertEqual(len(osm.live_booklet_images), 1)

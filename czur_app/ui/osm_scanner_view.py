@@ -6842,41 +6842,59 @@ class OSMScannerView(QWidget):
                     if w_p > 1.15 * h_p and cv2 is not None:
                         img = cv2.imdecode(np.fromfile(image_path, dtype=np.uint8), cv2.IMREAD_COLOR)
                         if img is not None:
-                            # Spread detected: split into individual Left Page and Right Page
-                            left_img, right_img = CZURImageProcessor.split_facing_pages(img)
+                            # Spread/split detected: crop populated half(s) along center divider
+                            halves = CZURImageProcessor.select_populated_split_halves(img, crop_background=True)
                             base, ext = os.path.splitext(image_path)
-                            left_path = f"{base}_pL{ext}"
-                            right_path = f"{base}_pR{ext}"
-                            cv2.imwrite(left_path, left_img)
-                            cv2.imwrite(right_path, right_img)
-                            # Ingest Left Page then Right Page under one shared batch so both halves
-                            # participate in duplicate comparison & PDF generation coalesces cleanly.
-                            spread_batch_id = batch_id or f"spread_{time.time_ns()}"
-                            self.on_live_scan_page_added(
-                                left_path,
-                                is_visual_duplicate=is_visual_duplicate,
-                                suppress_popup=suppress_popup,
-                                defer_pdf=True,
-                                skip_auto_split=True,
-                                batch_id=spread_batch_id,
-                                batch_total=2,
-                                force_link_pairs=force_link_pairs,
-                                page_side="left",
-                                spread_stem=spread_batch_id,
-                            )
-                            self.on_live_scan_page_added(
-                                right_path,
-                                is_visual_duplicate=is_visual_duplicate,
-                                suppress_popup=suppress_popup,
-                                defer_pdf=defer_pdf,
-                                skip_auto_split=True,
-                                batch_id=spread_batch_id,
-                                batch_total=2,
-                                force_link_pairs=force_link_pairs,
-                                page_side="right",
-                                spread_stem=spread_batch_id,
-                            )
-                            return
+                            if len(halves) == 2:
+                                left_path = f"{base}_pL{ext}"
+                                right_path = f"{base}_pR{ext}"
+                                cv2.imwrite(left_path, halves[0][1])
+                                cv2.imwrite(right_path, halves[1][1])
+                                spread_batch_id = batch_id or f"spread_{time.time_ns()}"
+                                self.on_live_scan_page_added(
+                                    left_path,
+                                    is_visual_duplicate=is_visual_duplicate,
+                                    suppress_popup=suppress_popup,
+                                    defer_pdf=True,
+                                    skip_auto_split=True,
+                                    batch_id=spread_batch_id,
+                                    batch_total=2,
+                                    force_link_pairs=force_link_pairs,
+                                    page_side="left",
+                                    spread_stem=spread_batch_id,
+                                )
+                                self.on_live_scan_page_added(
+                                    right_path,
+                                    is_visual_duplicate=is_visual_duplicate,
+                                    suppress_popup=suppress_popup,
+                                    defer_pdf=defer_pdf,
+                                    skip_auto_split=True,
+                                    batch_id=spread_batch_id,
+                                    batch_total=2,
+                                    force_link_pairs=force_link_pairs,
+                                    page_side="right",
+                                    spread_stem=spread_batch_id,
+                                )
+                                return
+                            elif len(halves) == 1:
+                                only_side, only_img = halves[0]
+                                suf = "_pL" if only_side == "left" else "_pR"
+                                single_path = f"{base}{suf}{ext}"
+                                cv2.imwrite(single_path, only_img)
+                                self.on_live_scan_page_added(
+                                    single_path,
+                                    is_visual_duplicate=is_visual_duplicate,
+                                    suppress_popup=suppress_popup,
+                                    defer_pdf=defer_pdf,
+                                    skip_auto_split=True,
+                                    insert_at_idx=insert_at_idx,
+                                    batch_id=batch_id,
+                                    batch_total=batch_total,
+                                    force_link_pairs=force_link_pairs,
+                                    page_side=only_side,
+                                    spread_stem=spread_stem,
+                                )
+                                return
                 except Exception as e:
                     logger.warning(f"Auto-split facing spread check error: {e}")
 

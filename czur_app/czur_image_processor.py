@@ -840,13 +840,96 @@ class CZURImageProcessor:
         rotated = cv2.warpAffine(img, matrix, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         return rotated
 
+    @staticmethod
+    def _compute_paper_foreground_mask(small_bgr: "np.ndarray") -> "np.ndarray":
+        """
+        Builds a binary foreground mask separating light/printed paper sheets from both
+        black scanning mats and warm wooden tabletop backgrounds.
+        """
+        gray = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
+        blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+        otsu_val, otsu_mask = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+        b_ch, g_ch, r_ch = cv2.split(small_bgr)
+        hsv = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2HSV)
+        sat = hsv[:, :, 1]
+        val = hsv[:, :, 2]
+
+        warm_diff = r_ch.astype(np.int16) - b_ch.astype(np.int16)
+        border_band = np.concatenate([
+            gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]
+        ])
+        border_med = float(np.median(border_band)) if border_band.size else float(np.median(gray))
+
+        is_wood_or_dark_bg = (border_med < 155.0)
+        if is_wood_or_dark_bg:
+            warm_wood = (warm_diff > 24) & (sat > 45) & (val < 185)
+            paper_min_v = max(int(otsu_val), int(min(155.0, border_med + 22.0)))
+            paper_mask = ((val >= paper_min_v) | ((sat <= 55) & (val >= 115))) & (~warm_wood)
+            mask = np.where(paper_mask, np.uint8(255), np.uint8(0))
+        else:
+            mask = otsu_mask
+
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)))
+        return mask
+
+    @staticmethod
+    def _measure_document_presence(img: "np.ndarray") -> Tuple[bool, float, Optional[Tuple[int, int, int, int]]]:
+        """
+        Determines whether a frame/half contains an actual document/booklet page vs empty background.
+        Returns (has_document, doc_area_ratio, (x1, y1, x2, y2) in original coords).
+        """
+        if img is None or img.size == 0 or cv2 is None or np is None:
+            return False, 0.0, None
+
+        h, w = img.shape[:2]
+        if h < 20 or w < 20:
+            return False, 0.0, None
+
+        max_dim = max(h, w)
+        scale = 400.0 / float(max_dim) if max_dim > 400 else 1.0
+        small = cv2.resize(img, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR) if scale < 1.0 else img
+        sh, sw = small.shape[:2]
+        small_area = float(sh * sw)
+
+        mask = CZURImageProcessor._compute_paper_foreground_mask(small)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not contours:
+            return False, 0.0, None
+
+        max_c = max(contours, key=cv2.contourArea)
+        area_ratio = float(cv2.contourArea(max_c)) / small_area
+        if area_ratio < 0.16:
+            return False, area_ratio, None
+
+        c_mask = np.zeros((sh, sw), dtype=np.uint8)
+        cv2.drawContours(c_mask, [max_c], -1, 255, -1)
+        b_ch, g_ch, r_ch = cv2.split(small)
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        val_in = hsv[:, :, 2][c_mask > 0]
+        sat_in = hsv[:, :, 1][c_mask > 0]
+        warm_in = (r_ch.astype(np.int16) - b_ch.astype(np.int16))[c_mask > 0]
+
+        mean_v = float(np.mean(val_in)) if val_in.size else 0.0
+        warm_frac = float(np.mean((warm_in > 28) & (sat_in > 55) & (val_in < 180))) if warm_in.size else 0.0
+        if warm_frac > 0.65 and mean_v < 155.0:
+            return False, area_ratio, None
+        if mean_v < 85.0:
+            return False, area_ratio, None
+
+        sx, sy, scw, sch = cv2.boundingRect(max_c)
+        inv = 1.0 / scale
+        return True, area_ratio, (int(sx * inv), int(sy * inv), int((sx + scw) * inv), int((sy + sch) * inv))
+
     # -------------------------------------------------------------
-    # Auto Crop Page
+    # Auto Crop Page (Paper vs Black Mat / Wooden Desk)
     # -------------------------------------------------------------
     @staticmethod
     def auto_crop_page(img: "np.ndarray", margin: int = 15) -> "np.ndarray":
         """
-        Find document bounding box against black scanning mat background and crop.
+        Find document bounding box against black scanning mat or wooden table background and crop.
         Optimized via downsampled proxy contour detection.
         """
         if img is None or img.size == 0 or cv2 is None or np is None:
@@ -861,17 +944,14 @@ class CZURImageProcessor:
             scale = 1.0
             small = img
 
-        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-        blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-        _, thresh = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-
-        contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        mask = CZURImageProcessor._compute_paper_foreground_mask(small)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         if not contours:
             return img
 
         max_contour = max(contours, key=cv2.contourArea)
         area = cv2.contourArea(max_contour)
-        if area < (small.shape[0] * small.shape[1] * 0.1):
+        if area < (small.shape[0] * small.shape[1] * 0.08):
             return img
 
         sx, sy, scw, sch = cv2.boundingRect(max_contour)
@@ -881,18 +961,18 @@ class CZURImageProcessor:
         x2 = min(w, int((sx + scw) * inv) + margin)
         y2 = min(h, int((sy + sch) * inv) + margin)
 
-        if (x2 - x1) < (w * 0.3) or (y2 - y1) < (h * 0.3):
+        if (x2 - x1) < (w * 0.22) or (y2 - y1) < (h * 0.28):
             return img
 
         return img[y1:y2, x1:x2]
 
     # -------------------------------------------------------------
-    # Split Facing Book Pages (Left & Right)
+    # Split Facing Book Pages (Left & Right) with Empty-Half Filtering
     # -------------------------------------------------------------
     @staticmethod
     def split_facing_pages(img: "np.ndarray") -> Tuple["np.ndarray", "np.ndarray"]:
         """
-        Splits an open book capture into Left Page and Right Page.
+        Splits an open book capture into Left Page and Right Page along the center partition.
         """
         h, w = img.shape[:2]
         mid_x = w // 2
@@ -906,6 +986,45 @@ class CZURImageProcessor:
         right_clean = CZURImageProcessor.auto_crop_page(right_img)
 
         return left_clean, right_clean
+
+    @staticmethod
+    def select_populated_split_halves(
+        img: "np.ndarray",
+        crop_background: bool = True,
+    ) -> List[Tuple[str, "np.ndarray"]]:
+        """
+        Splits frame along the center vertical partition into Left & Right halves, crops
+        background on each populated half, and discards an empty table/mat half when only
+        one flat/cover page is placed on a single side of the divider.
+        """
+        if img is None or img.size == 0:
+            return []
+        h, w = img.shape[:2]
+        mid_x = w // 2
+        left_raw = img[:, :mid_x]
+        right_raw = img[:, mid_x:]
+
+        has_l, ratio_l, _ = CZURImageProcessor._measure_document_presence(left_raw)
+        has_r, ratio_r, _ = CZURImageProcessor._measure_document_presence(right_raw)
+
+        if has_l and not has_r:
+            return [("left", CZURImageProcessor.auto_crop_page(left_raw) if crop_background else left_raw)]
+        if has_r and not has_l:
+            return [("right", CZURImageProcessor.auto_crop_page(right_raw) if crop_background else right_raw)]
+        if has_l and has_r:
+            if ratio_l >= 0.40 and ratio_r < 0.20:
+                return [("left", CZURImageProcessor.auto_crop_page(left_raw) if crop_background else left_raw)]
+            if ratio_r >= 0.40 and ratio_l < 0.20:
+                return [("right", CZURImageProcessor.auto_crop_page(right_raw) if crop_background else right_raw)]
+            return [
+                ("left", CZURImageProcessor.auto_crop_page(left_raw) if crop_background else left_raw),
+                ("right", CZURImageProcessor.auto_crop_page(right_raw) if crop_background else right_raw),
+            ]
+
+        return [
+            ("left", CZURImageProcessor.auto_crop_page(left_raw) if crop_background else left_raw),
+            ("right", CZURImageProcessor.auto_crop_page(right_raw) if crop_background else right_raw),
+        ]
 
     # -------------------------------------------------------------
     # Image Clarity & Audio Beep Utilities

@@ -148,30 +148,46 @@ class DocumentManager:
         base_page_num = target_page_num if target_page_num is not None else (len(self.pages) + 1)
 
         if split_double_pages:
-            # Split book into Left and Right pages and process both halves concurrently
-            left_raw, right_raw = CZURImageProcessor.split_facing_pages(raw_img)
+            # Split along center partition and keep only half(s) containing an actual booklet page
+            # (drops empty desk/mat half when only 1 flat/cover page is placed on one side).
+            selected_halves = CZURImageProcessor.select_populated_split_halves(
+                raw_img,
+                crop_background=auto_crop,
+            )
             next_idx = len(self.pages) + 1
+            if len(selected_halves) == 2:
+                left_raw = selected_halves[0][1]
+                right_raw = selected_halves[1][1]
+                fut_left = self._page_executor.submit(
+                    self._save_single_page,
+                    left_raw, f"{timestamp}_left", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
+                    template_config=template_config, auto_rotate_template=auto_rotate_template,
+                    orientation=orientation, brightness=brightness, dpi=dpi, quality=quality,
+                    target_page_num=base_page_num, page_num_override=next_idx, append_to_list=False
+                )
+                fut_right = self._page_executor.submit(
+                    self._save_single_page,
+                    right_raw, f"{timestamp}_right", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
+                    template_config=template_config, auto_rotate_template=auto_rotate_template,
+                    orientation=orientation, brightness=brightness, dpi=dpi, quality=quality,
+                    target_page_num=base_page_num + 1, page_num_override=next_idx + 1, append_to_list=False
+                )
 
-            fut_left = self._page_executor.submit(
-                self._save_single_page,
-                left_raw, f"{timestamp}_left", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
-                template_config=template_config, auto_rotate_template=auto_rotate_template,
-                orientation=orientation, brightness=brightness, dpi=dpi, quality=quality,
-                target_page_num=base_page_num, page_num_override=next_idx, append_to_list=False
-            )
-            fut_right = self._page_executor.submit(
-                self._save_single_page,
-                right_raw, f"{timestamp}_right", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
-                template_config=template_config, auto_rotate_template=auto_rotate_template,
-                orientation=orientation, brightness=brightness, dpi=dpi, quality=quality,
-                target_page_num=base_page_num + 1, page_num_override=next_idx + 1, append_to_list=False
-            )
-
-            left_page = fut_left.result()
-            right_page = fut_right.result()
-            self.pages.append(left_page)
-            self.pages.append(right_page)
-            created_pages.extend([left_page, right_page])
+                left_page = fut_left.result()
+                right_page = fut_right.result()
+                self.pages.append(left_page)
+                self.pages.append(right_page)
+                created_pages.extend([left_page, right_page])
+            else:
+                only_side, only_raw = selected_halves[0]
+                page = self._save_single_page(
+                    only_raw, f"{timestamp}_{only_side}", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
+                    template_config=template_config, auto_rotate_template=auto_rotate_template,
+                    orientation=orientation, brightness=brightness, dpi=dpi, quality=quality,
+                    target_page_num=base_page_num
+                )
+                page._page_side = only_side
+                created_pages.append(page)
         else:
             page = self._save_single_page(
                 raw_img, timestamp, color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
