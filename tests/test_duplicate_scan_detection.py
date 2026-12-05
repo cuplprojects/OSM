@@ -193,6 +193,103 @@ class TestDuplicateScanDetection(unittest.TestCase):
         finally:
             win.close()
 
+    def test_start_scan_book_mode_cover_plus_identical_blank_spread_keeps_p2_and_p3_original_and_p4_p5_duplicate(self):
+        """
+        Regression test for Start Scan (Live Booklet + Book Mode):
+        Scan #1 = Cover Page 1
+        Click 1 on [Page 2, Page 3] (even if nearly identical blank ruled sheets!) -> Scan #2 (Original), Scan #3 (Original)
+        Click 2 on same [Page 2, Page 3] -> Scan #4 (Duplicate of Scan #2), Scan #5 (Duplicate of Scan #3)
+        Must group {2, 4} and {3, 5} separately so Page 2 & Page 3 are Original and Page 4 & Page 5 are Duplicate!
+        """
+        from czur_app.ui.sequence_correction_dialog import SequenceCorrectionDialog
+
+        win = MainWindow()
+        try:
+            win.doc_manager = self.dm
+            win.block_low_light = False
+            win.play_beep_enabled = False
+            win.has_active_camera = lambda: True
+            idx_book = win.combo_scan_mode.findData("book")
+            if idx_book >= 0:
+                win.combo_scan_mode.setCurrentIndex(idx_book)
+
+            osm = win.osm_view
+            osm._live_session_active = True
+            osm._suppress_dialogs = True
+            osm.validate_active_configuration = lambda: (True, "")
+            osm._get_active_template_config = lambda: {
+                "total_pages": 6,
+                "skip_pages": 1,
+                "has_barcode": False,
+                "has_page_number": True,
+                "sequence_ocr_mode": "off",
+            }
+            osm._get_ocr_validation_mode = lambda: "off"
+            osm._append_page_to_live_pdf = lambda *a, **kw: None
+
+            # Use visually nearly identical blank ruled sheets on both Left (Page 2) and Right (Page 3)
+            blank_left = _make_page_image("2", seed_offset=0)
+            blank_right = _make_page_image("3", seed_offset=0)
+            spread_2_3 = np.hstack([blank_left, blank_right])
+
+            # Cover scan (#1): temporarily single half or single sheet
+            cover_img = _make_page_image("Cover", seed_offset=30)
+            cv2.rectangle(cover_img, (120, 320), (540, 620), (30, 30, 30), 5)
+
+            events = []
+            osm.live_session_page_analyzed.connect(lambda d: events.append(d))
+
+            with patch.object(CZURImageProcessor, "detect_object_or_hand", return_value=(False, "none", "Clear", 0)):
+                # Scan 1 (single cover using flat briefly, then book mode)
+                idx_flat = win.combo_scan_mode.findData("flat")
+                if idx_flat >= 0:
+                    win.combo_scan_mode.setCurrentIndex(idx_flat)
+                win.last_frame_raw = cover_img.copy()
+                win.trigger_capture(show_popup=True)
+                self.assertEqual(len(osm.live_booklet_images), 1)
+
+                # Switch to Book Mode and click Page 2 & Page 3 once -> Scans #2 & #3
+                if idx_book >= 0:
+                    win.combo_scan_mode.setCurrentIndex(idx_book)
+                win.last_frame_raw = spread_2_3.copy()
+                win.trigger_capture(show_popup=True)
+                self.assertEqual(len(osm.live_booklet_images), 3)
+
+                # Click same Page 2 & Page 3 again -> Scans #4 & #5 (must NOT merge 2,3,4,5 into one group!)
+                win.trigger_capture(show_popup=True)
+                self.assertEqual(len(osm.live_booklet_images), 5)
+
+            final_dup_events = [e for e in events if not e.get("batch_pending") and e.get("seq_error_type") == "DUPLICATE"]
+            self.assertTrue(final_dup_events, "Expected coalesced DUPLICATE event for re-scanned Page 2 & 3 spread")
+            dup_items = final_dup_events[-1].get("duplicate_images", [])
+            self.assertEqual(len(dup_items), 4, f"Expected 4 cards (2,4 and 3,5), got: {dup_items}")
+
+            by_scan = {item["scan_idx"]: item for item in dup_items}
+            self.assertTrue(by_scan[2]["is_original"], f"Scan #2 must be Original: {by_scan[2]}")
+            self.assertTrue(by_scan[3]["is_original"], f"Scan #3 must be Original: {by_scan[3]}")
+            self.assertTrue(by_scan[4]["is_duplicate"], f"Scan #4 must be Duplicate: {by_scan[4]}")
+            self.assertTrue(by_scan[5]["is_duplicate"], f"Scan #5 must be Duplicate: {by_scan[5]}")
+            self.assertNotEqual(by_scan[2]["dup_group_id"], by_scan[3]["dup_group_id"])
+            self.assertEqual(by_scan[2]["dup_group_id"], by_scan[4]["dup_group_id"])
+            self.assertEqual(by_scan[3]["dup_group_id"], by_scan[5]["dup_group_id"])
+
+            dlg = SequenceCorrectionDialog(
+                image_path=final_dup_events[-1]["image_path"],
+                scan_idx=final_dup_events[-1]["scan_idx"],
+                total_exp=6,
+                expected_page=5,
+                detected_page=None,
+                status=final_dup_events[-1]["status"],
+                seq_error_type="DUPLICATE",
+                duplicate_images=dup_items,
+            )
+            try:
+                self.assertEqual(dlg.get_discard_duplicate_indices(), [5, 4])
+            finally:
+                dlg.close()
+        finally:
+            win.close()
+
     def test_live_session_visual_duplicate_emits_duplicate_even_when_ocr_off(self):
         osm = OSMScannerView(self.dm)
         osm._suppress_dialogs = True

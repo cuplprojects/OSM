@@ -2949,6 +2949,37 @@ class MainWindow(QMainWindow):
         new_set = set(new_pages)
         prior_pages = [pg for pg in all_pages if pg not in new_set]
 
+        # Tag facing-spread side and shared spread stem on newly added pages
+        batch_stem = f"batch_{id(new_pages)}_{time.time_ns()}" if len(new_pages) == 2 else None
+        for idx_p, pg in enumerate(new_pages):
+            p_path = getattr(pg, "processed_path", None) or getattr(pg, "raw_path", "")
+            inf_side, inf_stem = CZURImageProcessor._infer_side_and_stem(p_path)
+            if len(new_pages) == 2:
+                pg._page_side = inf_side or ("left" if idx_p == 0 else "right")
+                pg._spread_stem = inf_stem or batch_stem
+            else:
+                pg._page_side = getattr(pg, "_page_side", None) or inf_side
+                pg._spread_stem = getattr(pg, "_spread_stem", None) or inf_stem
+
+        def _pg_side_stem(pg_obj):
+            s = getattr(pg_obj, "_page_side", None)
+            st = getattr(pg_obj, "_spread_stem", None)
+            if s is None or st is None:
+                pp = getattr(pg_obj, "processed_path", None) or getattr(pg_obj, "raw_path", "")
+                inf_s, inf_st = CZURImageProcessor._infer_side_and_stem(pp, explicit_side=s)
+                s = s or inf_s
+                st = st or inf_st
+            return s, st
+
+        def _can_pair(pg_a, pg_b):
+            sa, sta = _pg_side_stem(pg_a)
+            sb, stb = _pg_side_stem(pg_b)
+            if sta and stb and sta == stb:
+                return False
+            if sa and sb and sa != sb:
+                return False
+            return True
+
         # Record full raw capture frame mapped to its generated page(s)
         if capture_frame is not None:
             full_fp = CZURImageProcessor.compute_frame_fingerprint(capture_frame)
@@ -2964,10 +2995,11 @@ class MainWindow(QMainWindow):
             orig_pages = [pg for pg in entry.get("pages", []) if pg in prior_pages]
             if len(orig_pages) == len(new_pages):
                 for orig_pg, new_pg in zip(orig_pages, new_pages):
-                    matched_pairs.append((orig_pg, new_pg))
-                    dup_pages_found.add(new_pg)
+                    if _can_pair(orig_pg, new_pg):
+                        matched_pairs.append((orig_pg, new_pg))
+                        dup_pages_found.add(new_pg)
 
-        # Ensure per-page visual fingerprints are cached on every page & compare all new pages vs all prior pages
+        # Ensure per-page visual fingerprints are cached on every page & compare all new pages vs compatible prior pages
         for pg in all_pages:
             if getattr(pg, "_dup_fingerprint", None) is None:
                 p_src = getattr(pg, "processed_path", None) or getattr(pg, "raw_path", "")
@@ -2980,6 +3012,8 @@ class MainWindow(QMainWindow):
             if fp_new is None:
                 continue
             for prior_pg in prior_pages:
+                if not _can_pair(prior_pg, new_pg):
+                    continue
                 fp_prior = getattr(prior_pg, "_dup_fingerprint", None)
                 if fp_prior is None:
                     continue
@@ -2993,8 +3027,9 @@ class MainWindow(QMainWindow):
             if len(prior_pages) >= len(new_pages):
                 tail_prior = prior_pages[-len(new_pages):]
                 for orig_pg, new_pg in zip(tail_prior, new_pages):
-                    matched_pairs.append((orig_pg, new_pg))
-                    dup_pages_found.add(new_pg)
+                    if _can_pair(orig_pg, new_pg):
+                        matched_pairs.append((orig_pg, new_pg))
+                        dup_pages_found.add(new_pg)
             else:
                 matched_pairs.append((prior_pages[-1], new_pages[0]))
                 dup_pages_found.add(new_pages[0])
@@ -3048,6 +3083,8 @@ class MainWindow(QMainWindow):
                 "detected_page": det_p,
                 "is_cover": ((idx + 1) <= skip_count),
                 "is_current": (pg in added_set),
+                "page_side": getattr(pg, "_page_side", None),
+                "spread_stem": getattr(pg, "_spread_stem", None),
             })
 
         force_links: List[Tuple[int, int]] = []
@@ -3203,22 +3240,35 @@ class MainWindow(QMainWindow):
                         f"Configuration check failed during scan:\n{cfg_err}\n\nPlease check project configuration."
                     )
             else:
-                all_pages = list(getattr(self.doc_manager, "pages", []) or [])
-                page_to_row = {pg: idx for idx, pg in enumerate(all_pages)}
+                existing_live = list(getattr(self.osm_view, "live_booklet_images", []) or [])
+                live_path_to_row = {
+                    os.path.normcase(os.path.abspath(lp)): lidx
+                    for lidx, lp in enumerate(existing_live)
+                    if lp
+                }
+                base_new_row = len(existing_live)
+                new_page_to_row = {
+                    pg: ((pending_insert_idx + idx_np) if pending_insert_idx is not None else (base_new_row + idx_np))
+                    for idx_np, pg in enumerate(new_pages)
+                }
                 live_links: List[Tuple[int, int]] = []
                 for orig_pg, curr_pg in (matched_page_pairs or []):
-                    ra = page_to_row.get(orig_pg)
-                    rb = page_to_row.get(curr_pg)
+                    orig_p = getattr(orig_pg, "processed_path", None) or getattr(orig_pg, "raw_path", "")
+                    ra = live_path_to_row.get(os.path.normcase(os.path.abspath(orig_p))) if orig_p else None
+                    rb = new_page_to_row.get(curr_pg)
                     if ra is not None and rb is not None and ra != rb:
                         live_links.append((ra, rb))
 
                 if single_page_override_path and len(new_pages) <= 1:
+                    first_pg = new_pages[0] if new_pages else None
                     self.osm_view.on_live_scan_page_added(
                         single_page_override_path,
                         is_visual_duplicate=is_dup,
                         suppress_popup=not show_popup,
                         insert_at_idx=pending_insert_idx,
                         force_link_pairs=live_links,
+                        page_side=getattr(first_pg, "_page_side", None) if first_pg else None,
+                        spread_stem=getattr(first_pg, "_spread_stem", None) if first_pg else None,
                     )
                 else:
                     already_split = len(new_pages) > 1
@@ -3236,6 +3286,8 @@ class MainWindow(QMainWindow):
                             batch_id=batch_id,
                             batch_total=batch_total,
                             force_link_pairs=live_links,
+                            page_side=getattr(p, "_page_side", None),
+                            spread_stem=getattr(p, "_spread_stem", None),
                         )
 
         use_incremental = (pending_insert_idx is None)

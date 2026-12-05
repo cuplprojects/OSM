@@ -1253,6 +1253,24 @@ class CZURImageProcessor:
             return None
 
     @staticmethod
+    def _infer_side_and_stem(image_path: str, explicit_side: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
+        """Infers facing-spread side ('left'/'right') and shared spread stem from filename/metadata."""
+        side = explicit_side if explicit_side in ("left", "right") else None
+        stem = None
+        if image_path:
+            base = os.path.splitext(os.path.basename(image_path))[0]
+            lower = base.lower()
+            for suf, inferred in (("_left", "left"), ("_right", "right"), ("_pl", "left"), ("_pr", "right")):
+                if lower.endswith(suf):
+                    if side is None:
+                        side = inferred
+                    stem = base[: -len(suf)]
+                    if stem.lower().startswith("proc_") or stem.lower().startswith("raw_"):
+                        stem = stem.split("_", 1)[1]
+                    break
+        return side, stem
+
+    @staticmethod
     def collect_all_duplicate_entries(
         records: List[Dict[str, Any]],
         force_link_pairs: Optional[List[Tuple[int, int]]] = None,
@@ -1270,6 +1288,16 @@ class CZURImageProcessor:
         if n < 2:
             return []
 
+        sides: List[Optional[str]] = []
+        stems: List[Optional[str]] = []
+        for rec in records:
+            s_val, st_val = CZURImageProcessor._infer_side_and_stem(
+                str(rec.get("image_path") or ""),
+                explicit_side=rec.get("page_side"),
+            )
+            sides.append(s_val)
+            stems.append(rec.get("spread_stem") or st_val)
+
         parent = list(range(n))
 
         def _find(x: int) -> int:
@@ -1286,18 +1314,25 @@ class CZURImageProcessor:
                 else:
                     parent[ra] = rb
 
+        def _sides_compatible_for_visual_match(ia: int, ib: int) -> bool:
+            if stems[ia] and stems[ia] == stems[ib]:
+                return False
+            if sides[ia] and sides[ib] and sides[ia] != sides[ib]:
+                return False
+            return True
+
         # 1. Explicit caller links (e.g., paired full-spread halves or immediate frame guard)
         for pair in (force_link_pairs or []):
             if isinstance(pair, (tuple, list)) and len(pair) == 2:
                 ia, ib = int(pair[0]), int(pair[1])
-                if 0 <= ia < n and 0 <= ib < n and ia != ib:
+                if 0 <= ia < n and 0 <= ib < n and ia != ib and _sides_compatible_for_visual_match(ia, ib):
                     _union(ia, ib)
 
-        # 2. OCR Detected Page Number grouping (for non-cover pages with numeric detection)
+        # 2. OCR Detected Page Number grouping (for scans with numeric detected_page)
         by_det_page: Dict[int, List[int]] = {}
         for i, rec in enumerate(records):
             det_p = rec.get("detected_page")
-            if det_p is not None and not rec.get("is_cover", False):
+            if det_p is not None:
                 try:
                     dp_int = int(det_p)
                 except (TypeError, ValueError):
@@ -1326,19 +1361,20 @@ class CZURImageProcessor:
             fp_i = fps[i]
             if fp_i is None:
                 continue
-            det_i = records[i].get("detected_page") if not records[i].get("is_cover", False) else None
+            det_i = records[i].get("detected_page")
             for j in range(i + 1, n):
                 if _find(i) == _find(j):
                     continue
-                det_j = records[j].get("detected_page") if not records[j].get("is_cover", False) else None
+                if not _sides_compatible_for_visual_match(i, j):
+                    continue
+                det_j = records[j].get("detected_page")
                 # Never visually merge two pages whose OCR-detected page numbers explicitly differ,
-                # or a skipped cover page with a numbered content page.
+                # or a skipped cover page (det=None) with a numbered content page.
                 if det_i is not None and det_j is not None and str(det_i) != str(det_j):
                     continue
-                if bool(records[i].get("is_cover", False)) != bool(records[j].get("is_cover", False)) and (
-                    det_i is not None or det_j is not None
-                ):
-                    continue
+                if bool(records[i].get("is_cover", False)) != bool(records[j].get("is_cover", False)):
+                    if (det_i is None and det_j is not None) or (det_j is None and det_i is not None):
+                        continue
                 fp_j = fps[j]
                 if fp_j is None:
                     continue
@@ -1374,7 +1410,13 @@ class CZURImageProcessor:
                 is_curr = bool(rec.get("is_current", False)) and not is_orig
                 role = "Original" if is_orig else ("Current Duplicate" if is_curr else "Duplicate")
                 det_p = rec.get("detected_page") if rec.get("detected_page") is not None else group_page
-                prefix = f"Page {det_p} • " if det_p is not None else ""
+                side_r = sides[idx_r]
+                if det_p is not None:
+                    prefix = f"Page {det_p} • "
+                elif side_r:
+                    prefix = f"{side_r.title()} • "
+                else:
+                    prefix = ""
                 result.append({
                     "scan_idx": s_idx,
                     "image_path": str(rec.get("image_path") or ""),
@@ -1385,6 +1427,7 @@ class CZURImageProcessor:
                     "dup_group_id": g_idx,
                     "dup_group_label": group_label,
                     "detected_page": det_p,
+                    "page_side": side_r,
                 })
         return result
 

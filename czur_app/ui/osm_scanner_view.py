@@ -6799,6 +6799,8 @@ class OSMScannerView(QWidget):
         batch_id: Optional[str] = None,
         batch_total: int = 1,
         force_link_pairs: Optional[List[Tuple[int, int]]] = None,
+        page_side: Optional[str] = None,
+        spread_stem: Optional[str] = None,
     ):
         """
         Called by the camera/scanner integration every time a new page image
@@ -6859,6 +6861,8 @@ class OSMScannerView(QWidget):
                                 batch_id=spread_batch_id,
                                 batch_total=2,
                                 force_link_pairs=force_link_pairs,
+                                page_side="left",
+                                spread_stem=spread_batch_id,
                             )
                             self.on_live_scan_page_added(
                                 right_path,
@@ -6869,6 +6873,8 @@ class OSMScannerView(QWidget):
                                 batch_id=spread_batch_id,
                                 batch_total=2,
                                 force_link_pairs=force_link_pairs,
+                                page_side="right",
+                                spread_stem=spread_batch_id,
                             )
                             return
                 except Exception as e:
@@ -6957,6 +6963,17 @@ class OSMScannerView(QWidget):
             "pdf_path": getattr(self, "_live_session_pdf_path", "")
         })
 
+        # Record page side ('left'/'right') and spread batch stem for Book-mode duplicate grouping
+        if not hasattr(self, "_live_path_meta"):
+            self._live_path_meta = {}
+        curr_side, curr_stem = (None, None)
+        if CZURImageProcessor is not None and image_path:
+            curr_side, curr_stem = CZURImageProcessor._infer_side_and_stem(image_path, explicit_side=page_side)
+        curr_side = page_side or curr_side
+        curr_stem = spread_stem or curr_stem or batch_id
+        if image_path:
+            self._live_path_meta[image_path] = {"page_side": curr_side, "spread_stem": curr_stem}
+
         # Cache visual fingerprint for strict cross-page duplicate detection at every stage
         if not hasattr(self, "_live_dup_fingerprints"):
             self._live_dup_fingerprints = {}
@@ -6971,6 +6988,17 @@ class OSMScannerView(QWidget):
         if not is_visual_duplicate and curr_fp is not None:
             for prev_i, prev_path in enumerate(self.live_booklet_images):
                 if prev_i == row:
+                    continue
+                prev_meta = self._live_path_meta.get(prev_path, {})
+                prev_side = prev_meta.get("page_side")
+                prev_stem = prev_meta.get("spread_stem")
+                if prev_side is None or prev_stem is None:
+                    inf_ps, inf_pst = CZURImageProcessor._infer_side_and_stem(prev_path, explicit_side=prev_side)
+                    prev_side = prev_side or inf_ps
+                    prev_stem = prev_stem or inf_pst
+                if curr_stem and prev_stem and curr_stem == prev_stem:
+                    continue
+                if curr_side and prev_side and curr_side != prev_side:
                     continue
                 prev_fp = self._live_dup_fingerprints.get(prev_path)
                 if prev_fp is None and prev_path:
@@ -7517,12 +7545,14 @@ class OSMScannerView(QWidget):
         if row is not None and 0 <= row < len(images):
             active_curr_rows.add(row)
 
+        path_meta = getattr(self, "_live_path_meta", {})
         records = []
         for i, p_path in enumerate(images):
             s_idx = i + 1
             d_p = detected[i] if i < len(detected) else None
             if i == row and det_page is not None:
                 d_p = det_page
+            meta = path_meta.get(p_path, {})
             records.append({
                 "scan_idx": s_idx,
                 "image_path": current_path if (i == row and current_path) else p_path,
@@ -7530,6 +7560,8 @@ class OSMScannerView(QWidget):
                 "detected_page": d_p,
                 "is_cover": (s_idx <= skip_count),
                 "is_current": (i in active_curr_rows),
+                "page_side": meta.get("page_side"),
+                "spread_stem": meta.get("spread_stem"),
             })
 
         links = list(force_link_pairs or [])
