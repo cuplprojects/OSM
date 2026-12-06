@@ -362,8 +362,11 @@ class TestOSMScanner(unittest.TestCase):
         is_cfg_valid, cfg_err = osm_view.validate_active_configuration()
         self.assertTrue(is_cfg_valid, f"Project should be valid after configuration: {cfg_err}")
 
-        # Start live scan session
+        # Start live scan session (compulsory bundle number entered first)
+        osm_view.txt_live_bundle_no.setText("BND-LIVE-01")
+        osm_view._suppress_dialogs = True
         osm_view._start_live_scan_session()
+        osm_view._suppress_dialogs = False
         self.assertTrue(osm_view._live_session_active, "Live session should be active after configuration")
         live_pdf_path = osm_view._live_session_pdf_path
         self.assertIsNotNone(live_pdf_path)
@@ -726,7 +729,10 @@ class TestOSMScanner(unittest.TestCase):
 
         out_live_dir = os.path.join(self.test_dir, "seq_copies")
         osm_view.txt_config_output_folder.setText(out_live_dir)
+        osm_view.txt_live_bundle_no.setText("BND-SEQ-01")
+        osm_view._suppress_dialogs = True
         osm_view._start_live_scan_session()
+        osm_view._suppress_dialogs = False
         self.assertTrue(osm_view._live_session_active)
 
         analyzed_events = []

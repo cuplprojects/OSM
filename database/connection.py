@@ -353,6 +353,20 @@ class DatabaseManager:
             """)
 
             cursor.execute("""
+            CREATE TABLE IF NOT EXISTS barcode_configurations (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                paper_code TINYINT(1) NOT NULL DEFAULT 1,
+                bundle_number TINYINT(1) NOT NULL DEFAULT 1,
+                barcode_rule_name VARCHAR(255) NOT NULL,
+                barcode_symbology VARCHAR(50) NOT NULL DEFAULT 'Code 128',
+                serial_digit INT NOT NULL DEFAULT 3,
+                serial_start INT NOT NULL DEFAULT 1,
+                stamp_position VARCHAR(50) NOT NULL DEFAULT 'TOP_RIGHT',
+                page_stamping_pattern VARCHAR(255) NOT NULL DEFAULT '{PAPER_CODE}-{BUNDLE_NO}-{SERIAL}-P{PAGE:02d}'
+            );
+            """)
+
+            cursor.execute("""
             CREATE TABLE IF NOT EXISTS template_configuration (
                 template_id INT PRIMARY KEY AUTO_INCREMENT,
                 template_name VARCHAR(255) NOT NULL,
@@ -442,6 +456,8 @@ class DatabaseManager:
                     pdf_location TEXT NOT NULL,
                     generated_barcode VARCHAR(255) NOT NULL,
                     inbuilt_barcode VARCHAR(255) DEFAULT NULL,
+                    bundle_no VARCHAR(100) DEFAULT NULL,
+                    user_id INT DEFAULT NULL,
                     total_pages INT DEFAULT 0,
                     status VARCHAR(50) DEFAULT 'pending',
                     sync_status INT DEFAULT 0,
@@ -541,6 +557,48 @@ class DatabaseManager:
             );
             """)
 
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS copy_receipts (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                project_id INT NOT NULL,
+                projectpaperid INT DEFAULT NULL,
+                paper_id INT DEFAULT NULL,
+                paper_code VARCHAR(100) NOT NULL,
+                paper_name VARCHAR(255) DEFAULT '',
+                copies_received INT NOT NULL,
+                create_bundles TINYINT(1) NOT NULL DEFAULT 1,
+                bundle_quantity INT DEFAULT NULL,
+                bundles_created INT NOT NULL DEFAULT 0,
+                user_id INT DEFAULT NULL,
+                remarks VARCHAR(255) DEFAULT '',
+                received_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_cr_project (project_id),
+                INDEX idx_cr_paper_code (paper_code),
+                INDEX idx_cr_projectpaperid (projectpaperid)
+            );
+            """)
+
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS copy_bundles (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                receipt_id INT NOT NULL,
+                project_id INT NOT NULL,
+                projectpaperid INT DEFAULT NULL,
+                paper_code VARCHAR(100) NOT NULL,
+                bundle_no VARCHAR(100) NOT NULL,
+                bundle_sequence INT NOT NULL,
+                copies_count INT NOT NULL,
+                status VARCHAR(50) DEFAULT 'PENDING',
+                user_id INT DEFAULT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_cb_receipt (receipt_id),
+                INDEX idx_cb_project (project_id),
+                INDEX idx_cb_paper_code (paper_code),
+                INDEX idx_cb_bundle_no (bundle_no)
+            );
+            """)
+
             # Ensure new columns exist on existing tables (Non-destructive additive migration check)
             try:
                 # Ensure ProjectPaperId exists (migrating from PaperId if needed)
@@ -633,6 +691,36 @@ class DatabaseManager:
                 cursor.execute("SHOW COLUMNS FROM barcode_configuration LIKE 'validate_roster'")
                 if not cursor.fetchone():
                     cursor.execute("ALTER TABLE barcode_configuration ADD COLUMN validate_roster BOOLEAN DEFAULT TRUE")
+                for legacy_col in (
+                    "barcode_type", "stamp_position", "custom_format",
+                    "include_paper_code", "include_bundle_no", "serial_start",
+                    "serial_digits", "barcode_separator",
+                ):
+                    try:
+                        cursor.execute(f"SHOW COLUMNS FROM barcode_configuration LIKE '{legacy_col}'")
+                        if cursor.fetchone():
+                            cursor.execute(f"ALTER TABLE barcode_configuration DROP COLUMN `{legacy_col}`")
+                    except Exception:
+                        pass
+
+                # Ensure barcode_configurations has initial rows seeded from barcode_configuration if empty
+                try:
+                    cursor.execute("SELECT COUNT(*) FROM barcode_configurations")
+                    bc_new_cnt_row = cursor.fetchone()
+                    if (bc_new_cnt_row[0] if bc_new_cnt_row else 0) == 0:
+                        cursor.execute("SELECT BarcodeId, Barcode, subject_code FROM barcode_configuration WHERE Status = 1 ORDER BY BarcodeId ASC")
+                        legacy_bcs = cursor.fetchall()
+                        for lbc in legacy_bcs:
+                            lid, l_name, l_subj = lbc[0], lbc[1], lbc[2]
+                            sym = l_subj if l_subj in ("Code 128", "QR Code", "Code 39", "EAN-13") else "Code 128"
+                            cursor.execute(
+                                "INSERT INTO barcode_configurations "
+                                "(id, paper_code, bundle_number, barcode_rule_name, barcode_symbology, serial_digit, serial_start, stamp_position, page_stamping_pattern) "
+                                "VALUES (%s, 1, 1, %s, %s, 3, 1, 'TOP_RIGHT', '{PAPER_CODE}-{BUNDLE_NO}-{SERIAL}-P{PAGE:02d}')",
+                                (lid, l_name or f"RULE_{lid}", sym),
+                            )
+                except Exception as ex_seed_bc:
+                    logger.debug(f"Seed barcode_configurations notice: {ex_seed_bc}")
 
                 # Check subjects and paper_codes for updated_at and UniversityId
                 cursor.execute("SHOW COLUMNS FROM subjects LIKE 'updated_at'")
@@ -699,6 +787,19 @@ class DatabaseManager:
                     cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'roster_matched'")
                     if not cursor.fetchone():
                         cursor.execute("ALTER TABLE pdf_records ADD COLUMN roster_matched BOOLEAN DEFAULT FALSE")
+                    cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'bundle_no'")
+                    if not cursor.fetchone():
+                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN bundle_no VARCHAR(100) DEFAULT NULL")
+                    cursor.execute("SHOW COLUMNS FROM pdf_records LIKE 'user_id'")
+                    if not cursor.fetchone():
+                        cursor.execute("ALTER TABLE pdf_records ADD COLUMN user_id INT DEFAULT NULL")
+                    for drop_col in ("paper_code", "serial_no"):
+                        try:
+                            cursor.execute(f"SHOW COLUMNS FROM pdf_records LIKE '{drop_col}'")
+                            if cursor.fetchone():
+                                cursor.execute(f"ALTER TABLE pdf_records DROP COLUMN `{drop_col}`")
+                        except Exception:
+                            pass
             except Exception as e:
                 logger.warning(f"Migration column check: {e}")
 
@@ -1228,20 +1329,69 @@ class DatabaseManager:
     # -------------------------------------------------------------
     def get_barcodes(self) -> List[Dict[str, Any]]:
         try:
-            bcs_raw = self._fetch_all("SELECT BarcodeId, Barcode as BarcodeText, COALESCE(subject_code, 'CODE128') as BarcodeType, COALESCE(prefix, 'EXAM') as Prefix, 'TOP_RIGHT' as Position, CONCAT(COALESCE(prefix, 'EXAM'), '-{BOOKLET_ID}-P{PAGE:02d}') as CustomFormat, Status FROM barcode_configuration WHERE Status = 1 ORDER BY BarcodeId ASC")
+            bcs_raw = self._fetch_all(
+                "SELECT id AS BarcodeId, "
+                "barcode_rule_name AS BarcodeText, "
+                "barcode_symbology AS BarcodeType, "
+                "'' AS Prefix, "
+                "stamp_position AS Position, "
+                "page_stamping_pattern AS CustomFormat, "
+                "paper_code AS IncludePaperCode, "
+                "bundle_number AS IncludeBundleNo, "
+                "serial_digit AS SerialDigits, "
+                "serial_start AS SerialStart, "
+                "1 AS Status "
+                "FROM barcode_configurations ORDER BY id ASC"
+            )
             if bcs_raw:
                 return bcs_raw
         except Exception:
             pass
         return []
 
-    def save_barcode(self, barcode_text: str, barcode_type: str, prefix: str = "EXAM", position: str = "TOP_RIGHT", custom_format: str = "{PREFIX}-{BOOKLET_ID}-P{PAGE:02d}") -> int:
+    def save_barcode(
+        self,
+        barcode_text: str,
+        barcode_type: str,
+        prefix: str = "",
+        position: str = "TOP_RIGHT",
+        custom_format: str = "{PAPER_CODE}-{BUNDLE_NO}-{SERIAL}-P{PAGE:02d}",
+        barcode_id: Optional[int] = None,
+        include_paper_code: bool = True,
+        include_bundle_no: bool = True,
+        serial_start: int = 1,
+        serial_digits: int = 3,
+        separator: str = "-"
+    ) -> int:
         conn = self.get_raw_connection()
         cursor = conn.cursor()
+        s_digits = max(1, min(8, int(serial_digits or 3)))
+        s_start = max(1, int(serial_start or 1))
+        inc_pc = 1 if include_paper_code else 0
+        inc_bn = 1 if include_bundle_no else 0
         try:
+            if barcode_id:
+                cursor.execute(
+                    "UPDATE barcode_configurations SET "
+                    "paper_code=%s, bundle_number=%s, barcode_rule_name=%s, barcode_symbology=%s, "
+                    "serial_digit=%s, serial_start=%s, stamp_position=%s, page_stamping_pattern=%s "
+                    "WHERE id=%s",
+                    (
+                        inc_pc, inc_bn, barcode_text, barcode_type,
+                        s_digits, s_start, position, custom_format, int(barcode_id)
+                    )
+                )
+                conn.commit()
+                return int(barcode_id)
+
             cursor.execute(
-                "INSERT INTO barcode_configuration (Barcode, prefix, suffix, subject_code, Status, created_at, updated_at) VALUES (%s, %s, %s, %s, 1, NOW(), NOW())",
-                (barcode_text, prefix, "001", barcode_type)
+                "INSERT INTO barcode_configurations "
+                "(paper_code, bundle_number, barcode_rule_name, barcode_symbology, serial_digit, serial_start, stamp_position, page_stamping_pattern) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    inc_pc, inc_bn, barcode_text, barcode_type,
+                    s_digits, s_start, position, custom_format
+                )
             )
             conn.commit()
             return cursor.lastrowid
@@ -1270,7 +1420,7 @@ class DatabaseManager:
                COALESCE(pap.PaperCode, '') AS PaperCode,
                COALESCE(pap.PaperName, '') AS PaperName,
                t.template_name, t.total_pages,
-               COALESCE(bc.Barcode, '') AS BarcodeText
+               COALESCE(bc.barcode_rule_name, '') AS BarcodeText
         FROM projects p
         LEFT JOIN (
             SELECT pc1.*
@@ -1284,7 +1434,7 @@ class DatabaseManager:
         LEFT JOIN projectpapers pp ON pc.ProjectPaperId = pp.Id
         LEFT JOIN papers pap ON pp.PaperId = pap.PaperId
         LEFT JOIN template_configuration t ON pc.TemplateId = t.template_id
-        LEFT JOIN barcode_configuration bc ON pc.BarcodeId = bc.BarcodeId
+        LEFT JOIN barcode_configurations bc ON pc.BarcodeId = bc.id
         ORDER BY p.ProjectId ASC
         """
         try:
@@ -1392,15 +1542,17 @@ class DatabaseManager:
                pc.status, pc.created_at, pc.updated_at,
                p.ProjectName,
                t.template_name, t.total_pages, t.page_range, COALESCE(t.ocr_validation_mode, 'on_scan') AS template_ocr_mode,
-               COALESCE(b.Barcode, 'EXAM_STD') AS BarcodeText,
-               COALESCE(b.subject_code, 'CODE128') AS BarcodeType,
-               COALESCE(b.prefix, 'EXAM') AS BarcodePrefix,
+               COALESCE(b.barcode_rule_name, 'PAPER_BUNDLE_SERIAL_STD') AS BarcodeText,
+               COALESCE(b.barcode_symbology, 'Code 128') AS BarcodeType,
+               '' AS BarcodePrefix,
+               COALESCE(b.stamp_position, 'TOP_RIGHT') AS BarcodePosition,
+               COALESCE(b.page_stamping_pattern, '{PAPER_CODE}-{BUNDLE_NO}-{SERIAL}-P{PAGE:02d}') AS BarcodeFormat,
                COALESCE(pap.PaperCode, '') AS PaperCode,
                COALESCE(pap.PaperName, '') AS PaperName
         FROM project_configuration pc
         LEFT JOIN projects p ON pc.ProjectId = p.ProjectId
         LEFT JOIN template_configuration t ON pc.TemplateId = t.template_id
-        LEFT JOIN barcode_configuration b ON pc.BarcodeId = b.BarcodeId
+        LEFT JOIN barcode_configurations b ON pc.BarcodeId = b.id
         LEFT JOIN projectpapers pp ON pc.ProjectPaperId = pp.Id
         LEFT JOIN papers pap ON pp.PaperId = pap.PaperId
         """
@@ -1425,13 +1577,13 @@ class DatabaseManager:
                 return _enrich(res)
             return None
         
-        # Fallback to latest configuration only if project_id was not provided
-        q = f"{base_q} ORDER BY pc.ProjectConfigId DESC LIMIT 1"
+        # Fallback to most recently saved/updated configuration only if project_id was not provided
+        q = f"{base_q} ORDER BY COALESCE(pc.updated_at, pc.created_at) DESC, pc.ProjectConfigId DESC LIMIT 1"
         res = self._fetch_one(q)
         if res:
             return _enrich(res)
 
-        fallback = self._fetch_one("SELECT * FROM project_configuration ORDER BY ProjectConfigId DESC LIMIT 1")
+        fallback = self._fetch_one("SELECT * FROM project_configuration ORDER BY COALESCE(updated_at, created_at) DESC, ProjectConfigId DESC LIMIT 1")
         return _enrich(fallback)
 
     def save_project_configuration(self, data: Dict[str, Any]) -> int:
@@ -1471,6 +1623,7 @@ class DatabaseManager:
                     config_id
                 ))
                 conn.commit()
+                self._trigger_background_sync()
                 return config_id
             else:
                 ins_q = """
@@ -1488,7 +1641,9 @@ class DatabaseManager:
                     ocr_mode
                 ))
                 conn.commit()
-                return cursor.lastrowid
+                saved_id = cursor.lastrowid
+                self._trigger_background_sync()
+                return saved_id
         finally:
             cursor.close()
             conn.close()
@@ -1591,6 +1746,140 @@ class DatabaseManager:
 
         return c_int or 1
 
+    def get_paper_code_for_project_paper(self, candidate_id: Any = None, project_id: Any = None) -> str:
+        """Resolves PaperCode (e.g. 'CS101') from papers via projectpapers.Id or PaperId."""
+        if candidate_id is None or str(candidate_id).strip() == "":
+            return ""
+        try:
+            cid = int(candidate_id)
+        except Exception:
+            return str(candidate_id).strip()
+        try:
+            if project_id is not None and str(project_id).strip().isdigit():
+                row = self._fetch_one(
+                    "SELECT p.PaperCode FROM projectpapers pp "
+                    "INNER JOIN papers p ON pp.PaperId = p.PaperId "
+                    "WHERE pp.Id = %s AND pp.ProjectId = %s LIMIT 1",
+                    (cid, int(project_id)),
+                )
+                if row and row.get("PaperCode"):
+                    return str(row["PaperCode"]).strip()
+            row = self._fetch_one(
+                "SELECT p.PaperCode FROM projectpapers pp "
+                "INNER JOIN papers p ON pp.PaperId = p.PaperId "
+                "WHERE pp.Id = %s OR pp.PaperId = %s LIMIT 1",
+                (cid, cid),
+            )
+            if row and row.get("PaperCode"):
+                return str(row["PaperCode"]).strip()
+            row2 = self._fetch_one("SELECT PaperCode FROM papers WHERE PaperId = %s LIMIT 1", (cid,))
+            if row2 and row2.get("PaperCode"):
+                return str(row2["PaperCode"]).strip()
+        except Exception as ex:
+            logger.debug(f"Could not resolve PaperCode for candidate={candidate_id}: {ex}")
+        return ""
+
+    def is_generated_barcode_unique(self, generated_barcode: str) -> bool:
+        """Returns True if generated_barcode does not already exist in pdf_records."""
+        clean = str(generated_barcode or "").strip()
+        if not clean:
+            return False
+        try:
+            row = self._fetch_one(
+                "SELECT id FROM pdf_records WHERE generated_barcode = %s LIMIT 1",
+                (clean,),
+            )
+            return row is None
+        except Exception:
+            return True
+
+    def generate_unique_composite_barcode(
+        self,
+        paper_code: str = "",
+        bundle_no: str = "",
+        barcode_config: Optional[Dict[str, Any]] = None,
+        fallback_id: str = "BOOKLET",
+        output_dir: Optional[str] = None,
+    ) -> Tuple[str, int]:
+        """
+        Generates a guaranteed unique composite barcode from (Paper Code + Bundle No + Serial Number),
+        advancing the serial number until it does not collide in pdf_records (or output_dir PDF files).
+        """
+        from services.barcode_reader import BarcodeReader
+
+        cfg = barcode_config or {}
+        start_serial = max(1, int(cfg.get("SerialStart") or 1))
+        serial = self.get_next_barcode_serial(
+            paper_code=paper_code,
+            bundle_no=bundle_no,
+            start_serial=start_serial,
+        )
+        for _ in range(10000):
+            candidate = BarcodeReader.format_composite_barcode(
+                paper_code=paper_code,
+                bundle_no=bundle_no,
+                serial_no=serial,
+                barcode_config=cfg,
+                fallback_id=fallback_id,
+            )
+            db_unique = self.is_generated_barcode_unique(candidate)
+            file_unique = True
+            if output_dir:
+                stem = BarcodeReader.sanitize_barcode_filename(candidate)
+                if os.path.exists(os.path.join(output_dir, f"{stem}.pdf")):
+                    file_unique = False
+            if db_unique and file_unique:
+                return candidate, serial
+            serial += 1
+
+        ts_ser = int(datetime.datetime.now().strftime("%H%M%S"))
+        candidate = BarcodeReader.format_composite_barcode(
+            paper_code=paper_code,
+            bundle_no=bundle_no,
+            serial_no=ts_ser,
+            barcode_config=cfg,
+            fallback_id=fallback_id,
+        )
+        return candidate, ts_ser
+
+    def get_next_barcode_serial(
+        self,
+        paper_code: Optional[str] = None,
+        bundle_no: Optional[str] = None,
+        start_serial: int = 1
+    ) -> int:
+        """
+        Computes the next sequential serial number by inspecting existing pdf_records
+        for the matching bundle_no and paper_code prefix in generated_barcode.
+        """
+        import re as _re
+        base_start = max(1, int(start_serial or 1))
+        pc = str(paper_code or "").strip()
+        bn = str(bundle_no or "").strip()
+        try:
+            rows = self._fetch_all(
+                "SELECT generated_barcode FROM pdf_records WHERE COALESCE(bundle_no, '') = %s",
+                (bn,),
+            )
+            max_ser = 0
+            for r in rows or []:
+                gbc = str(r.get("generated_barcode") or "").strip()
+                if not gbc:
+                    continue
+                if pc and pc.lower() not in gbc.lower():
+                    continue
+                m = _re.search(r"(\d+)$", gbc)
+                if m:
+                    max_ser = max(max_ser, int(m.group(1)))
+            if max_ser > 0:
+                return max(base_start, max_ser + 1)
+            matching_cnt = sum(1 for r in (rows or []) if not pc or pc.lower() in str(r.get("generated_barcode") or "").lower())
+            if matching_cnt > 0:
+                return max(base_start, matching_cnt + 1)
+        except Exception as ex:
+            logger.debug(f"Next barcode serial lookup notice: {ex}")
+        return base_start
+
     def insert_pdf_record(
         self,
         pdf_name: str,
@@ -1607,7 +1896,9 @@ class DatabaseManager:
         remarks: Optional[str] = None,
         sha256_hash: Optional[str] = None,
         glare_score: Optional[float] = None,
-        roster_matched: Optional[int] = None
+        roster_matched: Optional[int] = None,
+        bundle_no: Optional[str] = None,
+        user_id: Optional[int] = None
     ) -> int:
         conn = self.get_raw_connection()
         cursor = conn.cursor()
@@ -1615,6 +1906,24 @@ class DatabaseManager:
         db_pdf_location = self.format_relative_db_path(pdf_location)
         if not status or str(status).strip().upper() == "VALID":
             status = "pending"
+
+        clean_bundle = str(bundle_no).strip() if bundle_no is not None and str(bundle_no).strip() else None
+
+        resolved_user_id: Optional[int] = None
+        if user_id is not None and str(user_id).strip():
+            try:
+                resolved_user_id = int(user_id)
+            except Exception:
+                resolved_user_id = None
+        if resolved_user_id is None:
+            try:
+                from services.auth_manager import auth_manager
+                cu = auth_manager.current_user
+                if isinstance(cu, dict) and cu.get("Id") is not None:
+                    resolved_user_id = int(cu.get("Id"))
+            except Exception:
+                resolved_user_id = None
+
         try:
             # Resolve ProjectId and ProjectPaperId
             p_id = None
@@ -1643,14 +1952,21 @@ class DatabaseManager:
             # Apply same logic as in project configuration: resolve candidate to projectpapers.Id
             resolved_projectpaperid = self._resolve_project_paper_id(cand_paper_id, project_id=p_id)
 
-            # 1. Insert into pdf_records with project_id and projectpaperid
+            if clean_bundle and p_id is not None and resolved_projectpaperid is not None:
+                conflict_msg = self.validate_bundle_number_for_project_paper(
+                    clean_bundle, p_id, resolved_projectpaperid, cursor=cursor
+                )
+                if conflict_msg:
+                    raise ValueError(conflict_msg)
+
+            # 1. Insert into pdf_records with project_id, projectpaperid, bundle_no, and user_id
             try:
                 sql = """
-                INSERT INTO pdf_records 
-                (project_id, projectpaperid, pdf_name, pdf_location, generated_barcode, inbuilt_barcode, total_pages, status, created_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                INSERT INTO pdf_records
+                (project_id, projectpaperid, pdf_name, pdf_location, generated_barcode, inbuilt_barcode, bundle_no, user_id, total_pages, status, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
                 """
-                cursor.execute(sql, (p_id, resolved_projectpaperid, pdf_name, db_pdf_location, generated_barcode, inbuilt_barcode, total_pages, status))
+                cursor.execute(sql, (p_id, resolved_projectpaperid, pdf_name, db_pdf_location, generated_barcode, inbuilt_barcode, clean_bundle, resolved_user_id, total_pages, status))
             except Exception:
                 try:
                     sql = """
@@ -1670,7 +1986,7 @@ class DatabaseManager:
             conn.commit()
             rec_id = cursor.lastrowid
 
-            # Update cryptographic hash & telemetry if provided
+            # Update cryptographic hash, telemetry, and optional bundle/user metadata if needed
             if rec_id and (sha256_hash or glare_score is not None or roster_matched is not None):
                 try:
                     cursor.execute("""
@@ -1689,6 +2005,8 @@ class DatabaseManager:
 
             return rec_id
 
+        except ValueError:
+            raise
         except Exception:
             try:
                 sql = "INSERT INTO pdf_records (pdf_name, pdf_location, generated_barcode, inbuilt_barcode, created_at) VALUES (%s, %s, %s, %s, NOW())"
@@ -1719,12 +2037,12 @@ class DatabaseManager:
                 conditions.append("project_id = %s")
                 params.append(int(project_id))
             if search_query:
-                conditions.append("(generated_barcode LIKE %s OR pdf_name LIKE %s)")
-                params.extend([f"%{search_query}%", f"%{search_query}%"])
+                conditions.append("(generated_barcode LIKE %s OR pdf_name LIKE %s OR COALESCE(bundle_no, '') LIKE %s)")
+                params.extend([f"%{search_query}%", f"%{search_query}%", f"%{search_query}%"])
             where_clause = " WHERE " + " AND ".join(conditions)
             q = (
                 "SELECT id, pdf_id, project_id, projectpaperid, pdf_name, pdf_location, "
-                "generated_barcode, inbuilt_barcode, total_pages, status, sync_status, synced_at, sync_error "
+                "generated_barcode, inbuilt_barcode, bundle_no, user_id, total_pages, status, sync_status, synced_at, sync_error "
                 f"FROM pdf_records{where_clause} ORDER BY 1 DESC LIMIT %s"
             )
             params.append(limit)
@@ -2848,7 +3166,7 @@ class DatabaseManager:
             "ProjectName": "p.ProjectName",
             "PaperCode": "COALESCE(pap.PaperCode, '')",
             "template_name": "COALESCE(t.template_name, '')",
-            "BarcodeText": "COALESCE(bc.Barcode, '')",
+            "BarcodeText": "COALESCE(bc.barcode_rule_name, '')",
             "output_folder": "COALESCE(pc.output_folder, '')"
         }
         for f_key, col_expr in proj_filter_cols.items():
@@ -2894,7 +3212,7 @@ class DatabaseManager:
                COALESCE(pap.PaperName, '') AS PaperName,
                COALESCE(t.template_name, '') AS template_name,
                COALESCE(t.total_pages, 32) AS total_pages,
-               COALESCE(bc.Barcode, '') AS BarcodeText
+               COALESCE(bc.barcode_rule_name, '') AS BarcodeText
         FROM projects p
         LEFT JOIN (
             SELECT pc1.*
@@ -2908,7 +3226,7 @@ class DatabaseManager:
         LEFT JOIN projectpapers pp ON pc.ProjectPaperId = pp.Id
         LEFT JOIN papers pap ON pp.PaperId = pap.PaperId
         LEFT JOIN template_configuration t ON pc.TemplateId = t.template_id
-        LEFT JOIN barcode_configuration bc ON pc.BarcodeId = bc.BarcodeId
+        LEFT JOIN barcode_configurations bc ON pc.BarcodeId = bc.id
         {where_clause}
         ORDER BY {order_col} {order_dir}
         LIMIT %s OFFSET %s
@@ -3004,16 +3322,19 @@ class DatabaseManager:
 
         if search:
             search_pat = f"%{search.strip()}%"
-            conditions.append("(generated_barcode LIKE %s OR pdf_name LIKE %s OR inbuilt_barcode LIKE %s)")
-            params.extend([search_pat, search_pat, search_pat])
+            conditions.append("(generated_barcode LIKE %s OR pdf_name LIKE %s OR inbuilt_barcode LIKE %s OR COALESCE(bundle_no, '') LIKE %s OR CAST(COALESCE(user_id, '') AS CHAR) LIKE %s)")
+            params.extend([search_pat, search_pat, search_pat, search_pat, search_pat])
 
         # Backend Column Filters
         filters = filters or {}
-        for f_key in ("pdf_name", "generated_barcode", "inbuilt_barcode", "status"):
+        for f_key in ("pdf_name", "generated_barcode", "inbuilt_barcode", "bundle_no", "status"):
             f_val = filters.get(f_key)
             if f_val and str(f_val).strip() and str(f_val).lower() not in ("all", "none"):
                 conditions.append(f"LOWER(COALESCE({f_key}, '')) LIKE %s")
                 params.append(f"%{str(f_val).strip().lower()}%")
+        if filters.get("user_id") is not None and str(filters.get("user_id")).strip().isdigit():
+            conditions.append("user_id = %s")
+            params.append(int(str(filters["user_id"]).strip()))
         sf = filters.get("sync_status")
         if sf is not None and str(sf).strip() and str(sf).lower() not in ("all", "none"):
             sf_low = str(sf).strip().lower()
@@ -3041,6 +3362,8 @@ class DatabaseManager:
             "pdf_name": "pdf_name",
             "generated_barcode": "generated_barcode",
             "inbuilt_barcode": "inbuilt_barcode",
+            "bundle_no": "bundle_no",
+            "user_id": "user_id",
             "total_pages": "total_pages",
             "status": "status",
             "sync_status": "sync_status"
@@ -3050,7 +3373,7 @@ class DatabaseManager:
 
         query_sql = f"""
         SELECT id, pdf_id, project_id, projectpaperid, pdf_name, pdf_location,
-               generated_barcode, inbuilt_barcode, total_pages, status,
+               generated_barcode, inbuilt_barcode, bundle_no, user_id, total_pages, status,
                sync_status, synced_at, sync_error
         FROM pdf_records
         {where_clause}
@@ -3172,6 +3495,477 @@ class DatabaseManager:
             cursor.execute("DELETE FROM master_question_papers WHERE id = %s", (int(record_id),))
             conn.commit()
             return cursor.rowcount > 0
+        finally:
+            cursor.close()
+            conn.close()
+
+    @staticmethod
+    def calculate_bundle_split(total_copies: int, bundle_quantity: int) -> List[int]:
+        """Splits total received copies into fixed-size bundles plus any remainder bundle."""
+        total = int(total_copies)
+        qty = int(bundle_quantity)
+        if total <= 0:
+            raise ValueError("Copies received must be greater than zero.")
+        if qty <= 0:
+            raise ValueError("Bundle quantity must be greater than zero.")
+        full_count, remainder = divmod(total, qty)
+        bundles = [qty] * full_count
+        if remainder > 0:
+            bundles.append(remainder)
+        return bundles
+
+    def _ensure_copy_intake_tables_with_cursor(self, cursor) -> None:
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS copy_receipts (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            project_id INT NOT NULL,
+            projectpaperid INT DEFAULT NULL,
+            paper_id INT DEFAULT NULL,
+            paper_code VARCHAR(100) NOT NULL,
+            paper_name VARCHAR(255) DEFAULT '',
+            copies_received INT NOT NULL,
+            create_bundles TINYINT(1) NOT NULL DEFAULT 1,
+            bundle_quantity INT DEFAULT NULL,
+            bundles_created INT NOT NULL DEFAULT 0,
+            user_id INT DEFAULT NULL,
+            remarks VARCHAR(255) DEFAULT '',
+            received_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_cr_project (project_id),
+            INDEX idx_cr_paper_code (paper_code),
+            INDEX idx_cr_projectpaperid (projectpaperid)
+        );
+        """)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS copy_bundles (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            receipt_id INT NOT NULL,
+            project_id INT NOT NULL,
+            projectpaperid INT DEFAULT NULL,
+            paper_code VARCHAR(100) NOT NULL,
+            bundle_no VARCHAR(100) NOT NULL,
+            bundle_sequence INT NOT NULL,
+            copies_count INT NOT NULL,
+            status VARCHAR(50) DEFAULT 'PENDING',
+            user_id INT DEFAULT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_cb_receipt (receipt_id),
+            INDEX idx_cb_project (project_id),
+            INDEX idx_cb_paper_code (paper_code),
+            INDEX idx_cb_bundle_no (bundle_no)
+        );
+        """)
+
+    def validate_bundle_number_for_project_paper(
+        self,
+        bundle_no: Optional[str],
+        project_id: Optional[Union[int, str]],
+        projectpaperid: Optional[Union[int, str]] = None,
+        cursor=None,
+    ) -> Optional[str]:
+        """
+        Ensures a bundle_no used for one (project_id, projectpaperid) combination
+        cannot be reused for a different projectpaperid within the same project_id.
+        Returns a user-facing error message if a conflict exists, else None.
+        """
+        b_no = str(bundle_no or "").strip()
+        if not b_no or project_id is None or str(project_id).strip() == "":
+            return None
+        try:
+            p_id = int(project_id)
+        except Exception:
+            return None
+
+        resolved_pp_id: Optional[int] = None
+        if projectpaperid is not None and str(projectpaperid).strip() != "":
+            try:
+                resolved_pp_id = self._resolve_project_paper_id(projectpaperid, project_id=p_id)
+                if resolved_pp_id is None:
+                    resolved_pp_id = int(projectpaperid)
+            except Exception:
+                return None
+
+        if resolved_pp_id is None:
+            return None
+
+        own_conn = None
+        cur = cursor
+        try:
+            if cur is None:
+                own_conn = self.get_raw_connection()
+                cur = own_conn.cursor()
+
+            def _extract_conflict(row_val) -> Tuple[Optional[int], str]:
+                if isinstance(row_val, dict):
+                    pp = row_val.get("projectpaperid")
+                    pc = str(row_val.get("PaperCode") or row_val.get("paper_code") or "").strip()
+                    return (int(pp) if pp is not None else None, pc)
+                if isinstance(row_val, (tuple, list)) and len(row_val) >= 1 and isinstance(row_val[0], (int, float)):
+                    pp = int(row_val[0])
+                    pc = str(row_val[1] or "").strip() if len(row_val) >= 2 and row_val[1] is not None else ""
+                    return (pp, pc)
+                return (None, "")
+
+            # 1. Check existing scanned PDFs in pdf_records
+            try:
+                cur.execute(
+                    """
+                    SELECT pr.projectpaperid, COALESCE(p.PaperCode, '') AS PaperCode
+                    FROM pdf_records pr
+                    LEFT JOIN projectpapers pp ON pr.projectpaperid = pp.Id
+                    LEFT JOIN papers p ON pp.PaperId = p.PaperId
+                    WHERE pr.project_id = %s
+                      AND LOWER(TRIM(COALESCE(pr.bundle_no, ''))) = LOWER(%s)
+                      AND pr.projectpaperid IS NOT NULL
+                      AND pr.projectpaperid != %s
+                    LIMIT 1
+                    """,
+                    (p_id, b_no, resolved_pp_id),
+                )
+                row_pdf = cur.fetchone()
+                c_pp, c_pc = _extract_conflict(row_pdf)
+                if c_pp is not None:
+                    return "Bundle number already used"
+            except Exception as e_pr:
+                logger.debug(f"pdf_records bundle validation check note: {e_pr}")
+
+            # 2. Check existing created bundles in copy_bundles
+            try:
+                cur.execute(
+                    """
+                    SELECT cb.projectpaperid, COALESCE(cb.paper_code, '') AS paper_code
+                    FROM copy_bundles cb
+                    WHERE cb.project_id = %s
+                      AND LOWER(TRIM(COALESCE(cb.bundle_no, ''))) = LOWER(%s)
+                      AND cb.projectpaperid IS NOT NULL
+                      AND cb.projectpaperid != %s
+                    LIMIT 1
+                    """,
+                    (p_id, b_no, resolved_pp_id),
+                )
+                row_cb = cur.fetchone()
+                c_pp, c_pc = _extract_conflict(row_cb)
+                if c_pp is not None:
+                    return "Bundle number already used"
+            except Exception as e_cb:
+                logger.debug(f"copy_bundles bundle validation check note: {e_cb}")
+
+            return None
+        finally:
+            if own_conn is not None:
+                try:
+                    cur.close()
+                except Exception:
+                    pass
+                try:
+                    own_conn.close()
+                except Exception:
+                    pass
+
+    def _insert_bundles_for_receipt_cursor(
+        self,
+        cursor,
+        receipt_id: int,
+        project_id: int,
+        projectpaperid: Optional[int],
+        paper_code: str,
+        copies_received: int,
+        bundle_quantity: int,
+        user_id: Optional[int] = None,
+        bundle_prefix: str = "",
+    ) -> List[Dict[str, Any]]:
+        prefix_clean = (bundle_prefix or "").strip().upper()
+        sizes = self.calculate_bundle_split(copies_received, bundle_quantity)
+
+        # Project-wide bundle sequence so bundle numbers never collide across paper codes in the same project
+        cursor.execute(
+            "SELECT COALESCE(MAX(bundle_sequence), 0) FROM copy_bundles WHERE project_id = %s",
+            (int(project_id),),
+        )
+        row_max = cursor.fetchone()
+        next_seq = int(row_max[0] if isinstance(row_max, (tuple, list)) and row_max and row_max[0] is not None else 0)
+
+        used_nos = set()
+        try:
+            cursor.execute(
+                "SELECT bundle_no FROM copy_bundles WHERE project_id = %s AND bundle_no IS NOT NULL",
+                (int(project_id),),
+            )
+            for row_u in (cursor.fetchall() or []):
+                val = row_u[0] if isinstance(row_u, (tuple, list)) else (row_u.get("bundle_no") if isinstance(row_u, dict) else None)
+                if val is not None and str(val).strip():
+                    used_nos.add(str(val).strip().lower())
+        except Exception:
+            pass
+        try:
+            cursor.execute(
+                "SELECT DISTINCT bundle_no FROM pdf_records WHERE project_id = %s AND bundle_no IS NOT NULL AND TRIM(bundle_no) != ''",
+                (int(project_id),),
+            )
+            for row_u in (cursor.fetchall() or []):
+                val = row_u[0] if isinstance(row_u, (tuple, list)) else (row_u.get("bundle_no") if isinstance(row_u, dict) else None)
+                if val is not None and str(val).strip():
+                    used_nos.add(str(val).strip().lower())
+        except Exception:
+            pass
+
+        created_bundles: List[Dict[str, Any]] = []
+        for size in sizes:
+            while True:
+                next_seq += 1
+                bundle_no = f"{prefix_clean}{next_seq:03d}" if prefix_clean else str(next_seq)
+                if bundle_no.lower() not in used_nos:
+                    used_nos.add(bundle_no.lower())
+                    break
+            cursor.execute(
+                """
+                INSERT INTO copy_bundles (
+                    receipt_id, project_id, projectpaperid, paper_code,
+                    bundle_no, bundle_sequence, copies_count, status, user_id
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    int(receipt_id),
+                    int(project_id),
+                    int(projectpaperid) if projectpaperid else None,
+                    str(paper_code).strip(),
+                    bundle_no,
+                    next_seq,
+                    int(size),
+                    "PENDING",
+                    int(user_id) if user_id is not None else None,
+                ),
+            )
+            created_bundles.append({
+                "id": cursor.lastrowid,
+                "receipt_id": int(receipt_id),
+                "project_id": int(project_id),
+                "projectpaperid": int(projectpaperid) if projectpaperid else None,
+                "paper_code": str(paper_code).strip(),
+                "bundle_no": bundle_no,
+                "bundle_sequence": next_seq,
+                "copies_count": int(size),
+                "status": "PENDING",
+            })
+        return created_bundles
+
+    def receive_copies_and_create_bundles(
+        self,
+        project_id: int,
+        paper_code: str,
+        copies_received: int,
+        create_bundles: bool = True,
+        bundle_quantity: Optional[int] = None,
+        projectpaperid: Optional[int] = None,
+        paper_id: Optional[int] = None,
+        paper_name: str = "",
+        user_id: Optional[int] = None,
+        remarks: str = "",
+        bundle_prefix: str = "",
+    ) -> Dict[str, Any]:
+        """Records received physical copies for a Project & Paper Code and optionally splits into bundles."""
+        if not project_id:
+            raise ValueError("Project is required.")
+        clean_code = (paper_code or "").strip()
+        if not clean_code:
+            raise ValueError("Paper Code is required.")
+        total_copies = int(copies_received)
+        if total_copies <= 0:
+            raise ValueError("Copies received must be greater than zero.")
+
+        b_qty: Optional[int] = None
+        if create_bundles:
+            b_qty = int(bundle_quantity or 0)
+            if b_qty <= 0:
+                raise ValueError("Bundle quantity must be greater than zero when creating bundles.")
+
+        conn = self.get_raw_connection()
+        cursor = conn.cursor()
+        try:
+            self._ensure_copy_intake_tables_with_cursor(cursor)
+            planned_bundles = self.calculate_bundle_split(total_copies, b_qty) if create_bundles and b_qty else []
+            cursor.execute(
+                """
+                INSERT INTO copy_receipts (
+                    project_id, projectpaperid, paper_id, paper_code, paper_name,
+                    copies_received, create_bundles, bundle_quantity, bundles_created,
+                    user_id, remarks
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    int(project_id),
+                    int(projectpaperid) if projectpaperid else None,
+                    int(paper_id) if paper_id else None,
+                    clean_code,
+                    (paper_name or "").strip(),
+                    total_copies,
+                    1 if create_bundles else 0,
+                    b_qty,
+                    len(planned_bundles),
+                    int(user_id) if user_id is not None else None,
+                    (remarks or "").strip(),
+                ),
+            )
+            receipt_id = cursor.lastrowid
+            created_bundles: List[Dict[str, Any]] = []
+            if create_bundles and b_qty:
+                created_bundles = self._insert_bundles_for_receipt_cursor(
+                    cursor=cursor,
+                    receipt_id=receipt_id,
+                    project_id=int(project_id),
+                    projectpaperid=projectpaperid,
+                    paper_code=clean_code,
+                    copies_received=total_copies,
+                    bundle_quantity=b_qty,
+                    user_id=user_id,
+                    bundle_prefix=bundle_prefix,
+                )
+            conn.commit()
+            return {
+                "receipt_id": receipt_id,
+                "copies_received": total_copies,
+                "bundle_count": len(created_bundles),
+                "bundles": created_bundles,
+            }
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cursor.close()
+            conn.close()
+
+    def generate_bundles_for_receipt(
+        self,
+        receipt_id: int,
+        bundle_quantity: int,
+        user_id: Optional[int] = None,
+        bundle_prefix: str = "",
+    ) -> Dict[str, Any]:
+        """Creates bundles for an existing copy receipt that does not yet have bundles."""
+        b_qty = int(bundle_quantity)
+        if b_qty <= 0:
+            raise ValueError("Bundle quantity must be greater than zero.")
+
+        conn = self.get_raw_connection()
+        cursor = conn.cursor(dictionary=True)
+        raw_cur = conn.cursor()
+        try:
+            self._ensure_copy_intake_tables_with_cursor(raw_cur)
+            cursor.execute("SELECT * FROM copy_receipts WHERE id = %s", (int(receipt_id),))
+            rec = cursor.fetchone()
+            if not rec:
+                raise ValueError(f"Copy receipt ID {receipt_id} not found.")
+            cursor.execute("SELECT COUNT(*) AS cnt FROM copy_bundles WHERE receipt_id = %s", (int(receipt_id),))
+            existing = cursor.fetchone()
+            if existing and int(existing.get("cnt") or 0) > 0:
+                raise ValueError("Bundles already exist for this receipt.")
+
+            created_bundles = self._insert_bundles_for_receipt_cursor(
+                cursor=raw_cur,
+                receipt_id=int(receipt_id),
+                project_id=int(rec["project_id"]),
+                projectpaperid=rec.get("projectpaperid"),
+                paper_code=rec["paper_code"],
+                copies_received=int(rec["copies_received"]),
+                bundle_quantity=b_qty,
+                user_id=user_id,
+                bundle_prefix=bundle_prefix,
+            )
+            raw_cur.execute(
+                """
+                UPDATE copy_receipts
+                SET create_bundles = 1, bundle_quantity = %s, bundles_created = %s
+                WHERE id = %s
+                """,
+                (b_qty, len(created_bundles), int(receipt_id)),
+            )
+            conn.commit()
+            return {
+                "receipt_id": int(receipt_id),
+                "bundle_count": len(created_bundles),
+                "bundles": created_bundles,
+            }
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cursor.close()
+            raw_cur.close()
+            conn.close()
+
+    def get_copy_receipts(self, project_id: Optional[int] = None, search: str = "") -> List[Dict[str, Any]]:
+        """Returns physical copy receipts joined with ProjectName and receiver Name."""
+        conditions = []
+        params: List[Any] = []
+        if project_id:
+            conditions.append("cr.project_id = %s")
+            params.append(int(project_id))
+        if search and search.strip():
+            pat = f"%{search.strip()}%"
+            conditions.append("(cr.paper_code LIKE %s OR cr.paper_name LIKE %s OR p.ProjectName LIKE %s OR cr.remarks LIKE %s)")
+            params.extend([pat, pat, pat, pat])
+
+        where_sql = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+        sql = f"""
+            SELECT cr.*, p.ProjectName, u.Name AS ReceivedByName
+            FROM copy_receipts cr
+            LEFT JOIN projects p ON cr.project_id = p.ProjectId
+            LEFT JOIN users u ON cr.user_id = u.Id
+            {where_sql}
+            ORDER BY cr.id DESC
+        """
+        try:
+            return self._fetch_all(sql, tuple(params) if params else None)
+        except Exception as e:
+            logger.debug(f"get_copy_receipts note: {e}")
+            return []
+
+    def get_copy_bundles(
+        self,
+        receipt_id: Optional[int] = None,
+        project_id: Optional[int] = None,
+        paper_code: str = "",
+    ) -> List[Dict[str, Any]]:
+        """Returns auto-created copy bundles filtered by receipt, project, or paper code."""
+        conditions = []
+        params: List[Any] = []
+        if receipt_id is not None:
+            conditions.append("cb.receipt_id = %s")
+            params.append(int(receipt_id))
+        if project_id:
+            conditions.append("cb.project_id = %s")
+            params.append(int(project_id))
+        if paper_code and paper_code.strip():
+            conditions.append("cb.paper_code = %s")
+            params.append(paper_code.strip())
+
+        where_sql = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+        sql = f"""
+            SELECT cb.*, p.ProjectName
+            FROM copy_bundles cb
+            LEFT JOIN projects p ON cb.project_id = p.ProjectId
+            {where_sql}
+            ORDER BY cb.receipt_id DESC, cb.bundle_sequence ASC
+        """
+        try:
+            return self._fetch_all(sql, tuple(params) if params else None)
+        except Exception as e:
+            logger.debug(f"get_copy_bundles note: {e}")
+            return []
+
+    def delete_copy_receipt(self, receipt_id: int) -> bool:
+        """Deletes a copy receipt and any bundles generated from it."""
+        conn = self.get_raw_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute("DELETE FROM copy_bundles WHERE receipt_id = %s", (int(receipt_id),))
+            cursor.execute("DELETE FROM copy_receipts WHERE id = %s", (int(receipt_id),))
+            deleted = cursor.rowcount > 0
+            conn.commit()
+            return deleted
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             cursor.close()
             conn.close()

@@ -1669,9 +1669,11 @@ class MainWindow(QMainWindow):
         """)
         self.lbl_banner_dot.setStyleSheet("color: #16a34a; font-size: 14px; background: transparent;")
         paper_info = f" <span style='color: #64748b; font-weight: normal;'>| Paper:</span> <b style='color: #0f172a;'>{paper_name}</b>" if paper_name else ""
+        bundle_val = (session_data.get("bundle_no") if isinstance(session_data, dict) else None) or (self.osm_view._get_active_bundle_no() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_bundle_no") else None)
+        bundle_info = f" <span style='color: #64748b; font-weight: normal;'>| Bundle:</span> <b style='color: #0f766e;'>{bundle_val}</b>" if bundle_val else ""
         self.lbl_banner_title.setText(
             f"<span style='color: #0f766e; font-weight: 700; font-size: 12.5px;'>Project Scan Active:</span> "
-            f"<b style='color: #0f172a; font-size: 12.5px;'>{proj_name}</b>{paper_info}"
+            f"<b style='color: #0f172a; font-size: 12.5px;'>{proj_name}</b>{paper_info}{bundle_info}"
         )
         scanned_cnt = len(getattr(getattr(self, "osm_view", None), "live_booklet_images", []))
         self.lbl_banner_detail.setText(

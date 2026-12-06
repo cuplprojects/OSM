@@ -1318,45 +1318,66 @@ class DatabaseSyncService:
             return 0, 0
 
         peer_cols = self._get_column_names(peer_cur, "project_configuration")
+        loc_cols = self._get_column_names(loc_cur, "project_configuration")
+
+        def _ts_val(row: Optional[Dict[str, Any]]) -> str:
+            if not row:
+                return ""
+            val = row.get("updated_at") or row.get("created_at") or ""
+            return str(val)
+
+        loc_cur.execute("SELECT * FROM project_configuration")
+        loc_rows = loc_cur.fetchall()
+        loc_by_id = {r["ProjectConfigId"]: r for r in loc_rows if r.get("ProjectConfigId") is not None}
+        loc_by_proj = {r["ProjectId"]: r for r in loc_rows if r.get("ProjectId") is not None}
 
         peer_cur.execute("SELECT * FROM project_configuration")
-        for pc in peer_cur.fetchall():
+        peer_rows = peer_cur.fetchall()
+        peer_by_id = {r["ProjectConfigId"]: r for r in peer_rows if r.get("ProjectConfigId") is not None}
+        peer_by_proj = {r["ProjectId"]: r for r in peer_rows if r.get("ProjectId") is not None}
+
+        has_loc_ocr = (not loc_cols) or ("ocr_validation_mode" in loc_cols)
+        has_peer_ocr = "ocr_validation_mode" in peer_cols
+
+        for pc in peer_rows:
+            cid = pc["ProjectConfigId"]
+            pid = pc.get("ProjectId")
+            existing_loc = loc_by_id.get(cid) or (loc_by_proj.get(pid) if pid is not None else None)
+            if existing_loc and _ts_val(pc) <= _ts_val(existing_loc):
+                continue
+
             ppid = pc.get("ProjectPaperId")
-            if not ppid and pc.get("PaperId") and pc.get("ProjectId"):
-                # Look up ProjectPaperId from projectpapers matching ProjectId & PaperId
+            if not ppid and pc.get("PaperId") and pid:
                 loc_cur.execute(
                     "SELECT Id FROM projectpapers WHERE ProjectId = %s AND PaperId = %s LIMIT 1",
-                    (pc.get("ProjectId"), pc.get("PaperId"))
+                    (pid, pc.get("PaperId"))
                 )
                 r_pp = loc_cur.fetchone()
                 if r_pp:
                     ppid = r_pp["Id"]
 
-            loc_cur.execute("""
-            INSERT INTO project_configuration (
-                ProjectConfigId, ProjectId, TemplateId, BarcodeId, ProjectPaperId,
-                input_folder, output_folder, status, created_at, updated_at
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON DUPLICATE KEY UPDATE
-            ProjectId = VALUES(ProjectId), TemplateId = VALUES(TemplateId), BarcodeId = VALUES(BarcodeId),
-            ProjectPaperId = COALESCE(VALUES(ProjectPaperId), ProjectPaperId),
-            input_folder = VALUES(input_folder), output_folder = VALUES(output_folder),
-            status = VALUES(status), updated_at = VALUES(updated_at)
-            """, (
-                pc["ProjectConfigId"], pc["ProjectId"], pc.get("TemplateId"), pc.get("BarcodeId"),
-                ppid, pc.get("input_folder", ""), pc.get("output_folder", ""),
-                pc.get("status", 1), pc.get("created_at"), pc.get("updated_at")
-            ))
-            if loc_cur.rowcount > 0:
-                pulled += 1
-
-        loc_cur.execute("SELECT * FROM project_configuration")
-        all_loc_configs = loc_cur.fetchall()
-
-        if "ProjectPaperId" in peer_cols:
-            for pc in all_loc_configs:
-                peer_cur.execute("""
+            target_cid = existing_loc["ProjectConfigId"] if existing_loc else cid
+            if has_loc_ocr and has_peer_ocr:
+                loc_cur.execute("""
+                INSERT INTO project_configuration (
+                    ProjectConfigId, ProjectId, TemplateId, BarcodeId, ProjectPaperId,
+                    input_folder, output_folder, ocr_validation_mode, status, created_at, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON DUPLICATE KEY UPDATE
+                ProjectId = VALUES(ProjectId), TemplateId = VALUES(TemplateId), BarcodeId = VALUES(BarcodeId),
+                ProjectPaperId = COALESCE(VALUES(ProjectPaperId), ProjectPaperId),
+                input_folder = VALUES(input_folder), output_folder = VALUES(output_folder),
+                ocr_validation_mode = COALESCE(VALUES(ocr_validation_mode), ocr_validation_mode),
+                status = VALUES(status), updated_at = VALUES(updated_at)
+                """, (
+                    target_cid, pid, pc.get("TemplateId"), pc.get("BarcodeId"),
+                    ppid, pc.get("input_folder", ""), pc.get("output_folder", ""),
+                    pc.get("ocr_validation_mode") or "on_scan",
+                    pc.get("status", 1), pc.get("created_at"), pc.get("updated_at")
+                ))
+            else:
+                loc_cur.execute("""
                 INSERT INTO project_configuration (
                     ProjectConfigId, ProjectId, TemplateId, BarcodeId, ProjectPaperId,
                     input_folder, output_folder, status, created_at, updated_at
@@ -1368,14 +1389,76 @@ class DatabaseSyncService:
                 input_folder = VALUES(input_folder), output_folder = VALUES(output_folder),
                 status = VALUES(status), updated_at = VALUES(updated_at)
                 """, (
-                    pc["ProjectConfigId"], pc["ProjectId"], pc.get("TemplateId"), pc.get("BarcodeId"),
-                    pc.get("ProjectPaperId"), pc.get("input_folder", ""), pc.get("output_folder", ""),
+                    target_cid, pid, pc.get("TemplateId"), pc.get("BarcodeId"),
+                    ppid, pc.get("input_folder", ""), pc.get("output_folder", ""),
                     pc.get("status", 1), pc.get("created_at"), pc.get("updated_at")
                 ))
+            if loc_cur.rowcount > 0:
+                pulled += 1
+                updated_copy = dict(pc)
+                updated_copy["ProjectConfigId"] = target_cid
+                updated_copy["ProjectPaperId"] = ppid
+                loc_by_id[target_cid] = updated_copy
+                if pid is not None:
+                    loc_by_proj[pid] = updated_copy
+
+        loc_cur.execute("SELECT * FROM project_configuration")
+        all_loc_configs = loc_cur.fetchall()
+
+        if "ProjectPaperId" in peer_cols:
+            for pc in all_loc_configs:
+                cid = pc["ProjectConfigId"]
+                pid = pc.get("ProjectId")
+                existing_peer = peer_by_id.get(cid) or (peer_by_proj.get(pid) if pid is not None else None)
+                if existing_peer and _ts_val(pc) <= _ts_val(existing_peer):
+                    continue
+                target_peer_cid = existing_peer["ProjectConfigId"] if existing_peer else cid
+                if has_peer_ocr and has_loc_ocr:
+                    peer_cur.execute("""
+                    INSERT INTO project_configuration (
+                        ProjectConfigId, ProjectId, TemplateId, BarcodeId, ProjectPaperId,
+                        input_folder, output_folder, ocr_validation_mode, status, created_at, updated_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON DUPLICATE KEY UPDATE
+                    ProjectId = VALUES(ProjectId), TemplateId = VALUES(TemplateId), BarcodeId = VALUES(BarcodeId),
+                    ProjectPaperId = COALESCE(VALUES(ProjectPaperId), ProjectPaperId),
+                    input_folder = VALUES(input_folder), output_folder = VALUES(output_folder),
+                    ocr_validation_mode = COALESCE(VALUES(ocr_validation_mode), ocr_validation_mode),
+                    status = VALUES(status), updated_at = VALUES(updated_at)
+                    """, (
+                        target_peer_cid, pid, pc.get("TemplateId"), pc.get("BarcodeId"),
+                        pc.get("ProjectPaperId"), pc.get("input_folder", ""), pc.get("output_folder", ""),
+                        pc.get("ocr_validation_mode") or "on_scan",
+                        pc.get("status", 1), pc.get("created_at"), pc.get("updated_at")
+                    ))
+                else:
+                    peer_cur.execute("""
+                    INSERT INTO project_configuration (
+                        ProjectConfigId, ProjectId, TemplateId, BarcodeId, ProjectPaperId,
+                        input_folder, output_folder, status, created_at, updated_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON DUPLICATE KEY UPDATE
+                    ProjectId = VALUES(ProjectId), TemplateId = VALUES(TemplateId), BarcodeId = VALUES(BarcodeId),
+                    ProjectPaperId = COALESCE(VALUES(ProjectPaperId), ProjectPaperId),
+                    input_folder = VALUES(input_folder), output_folder = VALUES(output_folder),
+                    status = VALUES(status), updated_at = VALUES(updated_at)
+                    """, (
+                        target_peer_cid, pid, pc.get("TemplateId"), pc.get("BarcodeId"),
+                        pc.get("ProjectPaperId"), pc.get("input_folder", ""), pc.get("output_folder", ""),
+                        pc.get("status", 1), pc.get("created_at"), pc.get("updated_at")
+                    ))
                 if peer_cur.rowcount > 0:
                     pushed += 1
         else:
             for pc in all_loc_configs:
+                cid = pc["ProjectConfigId"]
+                pid = pc.get("ProjectId")
+                existing_peer = peer_by_id.get(cid) or (peer_by_proj.get(pid) if pid is not None else None)
+                if existing_peer and _ts_val(pc) <= _ts_val(existing_peer):
+                    continue
+                target_peer_cid = existing_peer["ProjectConfigId"] if existing_peer else cid
                 # Resolve PaperId and SubjectId for legacy peer schema if missing
                 paper_id = pc.get("PaperId")
                 sub_id = pc.get("SubjectId")
@@ -1406,7 +1489,7 @@ class DatabaseSyncService:
                 input_folder = VALUES(input_folder), output_folder = VALUES(output_folder),
                 status = VALUES(status), updated_at = VALUES(updated_at)
                 """, (
-                    pc["ProjectConfigId"], pc["ProjectId"], sub_id or 1, pc.get("TemplateId"), pc.get("BarcodeId"),
+                    target_peer_cid, pid, sub_id or 1, pc.get("TemplateId"), pc.get("BarcodeId"),
                     paper_id or 1, paper_code or "", pc.get("input_folder", ""), pc.get("output_folder", ""),
                     pc.get("status", 1), pc.get("created_at"), pc.get("updated_at")
                 ))

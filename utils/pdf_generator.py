@@ -579,7 +579,10 @@ class PDFGenerator:
         quality: Optional[int] = None,
         brightness: Optional[int] = None,
         skip_brightness_paths: Optional[set] = None,
-        preprocessed: bool = False
+        preprocessed: bool = False,
+        paper_code: str = "",
+        bundle_no: str = "",
+        serial_no: Optional[Union[int, str]] = None
     ) -> bool:
         """
         Compiles a list of image file paths into a single stamped multi-page PDF,
@@ -604,8 +607,15 @@ class PDFGenerator:
 
         stamp_pos = barcode_config.get("Position", "TOP_RIGHT")
         b_type = barcode_config.get("BarcodeType", "Code 128")
-        custom_fmt = barcode_config.get("CustomFormat", "{PREFIX}-{BOOKLET_ID}-P{PAGE:02d}")
-        prefix = barcode_config.get("Prefix", "EXAM2026")
+        custom_fmt = barcode_config.get("CustomFormat", "{PAPER_CODE}-{BUNDLE_NO}-{SERIAL}-P{PAGE:02d}")
+        prefix = barcode_config.get("Prefix", "")
+        s_digits = max(1, min(8, int(barcode_config.get("SerialDigits") or 3)))
+        serial_str = ""
+        if serial_no is not None and str(serial_no).strip() != "":
+            try:
+                serial_str = f"{int(serial_no):0{s_digits}d}"
+            except Exception:
+                serial_str = str(serial_no).strip()
 
         # Clean barcode_value once
         clean_booklet_id = str(barcode_value).strip() if barcode_value else ""
@@ -683,12 +693,21 @@ class PDFGenerator:
                     # Stamp Barcode on every page
                     if stamp_barcode and barcode_value:
                         try:
-                            page_specific_barcode = custom_fmt.format(
-                                PREFIX=prefix,
-                                BOOKLET_ID=clean_booklet_id,
-                                PAGE=p_num
-                            )
+                            if "{PREFIX}" in custom_fmt or "{BOOKLET_ID}" in custom_fmt:
+                                page_specific_barcode = f"{barcode_value}-P{p_num:02d}"
+                            else:
+                                page_specific_barcode = custom_fmt.format(
+                                    BARCODE=str(barcode_value),
+                                    PAPER_CODE=str(paper_code or ""),
+                                    BUNDLE_NO=str(bundle_no or ""),
+                                    SERIAL=serial_str or clean_booklet_id,
+                                    PREFIX="",
+                                    BOOKLET_ID=clean_booklet_id,
+                                    PAGE=p_num
+                                ).strip("-_/")
                         except Exception:
+                            page_specific_barcode = f"{barcode_value}-P{p_num:02d}"
+                        if not page_specific_barcode:
                             page_specific_barcode = f"{barcode_value}-P{p_num:02d}"
 
                         cls._draw_barcode_stamp(
@@ -751,7 +770,9 @@ class PDFGenerator:
         paper_id: Optional[Union[str, int]] = None,
         dpi: Optional[int] = None,
         quality: Optional[int] = None,
-        brightness: Optional[int] = None
+        brightness: Optional[int] = None,
+        bundle_no: Optional[str] = None,
+        user_id: Optional[int] = None
     ) -> Tuple[bool, str, Dict[str, Any], Dict[str, Any]]:
         """
         Master Pipeline Method:
@@ -787,24 +808,11 @@ class PDFGenerator:
             if bc_res["success"]:
                 detected_inbuilt_bc = bc_res["barcode"]
 
-        # Generate unique tracking barcode identifier
+        # Generate unique tracking barcode identifier using Paper Code + Bundle No + Serial Number
         folder_basename = os.path.basename(os.path.normpath(input_folder))
         booklet_identifier = detected_inbuilt_bc or folder_basename
-        final_tracking_barcode = BarcodeReader.format_tracking_barcode(barcode_prefix, booklet_identifier)
 
-        # 2. Sequence Validation
-        validation_report = {}
-        if validate_page_numbers:
-            is_valid, validation_report = PageNumberValidator.validate_images_list(
-                images,
-                template_config=template_config,
-                skip_first_n=skip_first_n
-            )
-            if not is_valid:
-                err_summary = "; ".join(validation_report.get("errors", ["Sequence Validation Failed"]))
-                return False, f"Validation Failed: {err_summary}", validation_report, {}
-
-        # 3. Output Path Resolution - Structure: {output_folder}/{project_id}/{paper_id}/copies/{barcode}.pdf
+        # Resolve Project, Paper, and PaperCode before naming PDF & stamping barcode
         resolved_proj_id = project_id
         if resolved_proj_id is None and project_config:
             resolved_proj_id = project_config.get("ProjectId")
@@ -825,6 +833,49 @@ class PDFGenerator:
 
         # Resolve to valid ProjectPaperId from projectpapers table
         p_paper_id = db._resolve_project_paper_id(resolved_paper_id, project_id=resolved_proj_id)
+        resolved_paper_code = db.get_paper_code_for_project_paper(p_paper_id, project_id=resolved_proj_id) if hasattr(db, "get_paper_code_for_project_paper") else ""
+        bc_cfg_eff = dict(barcode_config or {})
+        if barcode_prefix and "Prefix" not in bc_cfg_eff:
+            bc_cfg_eff["Prefix"] = barcode_prefix
+
+        start_ser = int(bc_cfg_eff.get("SerialStart") or 1)
+        if resolved_paper_code or (bundle_no and str(bundle_no).strip()):
+            if hasattr(db, "generate_unique_composite_barcode"):
+                final_tracking_barcode, resolved_serial_no = db.generate_unique_composite_barcode(
+                    paper_code=resolved_paper_code,
+                    bundle_no=str(bundle_no or ""),
+                    barcode_config=bc_cfg_eff,
+                    fallback_id=booklet_identifier,
+                )
+            else:
+                resolved_serial_no = (
+                    db.get_next_barcode_serial(paper_code=resolved_paper_code, bundle_no=bundle_no, start_serial=start_ser)
+                    if hasattr(db, "get_next_barcode_serial") else start_ser
+                )
+                final_tracking_barcode = BarcodeReader.format_composite_barcode(
+                    paper_code=resolved_paper_code,
+                    bundle_no=str(bundle_no or ""),
+                    serial_no=resolved_serial_no,
+                    barcode_config=bc_cfg_eff,
+                    fallback_id=booklet_identifier,
+                )
+        else:
+            resolved_serial_no = start_ser
+            final_tracking_barcode = BarcodeReader.format_tracking_barcode(barcode_prefix, booklet_identifier)
+
+        # 2. Sequence Validation
+        validation_report = {}
+        if validate_page_numbers:
+            is_valid, validation_report = PageNumberValidator.validate_images_list(
+                images,
+                template_config=template_config,
+                skip_first_n=skip_first_n
+            )
+            if not is_valid:
+                err_summary = "; ".join(validation_report.get("errors", ["Sequence Validation Failed"]))
+                return False, f"Validation Failed: {err_summary}", validation_report, {}
+
+        # 3. Output Path Resolution - Structure: {output_folder}/{project_id}/{paper_id}/copies/{barcode}.pdf
 
         norm_out = output_folder.replace("\\", "/").rstrip("/")
         expected_suffix = f"/{resolved_proj_id}/{p_paper_id}/copies"
@@ -850,7 +901,7 @@ class PDFGenerator:
             logger.error(f"Cannot create output directory {physical_out_dir}: {e}")
             return False, f"Output directory cannot be created: {physical_out_dir} ({e})", validation_report, {}
 
-        pdf_filename = f"{final_tracking_barcode}.pdf"
+        pdf_filename = f"{BarcodeReader.sanitize_barcode_filename(final_tracking_barcode)}.pdf"
         output_pdf_path = os.path.join(physical_out_dir, pdf_filename)
 
         # 4. Generate Stamped PDF
@@ -861,10 +912,13 @@ class PDFGenerator:
             stamp_barcode=True,
             inbuilt_barcode=detected_inbuilt_bc,
             template_config=template_config,
-            barcode_config=barcode_config,
+            barcode_config=bc_cfg_eff,
             dpi=dpi,
             quality=quality,
-            brightness=brightness
+            brightness=brightness,
+            paper_code=resolved_paper_code,
+            bundle_no=str(bundle_no or ""),
+            serial_no=resolved_serial_no
         )
 
         if not pdf_success:
@@ -901,7 +955,9 @@ class PDFGenerator:
             paper_id=resolved_paper_id,
             project_paper_id=p_paper_id,
             sha256_hash=sha256_hash,
-            roster_matched=roster_matched
+            roster_matched=roster_matched,
+            bundle_no=bundle_no,
+            user_id=user_id
         )
 
         if record_id and hasattr(db, "mark_candidate_scanned") and barcode_to_match:
@@ -918,6 +974,8 @@ class PDFGenerator:
             "full_path": os.path.abspath(output_pdf_path),
             "generated_barcode": final_tracking_barcode,
             "inbuilt_barcode": detected_inbuilt_bc,
+            "bundle_no": bundle_no,
+            "user_id": user_id,
             "total_pages": len(images)
         }
 

@@ -107,7 +107,10 @@ class TestOutputFolderResolution(unittest.TestCase):
             self.osm_view.combo_barcode.setCurrentIndex(0)
 
         self.osm_view.set_ocr_validation_mode("off")
+        self.osm_view.txt_live_bundle_no.setText("BND-101")
+        self.osm_view._suppress_dialogs = True
         self.osm_view._start_live_scan_session()
+        self.osm_view._suppress_dialogs = False
         self.assertTrue(self.osm_view._live_session_active)
         self.assertTrue(
             self.osm_view._live_session_pdf_path.startswith(custom_osm_root + "/"),

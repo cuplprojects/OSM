@@ -383,6 +383,62 @@ class BarcodeReader:
         return f"{clean_prefix}-{clean_booklet}"
 
     @classmethod
+    def format_composite_barcode(
+        cls,
+        paper_code: str = "",
+        bundle_no: str = "",
+        serial_no: Optional[Union[int, str]] = None,
+        barcode_config: Optional[Dict[str, Any]] = None,
+        page_num: Optional[int] = None,
+        fallback_id: str = "BOOKLET",
+    ) -> str:
+        """
+        Builds a barcode strictly from database columns: Paper Code + Bundle No + Serial Number
+        (no legacy prefix) using the configured Separator and SerialDigits.
+        """
+        cfg = barcode_config or {}
+        if cfg.get("Separator") is not None:
+            sep = str(cfg.get("Separator"))
+        else:
+            pat = str(cfg.get("CustomFormat") or "")
+            m_sep = re.search(r"\{(?:PAPER_CODE|BUNDLE_NO)\}([^{A-Za-z0-9]*)\{(?:BUNDLE_NO|SERIAL)\}", pat)
+            sep = m_sep.group(1) if m_sep else "-"
+        inc_pc = bool(int(cfg.get("IncludePaperCode", 1)) if str(cfg.get("IncludePaperCode", 1)).isdigit() else cfg.get("IncludePaperCode", True))
+        inc_bn = bool(int(cfg.get("IncludeBundleNo", 1)) if str(cfg.get("IncludeBundleNo", 1)).isdigit() else cfg.get("IncludeBundleNo", True))
+        digits = max(1, min(8, int(cfg.get("SerialDigits") or 3)))
+
+        clean_pc = re.sub(r"[^A-Za-z0-9_/-]", "", str(paper_code or "").strip())
+        clean_bn = re.sub(r"[^A-Za-z0-9_/-]", "", str(bundle_no or "").strip())
+
+        serial_str = ""
+        if serial_no is not None and str(serial_no).strip() != "":
+            try:
+                serial_str = f"{int(serial_no):0{digits}d}"
+            except Exception:
+                serial_str = re.sub(r"[^A-Za-z0-9_-]", "", str(serial_no).strip())
+
+        parts = []
+        if inc_pc and clean_pc:
+            parts.append(clean_pc)
+        if inc_bn and clean_bn:
+            parts.append(clean_bn)
+        if serial_str:
+            parts.append(serial_str)
+
+        if not parts:
+            parts.append(re.sub(r"[^A-Za-z0-9_-]", "", fallback_id or "BOOKLET") or "BOOKLET")
+
+        base_code = sep.join(parts)
+        if page_num is not None:
+            return f"{base_code}-P{int(page_num):02d}"
+        return base_code
+
+    @classmethod
+    def sanitize_barcode_filename(cls, barcode_str: str) -> str:
+        """Converts a barcode value into a safe cross-platform filename stem."""
+        return re.sub(r'[\\/:*?"<>|]+', "_", str(barcode_str or "BOOKLET")).strip() or "BOOKLET"
+
+    @classmethod
     def validate_barcode_syntax(cls, code: str, mask: Optional[str] = None) -> Tuple[bool, str]:
         """
         Validates structural format against institutional roll number / barcode mask.
