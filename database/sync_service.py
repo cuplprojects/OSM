@@ -172,6 +172,24 @@ class DatabaseSyncService:
         cfg["sync_target_database"] = peer_database.strip()
         return save_db_config(cfg)
 
+    def set_sync_peer_config(
+        self,
+        host: str,
+        port: int,
+        user: str,
+        password: str,
+        peer_database: str,
+    ) -> bool:
+        """Saves remote/peer sync MySQL server configuration independently from active local DB."""
+        cfg = get_db_config()
+        cfg["sync_target_host"] = str(host).strip()
+        cfg["sync_target_port"] = int(port or 3306)
+        cfg["sync_target_user"] = str(user).strip()
+        cfg["sync_target_password"] = str(password)
+        if peer_database and str(peer_database).strip():
+            cfg["sync_target_database"] = str(peer_database).strip()
+        return save_db_config(cfg)
+
     def is_mysql_available(self, timeout: int = 3) -> Tuple[bool, str]:
         """Checks if current MySQL server is reachable."""
         try:
@@ -701,42 +719,31 @@ class DatabaseSyncService:
             peer_conn = self.get_peer_connection()
             peer_cur = peer_conn.cursor(dictionary=True)
             scripts_tbl = self._resolve_server_scripts_table(peer_cur)
+            self._ensure_non_unique_barcode_index(peer_cur, scripts_tbl, "GeneratedBarcode")
 
-            paper_id = r.get("projectpaperid") or r.get("paper_id") or 1
             gen_bc = (r.get("generated_barcode") or "").strip()
             if not gen_bc:
                 return False
 
-            # Default status to pending instead of VALID
-            r_status = (r.get("status") or "").strip()
-            status_to_push = "pending" if (not r_status or r_status.upper() == "VALID") else r_status
-
-            peer_cur.execute(f"""
-            INSERT INTO `{scripts_tbl}` (
-                InBuiltBarcode, GeneratedBarcode, ProjectPaperId, ProjectId, CleanPdfUrl,
-                Status, CreatedAt, UpdatedAt
+            new_script_id = self._insert_script_row(
+                peer_cur,
+                scripts_tbl,
+                inbuilt_barcode=r.get("inbuilt_barcode"),
+                generated_barcode=gen_bc,
+                project_paper_id=r.get("projectpaperid") or r.get("paper_id") or 1,
+                project_id=r.get("project_id", 1),
+                clean_pdf_url=r.get("pdf_location", ""),
+                raw_status=r.get("status"),
+                created_at=r.get("created_at") or datetime.datetime.now(),
+                local_record_id=record_id,
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
-            ON DUPLICATE KEY UPDATE
-            CleanPdfUrl = VALUES(CleanPdfUrl),
-            InBuiltBarcode = COALESCE(VALUES(InBuiltBarcode), InBuiltBarcode),
-            ProjectPaperId = VALUES(ProjectPaperId),
-            ProjectId = COALESCE(VALUES(ProjectId), ProjectId),
-            Status = VALUES(Status),
-            UpdatedAt = NOW()
-            """, (
-                r.get("inbuilt_barcode"),
-                gen_bc,
-                paper_id,
-                r.get("project_id", 1),
-                r.get("pdf_location", ""),
-                status_to_push,
-                r.get("created_at") or datetime.datetime.now()
-            ))
             peer_conn.commit()
 
-            # Mark local record as synced ONLY after peer commit succeeded
-            loc_cur.execute("UPDATE pdf_records SET sync_status = 1, synced_at = NOW(), sync_error = NULL WHERE id = %s", (record_id,))
+            # Mark local record as synced ONLY after peer commit succeeded (and link peer Scripts.Id)
+            loc_cur.execute(
+                "UPDATE pdf_records SET sync_status = 1, synced_at = NOW(), sync_error = NULL, pdf_id = COALESCE(%s, pdf_id) WHERE id = %s",
+                (str(new_script_id) if new_script_id else None, record_id),
+            )
             local_conn.commit()
             return True
         except Exception as e:
@@ -1163,27 +1170,65 @@ class DatabaseSyncService:
         if not self._peer_table_exists(peer_cur, "template_configuration"):
             return 0, 0
 
+        extra_cols = [
+            ("brightness_pages", "VARCHAR(100) DEFAULT 'ALL'"),
+            ("pages_per_image", "TINYINT(1) DEFAULT 1"),
+            ("page_layout", "VARCHAR(32) DEFAULT 'single'"),
+            ("auto_split_facing", "TINYINT(1) DEFAULT 0"),
+            ("first_spread_inside_cover", "TINYINT(1) DEFAULT 0"),
+            ("ocr_validation_mode", "VARCHAR(32) DEFAULT 'on_scan'"),
+            ("right_page_no_position", "VARCHAR(100) DEFAULT NULL"),
+            ("sample_images", "TEXT DEFAULT NULL"),
+        ]
         for cur in (loc_cur, peer_cur):
-            try:
-                cur.execute("SHOW COLUMNS FROM template_configuration LIKE 'brightness_pages'")
-                if not cur.fetchone():
-                    cur.execute("ALTER TABLE template_configuration ADD COLUMN brightness_pages VARCHAR(100) DEFAULT 'ALL'")
-            except Exception:
-                pass
+            for col_name, col_def in extra_cols:
+                try:
+                    cur.execute(f"SHOW COLUMNS FROM template_configuration LIKE '{col_name}'")
+                    if not cur.fetchone():
+                        cur.execute(f"ALTER TABLE template_configuration ADD COLUMN {col_name} {col_def}")
+                except Exception:
+                    pass
 
+        loc_cols = self._get_column_names(loc_cur, "template_configuration")
         peer_cols = self._get_column_names(peer_cur, "template_configuration")
 
         peer_cur.execute("SELECT * FROM template_configuration")
-        for t in peer_cur.fetchall():
-            # In peer, column might be barcode_availability or barcode_position
+        peer_rows = peer_cur.fetchall()
+        loc_cur.execute("SELECT * FROM template_configuration")
+        loc_rows = loc_cur.fetchall()
+
+        peer_by_id = {t["template_id"]: t for t in peer_rows}
+        loc_by_id = {t["template_id"]: t for t in loc_rows}
+
+        def _ts_val(row: Optional[Dict[str, Any]]) -> datetime.datetime:
+            if not row:
+                return datetime.datetime.min
+            v = row.get("updated_at") or row.get("created_at")
+            if isinstance(v, datetime.datetime):
+                return v
+            return datetime.datetime.min
+
+        # Pull peer -> local only when local doesn't have the row or peer is strictly newer
+        for t in peer_rows:
+            tid = t["template_id"]
+            existing_loc = loc_by_id.get(tid)
+            if existing_loc and _ts_val(t) <= _ts_val(existing_loc):
+                continue
+
             bc_pos = t.get("barcode_position") or t.get("barcode_availability") or "Top-Right"
+            pages_per_img = int(t.get("pages_per_image") or 1)
+            layout_str = str(t.get("page_layout") or ("facing_spread" if pages_per_img == 2 else "single"))
+            ocr_mode = str(t.get("ocr_validation_mode") or ("on_scan" if t.get("has_page_number", 1) else "off"))
             loc_cur.execute("""
             INSERT INTO template_configuration (
                 template_id, template_name, barcode_dimensions, page_dimension, page_no_position,
                 barcode_position, total_pages, page_range, has_barcode, has_page_number,
-                skip_pages, blur_area, blur_pages_count, dpi, quality, brightness, brightness_pages, status, created_at, updated_at
+                skip_pages, blur_area, blur_pages_count, dpi, quality, brightness, brightness_pages,
+                pages_per_image, page_layout, auto_split_facing, first_spread_inside_cover,
+                ocr_validation_mode, right_page_no_position, sample_images,
+                status, created_at, updated_at
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON DUPLICATE KEY UPDATE
             template_name = VALUES(template_name), barcode_dimensions = VALUES(barcode_dimensions),
             page_dimension = VALUES(page_dimension), page_no_position = VALUES(page_no_position),
@@ -1193,47 +1238,75 @@ class DatabaseSyncService:
             blur_area = VALUES(blur_area), blur_pages_count = VALUES(blur_pages_count),
             dpi = VALUES(dpi), quality = VALUES(quality), brightness = VALUES(brightness),
             brightness_pages = VALUES(brightness_pages),
+            pages_per_image = VALUES(pages_per_image), page_layout = VALUES(page_layout),
+            auto_split_facing = VALUES(auto_split_facing),
+            first_spread_inside_cover = VALUES(first_spread_inside_cover),
+            ocr_validation_mode = VALUES(ocr_validation_mode),
+            right_page_no_position = VALUES(right_page_no_position),
+            sample_images = COALESCE(VALUES(sample_images), sample_images),
             status = VALUES(status), updated_at = VALUES(updated_at)
             """, (
-                t["template_id"], t["template_name"], t.get("barcode_dimensions"),
+                tid, t["template_name"], t.get("barcode_dimensions"),
                 t.get("page_dimension"), t.get("page_no_position"), bc_pos,
                 t.get("total_pages", 32), t.get("page_range"), t.get("has_barcode", 1),
                 t.get("has_page_number", 1), t.get("skip_pages", 0), t.get("blur_area"),
                 t.get("blur_pages_count", 0), t.get("dpi", 300), t.get("quality", 90),
-                t.get("brightness", 0), t.get("brightness_pages", "ALL"), t.get("status", 1), t.get("created_at"), t.get("updated_at")
+                t.get("brightness", 0), t.get("brightness_pages", "ALL"),
+                pages_per_img, layout_str, 1 if t.get("auto_split_facing") else 0,
+                1 if t.get("first_spread_inside_cover") else 0, ocr_mode,
+                t.get("right_page_no_position"), t.get("sample_images"),
+                t.get("status", 1), t.get("created_at"), t.get("updated_at")
             ))
             if loc_cur.rowcount > 0:
                 pulled += 1
+                loc_by_id[tid] = t
 
         pos_col = "barcode_position" if "barcode_position" in peer_cols else "barcode_availability"
-        loc_cur.execute("SELECT * FROM template_configuration")
-        for t in loc_cur.fetchall():
+        optional_sync_cols = [
+            "pages_per_image", "page_layout", "auto_split_facing",
+            "first_spread_inside_cover", "ocr_validation_mode",
+            "right_page_no_position", "sample_images"
+        ]
+        avail_extra = [c for c in optional_sync_cols if (not peer_cols or c in peer_cols) and (not loc_cols or c in loc_cols)]
+
+        # Push local -> peer when peer doesn't have the row or local is strictly newer
+        for t in loc_rows:
+            tid = t["template_id"]
+            existing_peer = peer_by_id.get(tid)
+            if existing_peer and _ts_val(t) <= _ts_val(existing_peer):
+                continue
+
             bc_pos = t.get("barcode_position") or t.get("barcode_availability") or "Top-Right"
-            peer_cur.execute(f"""
-            INSERT INTO template_configuration (
-                template_id, template_name, barcode_dimensions, page_dimension, page_no_position,
-                {pos_col}, total_pages, page_range, has_barcode, has_page_number,
-                skip_pages, blur_area, blur_pages_count, dpi, quality, brightness, brightness_pages, status, created_at, updated_at
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON DUPLICATE KEY UPDATE
-            template_name = VALUES(template_name), barcode_dimensions = VALUES(barcode_dimensions),
-            page_dimension = VALUES(page_dimension), page_no_position = VALUES(page_no_position),
-            {pos_col} = VALUES({pos_col}), total_pages = VALUES(total_pages),
-            page_range = VALUES(page_range), has_barcode = VALUES(has_barcode),
-            has_page_number = VALUES(has_page_number), skip_pages = VALUES(skip_pages),
-            blur_area = VALUES(blur_area), blur_pages_count = VALUES(blur_pages_count),
-            dpi = VALUES(dpi), quality = VALUES(quality), brightness = VALUES(brightness),
-            brightness_pages = VALUES(brightness_pages),
-            status = VALUES(status), updated_at = VALUES(updated_at)
-            """, (
-                t["template_id"], t["template_name"], t.get("barcode_dimensions"),
+            cols = [
+                "template_id", "template_name", "barcode_dimensions", "page_dimension", "page_no_position",
+                pos_col, "total_pages", "page_range", "has_barcode", "has_page_number",
+                "skip_pages", "blur_area", "blur_pages_count", "dpi", "quality", "brightness", "brightness_pages",
+            ] + avail_extra + ["status", "created_at", "updated_at"]
+
+            vals = [
+                tid, t["template_name"], t.get("barcode_dimensions"),
                 t.get("page_dimension"), t.get("page_no_position"), bc_pos,
                 t.get("total_pages", 32), t.get("page_range"), t.get("has_barcode", 1),
                 t.get("has_page_number", 1), t.get("skip_pages", 0), t.get("blur_area"),
                 t.get("blur_pages_count", 0), t.get("dpi", 300), t.get("quality", 90),
-                t.get("brightness", 0), t.get("brightness_pages", "ALL"), t.get("status", 1), t.get("created_at"), t.get("updated_at")
-            ))
+                t.get("brightness", 0), t.get("brightness_pages", "ALL"),
+            ]
+            for c in avail_extra:
+                if c in ("auto_split_facing", "first_spread_inside_cover"):
+                    vals.append(1 if t.get(c) else 0)
+                elif c == "pages_per_image":
+                    vals.append(int(t.get(c) or 1))
+                else:
+                    vals.append(t.get(c))
+            vals.extend([t.get("status", 1), t.get("created_at"), t.get("updated_at")])
+
+            placeholders = ", ".join(["%s"] * len(cols))
+            upd_clause = ", ".join(f"{c} = VALUES({c})" for c in cols if c not in ("template_id", "created_at"))
+            peer_cur.execute(
+                f"INSERT INTO template_configuration ({', '.join(cols)}) VALUES ({placeholders}) "
+                f"ON DUPLICATE KEY UPDATE {upd_clause}",
+                tuple(vals)
+            )
             if peer_cur.rowcount > 0:
                 pushed += 1
 
@@ -1420,12 +1493,114 @@ class DatabaseSyncService:
 
         return pulled, pushed
 
+    def _ensure_non_unique_barcode_index(self, cur, table_name: str, column_name: str):
+        """Drops any UNIQUE index on column_name (keeping non-unique index) so duplicate barcodes insert as new rows."""
+        try:
+            cur.execute(f"SHOW INDEX FROM `{table_name}`")
+            rows = cur.fetchall() or []
+            col_lower = column_name.lower()
+            unique_keys = []
+            has_non_unique = False
+            for idx_row in rows:
+                if isinstance(idx_row, dict):
+                    k_name = idx_row.get("Key_name")
+                    col_name = str(idx_row.get("Column_name") or "").lower()
+                    non_uniq = int(idx_row.get("Non_unique") if idx_row.get("Non_unique") is not None else 1)
+                else:
+                    k_name = idx_row[2]
+                    col_name = str(idx_row[4] or "").lower()
+                    non_uniq = int(idx_row[1])
+                if col_name != col_lower or not k_name or k_name.upper() == "PRIMARY":
+                    continue
+                if non_uniq == 0:
+                    unique_keys.append(k_name)
+                else:
+                    has_non_unique = True
+
+            if unique_keys:
+                if not has_non_unique:
+                    idx_fallback = f"idx_{table_name.lower()}_{col_lower}"[:60]
+                    try:
+                        cur.execute(f"CREATE INDEX `{idx_fallback}` ON `{table_name}` (`{column_name}`)")
+                    except Exception:
+                        pass
+                for uk in unique_keys:
+                    try:
+                        cur.execute(f"ALTER TABLE `{table_name}` DROP INDEX `{uk}`")
+                    except Exception as ex_drop:
+                        logger.debug(f"Could not drop unique index {uk} on {table_name}: {ex_drop}")
+        except Exception as ex_idx:
+            logger.debug(f"Barcode index check note on {table_name}.{column_name}: {ex_idx}")
+
+    def _insert_script_row(
+        self,
+        peer_cur,
+        scripts_tbl: str,
+        inbuilt_barcode: Any,
+        generated_barcode: str,
+        project_paper_id: Any,
+        project_id: Any,
+        clean_pdf_url: str,
+        raw_status: Any,
+        created_at: Any,
+        local_record_id: Optional[Any] = None,
+    ) -> int:
+        """Inserts a brand-new row into peer Scripts without overwriting existing entries sharing GeneratedBarcode."""
+        r_status = (raw_status or "").strip() if isinstance(raw_status, str) else str(raw_status or "").strip()
+        status_to_push = "pending" if (not r_status or r_status.upper() == "VALID") else r_status
+        paper_id = project_paper_id or 1
+        sql_insert = f"""
+        INSERT INTO `{scripts_tbl}` (
+            InBuiltBarcode, GeneratedBarcode, ProjectPaperId, ProjectId, CleanPdfUrl,
+            Status, CreatedAt, UpdatedAt
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
+        """
+        try:
+            peer_cur.execute(
+                sql_insert,
+                (
+                    inbuilt_barcode,
+                    generated_barcode,
+                    paper_id,
+                    project_id if project_id is not None else 1,
+                    clean_pdf_url or "",
+                    status_to_push,
+                    created_at or datetime.datetime.now(),
+                ),
+            )
+            return int(getattr(peer_cur, "lastrowid", 0) or 0)
+        except Exception as ex_ins:
+            # If peer enforces an un-droppable unique constraint on GeneratedBarcode (MySQL 1062),
+            # insert under a distinct suffixed barcode rather than overwriting the existing record.
+            if getattr(ex_ins, "errno", None) == 1062 or "1062" in str(ex_ins):
+                suffix = f"_{local_record_id}" if local_record_id else f"_{int(time.time() * 1000)}"
+                alt_bc = f"{generated_barcode[:max(1, 255 - len(suffix))]}{suffix}"
+                peer_cur.execute(
+                    sql_insert,
+                    (
+                        inbuilt_barcode,
+                        alt_bc,
+                        paper_id,
+                        project_id if project_id is not None else 1,
+                        clean_pdf_url or "",
+                        status_to_push,
+                        created_at or datetime.datetime.now(),
+                    ),
+                )
+                return int(getattr(peer_cur, "lastrowid", 0) or 0)
+            raise
+
     def _sync_pdf_records(self, loc_cur, peer_cur) -> Tuple[int, int]:
         pulled, pushed = 0, 0
         scripts_tbl = self._resolve_server_scripts_table(peer_cur)
+        self._ensure_non_unique_barcode_index(loc_cur, "pdf_records", "generated_barcode")
+        self._ensure_non_unique_barcode_index(peer_cur, scripts_tbl, "GeneratedBarcode")
 
         # -------------------------------------------------------------
         # 1. Pull missing or updated records from peer Scripts table into local pdf_records
+        #    Match strictly by server Scripts.Id (pdf_id) or exact (barcode + clean_url)
+        #    so multiple PDFs with the same barcode remain distinct entries and unsynced local rows aren't clobbered.
         # -------------------------------------------------------------
         try:
             peer_cur.execute(f"SELECT * FROM `{scripts_tbl}` ORDER BY Id ASC")
@@ -1442,16 +1617,21 @@ class DatabaseSyncService:
                 created_at = sc.get("CreatedAt") or datetime.datetime.now()
                 pdf_id = sc.get("Id")
 
-                # Match by generated barcode, pdf_id, or inbuilt barcode
                 row_match = None
-                if gen_bc:
-                    loc_cur.execute("SELECT id, sync_status, status FROM pdf_records WHERE generated_barcode = %s LIMIT 1", (gen_bc,))
-                    row_match = loc_cur.fetchone()
-                if not row_match and pdf_id:
+                if pdf_id is not None:
                     loc_cur.execute("SELECT id, sync_status, status FROM pdf_records WHERE pdf_id = %s LIMIT 1", (str(pdf_id),))
                     row_match = loc_cur.fetchone()
-                if not row_match and inbuilt_bc and not gen_bc:
-                    loc_cur.execute("SELECT id, sync_status, status FROM pdf_records WHERE inbuilt_barcode = %s LIMIT 1", (inbuilt_bc,))
+                if not row_match and gen_bc and clean_url:
+                    loc_cur.execute(
+                        "SELECT id, sync_status, status FROM pdf_records WHERE generated_barcode = %s AND pdf_location = %s AND (pdf_id IS NULL OR pdf_id = '') LIMIT 1",
+                        (gen_bc, clean_url),
+                    )
+                    row_match = loc_cur.fetchone()
+                if not row_match and inbuilt_bc and not gen_bc and clean_url:
+                    loc_cur.execute(
+                        "SELECT id, sync_status, status FROM pdf_records WHERE inbuilt_barcode = %s AND pdf_location = %s AND (pdf_id IS NULL OR pdf_id = '') LIMIT 1",
+                        (inbuilt_bc, clean_url),
+                    )
                     row_match = loc_cur.fetchone()
 
                 if not row_match:
@@ -1463,7 +1643,7 @@ class DatabaseSyncService:
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, NOW())
                     """, (
                         proj_id, ppid, pdf_name, clean_url, gen_bc,
-                        inbuilt_bc, total_pages, status, created_at, pdf_id
+                        inbuilt_bc, total_pages, status, created_at, str(pdf_id) if pdf_id is not None else None
                     ))
                     if loc_cur.rowcount > 0:
                         pulled += 1
@@ -1484,13 +1664,13 @@ class DatabaseSyncService:
                         sync_status = 1,
                         synced_at = NOW()
                     WHERE id = %s
-                    """, (proj_id, ppid, clean_url, status, pdf_id, row_match["id"]))
+                    """, (proj_id, ppid, clean_url, status, str(pdf_id) if pdf_id is not None else None, row_match["id"]))
         except Exception as ex_sc_pull:
             logger.warning(f"Error pulling from Scripts table: {ex_sc_pull}")
 
         # -------------------------------------------------------------
         # 2. Historical safety migration: If peer DB (e.g. osm) has any records
-        #    in legacy pdf_records table, ensure they are migrated into peer Scripts table
+        #    in legacy pdf_records table, ensure they are migrated into peer Scripts table as new entries
         # -------------------------------------------------------------
         try:
             peer_cur.execute("SHOW TABLES LIKE 'pdf_records'")
@@ -1498,54 +1678,33 @@ class DatabaseSyncService:
                 peer_cur.execute("SELECT * FROM `pdf_records`")
                 for pr in peer_cur.fetchall():
                     bc = (pr.get("generated_barcode") or "").strip()
+                    pr_loc = pr.get("pdf_location", "") or ""
                     if not bc:
                         continue
-                    # Check if already present in scripts table
-                    peer_cur.execute(f"SELECT Id FROM `{scripts_tbl}` WHERE GeneratedBarcode = %s LIMIT 1", (bc,))
+                    peer_cur.execute(
+                        f"SELECT Id FROM `{scripts_tbl}` WHERE GeneratedBarcode = %s AND CleanPdfUrl = %s LIMIT 1",
+                        (bc, pr_loc),
+                    )
                     if not peer_cur.fetchone():
-                        p_paper = pr.get("projectpaperid") or pr.get("paper_id") or 1
-                        p_proj = pr.get("project_id") or 1
-                        pr_status = (pr.get("status") or "").strip()
-                        status_to_push = "pending" if (not pr_status or pr_status.upper() == "VALID") else pr_status
-                        peer_cur.execute(f"""
-                        INSERT INTO `{scripts_tbl}` (
-                            InBuiltBarcode, GeneratedBarcode, ProjectPaperId, ProjectId, CleanPdfUrl,
-                            Status, CreatedAt, UpdatedAt
+                        self._insert_script_row(
+                            peer_cur,
+                            scripts_tbl,
+                            inbuilt_barcode=pr.get("inbuilt_barcode"),
+                            generated_barcode=bc,
+                            project_paper_id=pr.get("projectpaperid") or pr.get("paper_id") or 1,
+                            project_id=pr.get("project_id", 1),
+                            clean_pdf_url=pr_loc,
+                            raw_status=pr.get("status"),
+                            created_at=pr.get("created_at") or datetime.datetime.now(),
+                            local_record_id=pr.get("id"),
                         )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
-                        ON DUPLICATE KEY UPDATE
-                        CleanPdfUrl = VALUES(CleanPdfUrl),
-                        InBuiltBarcode = COALESCE(VALUES(InBuiltBarcode), InBuiltBarcode),
-                        ProjectPaperId = VALUES(ProjectPaperId),
-                        ProjectId = COALESCE(VALUES(ProjectId), ProjectId),
-                        Status = VALUES(Status),
-                        UpdatedAt = NOW()
-                        """, (
-                            pr.get("inbuilt_barcode"),
-                            bc,
-                            p_paper,
-                            p_proj,
-                            pr.get("pdf_location", ""),
-                            status_to_push,
-                            pr.get("created_at") or datetime.datetime.now()
-                        ))
         except Exception as ex_pr_mig:
             logger.debug(f"Peer legacy pdf_records migration note: {ex_pr_mig}")
 
         # -------------------------------------------------------------
-        # 3. Push local pdf_records ONLY to peer Scripts table (never to peer pdf_records)
+        # 3. Push local unsynced pdf_records strictly as NEW entries into peer Scripts table
+        #    (even if GeneratedBarcode already exists in peer Scripts — never overwrite existing rows)
         # -------------------------------------------------------------
-        peer_gen_barcodes = set()
-        try:
-            peer_cur.execute(f"SELECT GeneratedBarcode FROM `{scripts_tbl}`")
-            peer_gen_barcodes = {
-                (s.get("GeneratedBarcode") or "").strip()
-                for s in peer_cur.fetchall()
-                if s.get("GeneratedBarcode")
-            }
-        except Exception:
-            peer_gen_barcodes = set()
-
         loc_cur.execute("SELECT * FROM pdf_records")
         all_local = loc_cur.fetchall()
         # Strictly ignore records where sync_status is 1: when sync_status is 1 don't update or push
@@ -1555,49 +1714,36 @@ class DatabaseSyncService:
         ]
 
         for r in unsynced_local:
-            paper_id = r.get("projectpaperid") or r.get("paper_id") or 1
             gen_bc = (r.get("generated_barcode") or "").strip()
             if not gen_bc:
                 continue
 
-            r_status = (r.get("status") or "").strip()
-            status_to_push = "pending" if (not r_status or r_status.upper() == "VALID") else r_status
-
             rec_pushed = False
+            new_script_id = 0
 
-            # Push strictly to Scripts table in peer database (e.g. osm)
+            # Push strictly as a new INSERT into Scripts table in peer database (e.g. osm)
             try:
-                peer_cur.execute(f"""
-                INSERT INTO `{scripts_tbl}` (
-                    InBuiltBarcode, GeneratedBarcode, ProjectPaperId, ProjectId, CleanPdfUrl,
-                    Status, CreatedAt, UpdatedAt
+                new_script_id = self._insert_script_row(
+                    peer_cur,
+                    scripts_tbl,
+                    inbuilt_barcode=r.get("inbuilt_barcode"),
+                    generated_barcode=gen_bc,
+                    project_paper_id=r.get("projectpaperid") or r.get("paper_id") or 1,
+                    project_id=r.get("project_id", 1),
+                    clean_pdf_url=r.get("pdf_location", ""),
+                    raw_status=r.get("status"),
+                    created_at=r.get("created_at") or datetime.datetime.now(),
+                    local_record_id=r.get("id"),
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
-                ON DUPLICATE KEY UPDATE
-                CleanPdfUrl = VALUES(CleanPdfUrl),
-                InBuiltBarcode = COALESCE(VALUES(InBuiltBarcode), InBuiltBarcode),
-                ProjectPaperId = VALUES(ProjectPaperId),
-                ProjectId = COALESCE(VALUES(ProjectId), ProjectId),
-                Status = VALUES(Status),
-                UpdatedAt = NOW()
-                """, (
-                    r.get("inbuilt_barcode"),
-                    gen_bc,
-                    paper_id,
-                    r.get("project_id", 1),
-                    r.get("pdf_location", ""),
-                    status_to_push,
-                    r.get("created_at") or datetime.datetime.now()
-                ))
                 rec_pushed = True
             except Exception as ex_sc:
                 logger.warning(f"Push to server scripts error for barcode '{gen_bc}': {ex_sc}")
 
-            # NOTE: We intentionally do NOT insert into peer pdf_records table anymore.
-            # Local pdf_records syncs strictly with the server scripts table in osm DB.
-
             if rec_pushed:
-                loc_cur.execute("UPDATE pdf_records SET sync_status = 1, synced_at = NOW() WHERE id = %s", (r["id"],))
+                loc_cur.execute(
+                    "UPDATE pdf_records SET sync_status = 1, synced_at = NOW(), sync_error = NULL, pdf_id = COALESCE(%s, pdf_id) WHERE id = %s",
+                    (str(new_script_id) if new_script_id else None, r["id"]),
+                )
                 pushed += 1
 
         return pulled, pushed

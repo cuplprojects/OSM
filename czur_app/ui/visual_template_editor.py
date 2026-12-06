@@ -2204,9 +2204,13 @@ class VisualTemplateEditorDialog(QDialog):
 
     def _on_blur_pages_changed(self, val: int):
         if val >= 1:
-            self.txt_blur_pos.setText("FULL")
-            self.canvas.roi_blur = (0, 0, self.canvas.img_w, self.canvas.img_h)
-            self.lbl_feedback.setText(f"Blur Page Defined as {val}: Full page confidential blur will cover page 1 to {val}.")
+            existing_txt = self.txt_blur_pos.text().strip()
+            if not existing_txt or existing_txt.upper() in ("NONE", "OFF"):
+                self.txt_blur_pos.setText("FULL")
+                self.canvas.roi_blur = (0, 0, self.canvas.img_w, self.canvas.img_h)
+            else:
+                self._on_txt_blur_changed(existing_txt)
+            self.lbl_feedback.setText(f"Blur Page Defined as {val}: Confidential blur will cover page 1 to {val}.")
         else:
             self.canvas.roi_blur = None
             self.lbl_feedback.setText("Confidential blur disabled (0 pages).")
@@ -2481,6 +2485,8 @@ class VisualTemplateEditorDialog(QDialog):
             self.txt_barcode_pos.setText(roi_str)
         elif mode == TemplateDrawingCanvas.MODE_BLUR:
             self.txt_blur_pos.setText(roi_str)
+            if self.spin_blur_pages.value() < 1:
+                self.spin_blur_pages.setValue(1)
 
     def _on_txt_crop_changed(self, text: str):
         if not text.strip():
@@ -2852,6 +2858,7 @@ class VisualTemplateEditorDialog(QDialog):
 
         try:
             saved_id = db.save_template(template_payload)
+            self.saved_template_id = saved_id
             self.template_data["template_id"] = saved_id
 
             # If creating a new template (or as_new), migrate sample files to final tpl_{saved_id}
@@ -2869,7 +2876,7 @@ class VisualTemplateEditorDialog(QDialog):
                     if final_files:
                         template_payload["sample_images"] = json.dumps(final_files)
                         self.sample_page_files = final_files
-                        db.update_template(saved_id, {"sample_images": json.dumps(final_files)})
+                        db.update_template(saved_id, template_payload)
                 except Exception as e:
                     logger.warning(f"Could not finalize sample images directory: {e}")
 

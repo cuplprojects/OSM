@@ -9,6 +9,7 @@ Provides comprehensive tools to:
 
 import datetime
 import logging
+import os
 import time
 from typing import Any, Dict, List, Optional
 
@@ -19,11 +20,15 @@ from PyQt6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QTabWidget, QGroupBox, QTableWidget, QTableWidgetItem,
     QHeaderView, QMessageBox, QFrame, QScrollArea, QProgressBar,
-    QTextEdit, QSpinBox, QComboBox, QFormLayout, QApplication, QSizePolicy
+    QTextEdit, QSpinBox, QComboBox, QFormLayout, QApplication, QSizePolicy,
+    QFileDialog
 )
 
 from database.sync_service import get_sync_service, SyncResult
-from database.db_config import get_db_config
+from database.db_config import (
+    get_db_config, save_db_config, get_output_drive, save_output_drive,
+    normalize_output_drive, infer_db_mode, DEFAULT_DB_CONFIG
+)
 from czur_app.ui.icons import get_svg_icon, enable_adaptive_tab_icons, SVG_REFRESH as SVG_ICONS_REFRESH, SVG_DATABASE as SVG_ICONS_DATABASE
 from ..theme import theme_manager
 
@@ -103,6 +108,7 @@ class DatabaseSyncWidget(QWidget):
     """
     sync_completed = pyqtSignal(object)
     connection_changed = pyqtSignal(dict)
+    output_drive_changed = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -188,8 +194,8 @@ class DatabaseSyncWidget(QWidget):
         # Tab 1: Database Synchronization
         self.tabs.addTab(_make_scrollable_tab(self._build_sync_tab()), _svg_icon(SVG_REFRESH, 16), "Duplex Synchronization")
 
-        # Tab 2: Change Database Connection
-        self.tabs.addTab(_make_scrollable_tab(self._build_connection_tab()), _svg_icon(SVG_DATABASE, 16), "Change Database Connection")
+        # Tab 2: Change Database & Storage Configuration
+        self.tabs.addTab(_make_scrollable_tab(self._build_connection_tab()), _svg_icon(SVG_DATABASE, 16), "Database & Storage Config")
 
         main_layout.addWidget(self.tabs, 1)
 
@@ -401,25 +407,24 @@ class DatabaseSyncWidget(QWidget):
         ic_layout.setSpacing(12)
 
         self.ic_text = QLabel(
-            "<b>Multi-Database Management:</b> Switch seamlessly between examination session databases, university schemas, "
-            "or test environments. Enter or select a target database name to automatically initialize and verify it."
+            "<b>Desktop Database, Peer Sync &amp; Output Drive Configuration:</b> Run the desktop app against a "
+            "<b>Local Desktop DB (127.0.0.1 / localhost)</b> or a <b>Network MySQL Server</b>, configure the "
+            "<b>Remote Peer Sync Server</b> independently, and set the global <b>Output Drive</b> (e.g. "
+            "<code>//192.168.1.16/dev/OSM</code>) for generated booklet PDFs."
         )
         self.ic_text.setWordWrap(True)
         self.ic_text.setObjectName("dbInfoText")
         ic_layout.addWidget(self.ic_text, 1)
         layout.addWidget(self.info_card)
 
-        # Connection Form Card
-        self.grp_form = QGroupBox("MySQL Server Connection Parameters")
+        curr_cfg = get_db_config()
+
+        # Connection Form Card (Active Desktop Database)
+        self.grp_form = QGroupBox("Desktop Application Database (Active Working DB)")
         self.grp_form.setObjectName("dbGroupBox")
         grp_layout = QVBoxLayout(self.grp_form)
         grp_layout.setContentsMargins(14, 18, 14, 14)
-        grp_layout.setSpacing(6)
-
-        # All 6 Connection Parameters in One Single Row spanning full width
-        row_params = QHBoxLayout()
-        row_params.setContentsMargins(0, 0, 0, 0)
-        row_params.setSpacing(10)
+        grp_layout.setSpacing(10)
 
         def _field_col(lbl_txt: str, ctrl, is_layout: bool = False) -> QHBoxLayout:
             h = QHBoxLayout()
@@ -436,7 +441,44 @@ class DatabaseSyncWidget(QWidget):
                 h.addWidget(ctrl, 1)
             return h
 
-        curr_cfg = get_db_config()
+        # Mode Selector & Presets Row
+        row_mode = QHBoxLayout()
+        row_mode.setContentsMargins(0, 0, 0, 0)
+        row_mode.setSpacing(8)
+        lbl_mode = QLabel("Database Mode:")
+        lbl_mode.setObjectName("formFieldLabel")
+        self.combo_db_mode = QComboBox()
+        self.combo_db_mode.setFixedHeight(32)
+        self.combo_db_mode.addItem("Server / Network MySQL (Remote)", "server")
+        self.combo_db_mode.addItem("Local Desktop DB (localhost / 127.0.0.1)", "local")
+        active_mode = infer_db_mode(curr_cfg.get("host", ""), curr_cfg.get("db_mode", ""))
+        mode_idx = self.combo_db_mode.findData(active_mode)
+        if mode_idx >= 0:
+            self.combo_db_mode.setCurrentIndex(mode_idx)
+        row_mode.addWidget(lbl_mode)
+        row_mode.addWidget(self.combo_db_mode, 1)
+
+        self.btn_preset_local = QPushButton("Use Local Desktop DB (127.0.0.1)")
+        self.btn_preset_local.setObjectName("btnSecondary")
+        self.btn_preset_local.setFixedHeight(32)
+        self.btn_preset_local.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_preset_local.setToolTip("Fill localhost MySQL settings (127.0.0.1:3306 / osm_desktop) while preserving remote Peer Sync target")
+        self.btn_preset_local.clicked.connect(self._apply_local_db_preset)
+        row_mode.addWidget(self.btn_preset_local)
+
+        self.btn_preset_server = QPushButton("Use Server DB")
+        self.btn_preset_server.setObjectName("btnSecondary")
+        self.btn_preset_server.setFixedHeight(32)
+        self.btn_preset_server.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_preset_server.setToolTip("Populate active DB fields from Peer / Network Server settings")
+        self.btn_preset_server.clicked.connect(self._apply_server_db_preset)
+        row_mode.addWidget(self.btn_preset_server)
+        grp_layout.addLayout(row_mode)
+
+        # All 6 Connection Parameters in One Single Row spanning full width
+        row_params = QHBoxLayout()
+        row_params.setContentsMargins(0, 0, 0, 0)
+        row_params.setSpacing(10)
 
         # 1. Server Host / IP (expands)
         self.txt_host = QLineEdit(str(curr_cfg.get("host", "192.168.1.27")))
@@ -505,7 +547,150 @@ class DatabaseSyncWidget(QWidget):
         row_params.addLayout(_field_col("Peer Sync DB:", self.combo_sync_peer_form), 17)
 
         grp_layout.addLayout(row_params)
+
+        # Bottom Action Buttons for Active Desktop DB
+        btn_box = QHBoxLayout()
+        btn_box.setSpacing(10)
+
+        self.btn_test_form = QPushButton("Test Connection")
+        self.btn_test_form.setObjectName("btnSecondary")
+        self.btn_test_form.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_test_form.setFixedHeight(36)
+        self.btn_test_form.clicked.connect(self._test_form_connection)
+        btn_box.addWidget(self.btn_test_form)
+
+        self.btn_apply_connection = QPushButton("Save && Switch Database")
+        self.btn_apply_connection.setIcon(_svg_icon(SVG_SAVE, 16))
+        self.btn_apply_connection.setObjectName("btnApplyConnection")
+        self.btn_apply_connection.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_apply_connection.setFixedHeight(36)
+        self.btn_apply_connection.clicked.connect(self._apply_connection_change)
+        btn_box.addWidget(self.btn_apply_connection)
+
+        btn_box.addStretch()
+
+        self.btn_reset = QPushButton("↺ Reset to Active")
+        self.btn_reset.setObjectName("btnReset")
+        self.btn_reset.setFixedHeight(34)
+        self.btn_reset.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_reset.clicked.connect(self._reset_form_to_active)
+        btn_box.addWidget(self.btn_reset)
+        grp_layout.addLayout(btn_box)
+
         layout.addWidget(self.grp_form)
+
+        # Remote / Peer Sync Server Card (for syncing Local Desktop DB <-> Central Server DB)
+        self.grp_peer = QGroupBox("Peer Sync Server Connection (Duplex Sync Target)")
+        self.grp_peer.setObjectName("dbGroupBox")
+        peer_layout = QVBoxLayout(self.grp_peer)
+        peer_layout.setContentsMargins(14, 18, 14, 14)
+        peer_layout.setSpacing(8)
+
+        row_peer = QHBoxLayout()
+        row_peer.setContentsMargins(0, 0, 0, 0)
+        row_peer.setSpacing(10)
+
+        peer_host_val = str(curr_cfg.get("sync_target_host") or curr_cfg.get("host", ""))
+        peer_port_val = int(curr_cfg.get("sync_target_port") or curr_cfg.get("port", 3306) or 3306)
+        peer_user_val = str(curr_cfg.get("sync_target_user") or curr_cfg.get("user", ""))
+        peer_pw_val = str(curr_cfg.get("sync_target_password") or curr_cfg.get("password", ""))
+
+        self.txt_sync_host = QLineEdit(peer_host_val)
+        self.txt_sync_host.setFixedHeight(34)
+        self.txt_sync_host.setMinimumWidth(95)
+        self.txt_sync_host.setPlaceholderText("Sync Server Host / IP")
+        row_peer.addLayout(_field_col("Sync Host / IP:", self.txt_sync_host), 22)
+
+        self.spin_sync_port = QSpinBox()
+        self.spin_sync_port.setRange(1, 65535)
+        self.spin_sync_port.setValue(peer_port_val)
+        self.spin_sync_port.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_sync_port.setFixedHeight(34)
+        self.spin_sync_port.setFixedWidth(70)
+        row_peer.addLayout(_field_col("Port:", self.spin_sync_port), 0)
+
+        self.txt_sync_user = QLineEdit(peer_user_val)
+        self.txt_sync_user.setFixedHeight(34)
+        self.txt_sync_user.setMinimumWidth(75)
+        self.txt_sync_user.setPlaceholderText("Sync Username")
+        row_peer.addLayout(_field_col("Username:", self.txt_sync_user), 16)
+
+        sync_pw_box = QHBoxLayout()
+        sync_pw_box.setContentsMargins(0, 0, 0, 0)
+        sync_pw_box.setSpacing(2)
+        self.txt_sync_password = QLineEdit(peer_pw_val)
+        self.txt_sync_password.setFixedHeight(34)
+        self.txt_sync_password.setMinimumWidth(75)
+        self.txt_sync_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.txt_sync_password.setPlaceholderText("Sync Password")
+        self.btn_toggle_sync_pw = QPushButton()
+        self.btn_toggle_sync_pw.setIcon(_svg_icon(SVG_EYE_ON, 15))
+        self.btn_toggle_sync_pw.setFixedSize(28, 34)
+        self.btn_toggle_sync_pw.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_toggle_sync_pw.setToolTip("Show / Hide Sync Password")
+        self.btn_toggle_sync_pw.setObjectName("btnToggleSyncPw")
+        self.btn_toggle_sync_pw.clicked.connect(self._toggle_sync_password_visibility)
+        sync_pw_box.addWidget(self.txt_sync_password, 1)
+        sync_pw_box.addWidget(self.btn_toggle_sync_pw, 0)
+        row_peer.addLayout(_field_col("Password:", sync_pw_box, is_layout=True), 16)
+
+        self.btn_test_peer = QPushButton("Test Peer")
+        self.btn_test_peer.setObjectName("btnSecondary")
+        self.btn_test_peer.setFixedHeight(34)
+        self.btn_test_peer.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_test_peer.clicked.connect(self._test_peer_connection)
+        row_peer.addWidget(self.btn_test_peer)
+
+        self.btn_save_peer = QPushButton("Save Peer Config")
+        self.btn_save_peer.setObjectName("btnSecondary")
+        self.btn_save_peer.setFixedHeight(34)
+        self.btn_save_peer.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_save_peer.clicked.connect(self._save_peer_config)
+        row_peer.addWidget(self.btn_save_peer)
+
+        peer_layout.addLayout(row_peer)
+        layout.addWidget(self.grp_peer)
+
+        # Output Drive & Storage Configuration Card
+        self.grp_storage = QGroupBox("Output Drive && Storage Configuration (PDF Save Root)")
+        self.grp_storage.setObjectName("dbGroupBox")
+        storage_layout = QVBoxLayout(self.grp_storage)
+        storage_layout.setContentsMargins(14, 18, 14, 14)
+        storage_layout.setSpacing(8)
+
+        row_storage = QHBoxLayout()
+        row_storage.setContentsMargins(0, 0, 0, 0)
+        row_storage.setSpacing(8)
+
+        self.txt_output_drive = QLineEdit(get_output_drive())
+        self.txt_output_drive.setFixedHeight(34)
+        self.txt_output_drive.setPlaceholderText("//192.168.1.16/dev/OSM or D:/OSM")
+        self.txt_output_drive.setToolTip("Base drive or network share root used for saving scanned booklet PDFs ({Output Drive}/{ProjectId}/{PaperId}/copies)")
+        row_storage.addLayout(_field_col("Output Drive / Root Path:", self.txt_output_drive), 1)
+
+        self.btn_browse_output_drive = QPushButton("Browse...")
+        self.btn_browse_output_drive.setObjectName("btnSecondary")
+        self.btn_browse_output_drive.setFixedHeight(34)
+        self.btn_browse_output_drive.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_browse_output_drive.clicked.connect(self._browse_output_drive)
+        row_storage.addWidget(self.btn_browse_output_drive)
+
+        self.btn_test_output_drive = QPushButton("Test Drive")
+        self.btn_test_output_drive.setObjectName("btnSecondary")
+        self.btn_test_output_drive.setFixedHeight(34)
+        self.btn_test_output_drive.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_test_output_drive.clicked.connect(self._test_output_drive)
+        row_storage.addWidget(self.btn_test_output_drive)
+
+        self.btn_save_output_drive = QPushButton("Save Output Drive")
+        self.btn_save_output_drive.setObjectName("btnApplyConnection")
+        self.btn_save_output_drive.setFixedHeight(34)
+        self.btn_save_output_drive.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_save_output_drive.clicked.connect(self._save_output_drive_config)
+        row_storage.addWidget(self.btn_save_output_drive)
+
+        storage_layout.addLayout(row_storage)
+        layout.addWidget(self.grp_storage)
 
         # Connection Feedback Banner
         self.lbl_feedback = QLabel("")
@@ -514,35 +699,6 @@ class DatabaseSyncWidget(QWidget):
         self.lbl_feedback.setObjectName("dbFeedbackBanner")
         layout.addWidget(self.lbl_feedback)
 
-        # Bottom Buttons
-        btn_box = QHBoxLayout()
-        btn_box.setSpacing(10)
-
-        self.btn_test_form = QPushButton("Test Connection")
-        self.btn_test_form.setObjectName("btnSecondary")
-        self.btn_test_form.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_test_form.setFixedHeight(38)
-        self.btn_test_form.clicked.connect(self._test_form_connection)
-        btn_box.addWidget(self.btn_test_form)
-
-        self.btn_apply_connection = QPushButton("Save && Switch Database")
-        self.btn_apply_connection.setIcon(_svg_icon(SVG_SAVE, 16))
-        self.btn_apply_connection.setObjectName("btnApplyConnection")
-        self.btn_apply_connection.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_apply_connection.setFixedHeight(38)
-        self.btn_apply_connection.clicked.connect(self._apply_connection_change)
-        btn_box.addWidget(self.btn_apply_connection)
-
-        btn_box.addStretch()
-
-        self.btn_reset = QPushButton("↺ Reset to Active")
-        self.btn_reset.setObjectName("btnReset")
-        self.btn_reset.setFixedHeight(36)
-        self.btn_reset.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_reset.clicked.connect(self._reset_form_to_active)
-        btn_box.addWidget(self.btn_reset)
-
-        layout.addLayout(btn_box)
         layout.addStretch()
 
         return w
@@ -762,12 +918,12 @@ class DatabaseSyncWidget(QWidget):
                 background-color: #065f46;
             }}
 
-            #btnTogglePw {{
+            #btnTogglePw, #btnToggleSyncPw {{
                 background-color: {btn_sec_bg};
                 border: 1px solid {border_input};
                 border-radius: 6px;
             }}
-            #btnTogglePw:hover {{
+            #btnTogglePw:hover, #btnToggleSyncPw:hover {{
                 background-color: {btn_sec_hover};
             }}
 
@@ -1098,8 +1254,11 @@ class DatabaseSyncWidget(QWidget):
                     border: 1px solid #fca5a5;
                 """)
 
+        curr_cfg = get_db_config()
+        mode_tag = "Local Desktop" if curr_cfg.get("db_mode") == "local" else "Network Server"
+        out_drive = get_output_drive()
         self.lbl_active_db_name.setText(f"{db_name} ⇄ {peer_name}")
-        self.lbl_active_db_host.setText(f"{host}:{port}")
+        self.lbl_active_db_host.setText(f"{host}:{port} ({mode_tag}) • Drive: {out_drive}")
 
         counts = status.get("table_counts", {})
         total_rec = sum(counts.values())
@@ -1284,6 +1443,173 @@ class DatabaseSyncWidget(QWidget):
             self.txt_password.setEchoMode(QLineEdit.EchoMode.Password)
             self.btn_toggle_pw.setIcon(_svg_icon(SVG_EYE_ON, 16))
 
+    def _toggle_sync_password_visibility(self):
+        if self.txt_sync_password.echoMode() == QLineEdit.EchoMode.Password:
+            self.txt_sync_password.setEchoMode(QLineEdit.EchoMode.Normal)
+            self.btn_toggle_sync_pw.setIcon(_svg_icon(SVG_EYE_OFF, 16))
+        else:
+            self.txt_sync_password.setEchoMode(QLineEdit.EchoMode.Password)
+            self.btn_toggle_sync_pw.setIcon(_svg_icon(SVG_EYE_ON, 16))
+
+    def _show_feedback(self, message: str, success: bool = True):
+        is_dark = theme_manager.is_dark
+        self.lbl_feedback.setVisible(True)
+        self.lbl_feedback.setText(message)
+        if success:
+            if is_dark:
+                self.lbl_feedback.setStyleSheet("background-color: #064e3b; color: #34d399; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #059669;")
+            else:
+                self.lbl_feedback.setStyleSheet("background-color: #ecfdf5; color: #047857; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #86efac;")
+        else:
+            if is_dark:
+                self.lbl_feedback.setStyleSheet("background-color: #7f1d1d; color: #fca5a5; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #dc2626;")
+            else:
+                self.lbl_feedback.setStyleSheet("background-color: #fef2f2; color: #b91c1c; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #fca5a5;")
+
+    def _apply_local_db_preset(self):
+        """Populates active DB fields for a local desktop MySQL instance while preserving remote Peer Sync server."""
+        curr_host = self.txt_host.text().strip()
+        if curr_host and curr_host not in ("127.0.0.1", "localhost", "::1") and not self.txt_sync_host.text().strip():
+            self.txt_sync_host.setText(curr_host)
+            self.spin_sync_port.setValue(self.spin_port.value())
+            self.txt_sync_user.setText(self.txt_user.text().strip())
+            self.txt_sync_password.setText(self.txt_password.text())
+
+        idx = self.combo_db_mode.findData("local")
+        if idx >= 0:
+            self.combo_db_mode.setCurrentIndex(idx)
+        self.txt_host.setText("127.0.0.1")
+        self.spin_port.setValue(3306)
+        if not self.txt_user.text().strip():
+            self.txt_user.setText("root")
+        if not self.combo_database.currentText().strip() or self.combo_database.currentText().strip() == "osm":
+            self.combo_database.setCurrentText("osm_desktop")
+        self._show_feedback(
+            "Local Desktop DB preset loaded (127.0.0.1:3306 / osm_desktop). Verify local credentials, click 'Test Connection', then 'Save & Switch Database'.",
+            success=True,
+        )
+
+    def _apply_server_db_preset(self):
+        """Populates active DB fields from Peer / Network Server settings."""
+        idx = self.combo_db_mode.findData("server")
+        if idx >= 0:
+            self.combo_db_mode.setCurrentIndex(idx)
+        srv_host = self.txt_sync_host.text().strip() or str(DEFAULT_DB_CONFIG.get("sync_target_host") or DEFAULT_DB_CONFIG.get("host") or "")
+        srv_port = self.spin_sync_port.value() or int(DEFAULT_DB_CONFIG.get("sync_target_port") or DEFAULT_DB_CONFIG.get("port") or 3306)
+        srv_user = self.txt_sync_user.text().strip() or str(DEFAULT_DB_CONFIG.get("sync_target_user") or DEFAULT_DB_CONFIG.get("user") or "")
+        srv_pw = self.txt_sync_password.text() or str(DEFAULT_DB_CONFIG.get("sync_target_password") or DEFAULT_DB_CONFIG.get("password") or "")
+        if srv_host:
+            self.txt_host.setText(srv_host)
+        self.spin_port.setValue(srv_port)
+        if srv_user:
+            self.txt_user.setText(srv_user)
+        if srv_pw:
+            self.txt_password.setText(srv_pw)
+        self._show_feedback(
+            f"Server DB preset loaded ({self.txt_host.text().strip()}:{self.spin_port.value()}). Click 'Test Connection' or 'Save & Switch Database'.",
+            success=True,
+        )
+
+    def _test_peer_connection(self):
+        host = self.txt_sync_host.text().strip() or self.txt_host.text().strip()
+        port = self.spin_sync_port.value()
+        user = self.txt_sync_user.text().strip() or self.txt_user.text().strip()
+        pw = self.txt_sync_password.text() or self.txt_password.text()
+        peer_db = self.combo_sync_peer_form.currentText().strip()
+
+        self.btn_test_peer.setEnabled(False)
+        self.btn_test_peer.setText("Testing...")
+
+        def _do_test():
+            ok, msg, dbs = self.sync_service.test_connection(host, port, user, pw, database=peer_db)
+            self.btn_test_peer.setEnabled(True)
+            self.btn_test_peer.setText("Test Peer")
+            if ok and dbs:
+                cur_peer = self.combo_sync_peer_form.currentText()
+                self.combo_sync_peer_form.blockSignals(True)
+                self.combo_sync_peer_form.clear()
+                for d in dbs:
+                    self.combo_sync_peer_form.addItem(d)
+                self.combo_sync_peer_form.setCurrentText(cur_peer)
+                self.combo_sync_peer_form.blockSignals(False)
+            self._show_feedback(("✓ Peer: " if ok else "[FAIL] Peer: ") + msg, success=ok)
+            self._log(("✓ Peer test passed: " if ok else "[FAIL] Peer test failed: ") + msg)
+            if ok:
+                QMessageBox.information(self, "Peer Connection Successful", msg)
+            else:
+                QMessageBox.warning(self, "Peer Connection Failed", msg)
+
+        QTimer.singleShot(100, _do_test)
+
+    def _save_peer_config(self):
+        host = self.txt_sync_host.text().strip()
+        port = self.spin_sync_port.value()
+        user = self.txt_sync_user.text().strip()
+        pw = self.txt_sync_password.text()
+        peer_db = self.combo_sync_peer_form.currentText().strip()
+        if not host or not user or not peer_db:
+            QMessageBox.warning(self, "Input Error", "Sync Host, Username, and Peer Sync DB are required.")
+            return
+        ok = self.sync_service.set_sync_peer_config(host, port, user, pw, peer_db)
+        if ok:
+            self._refresh_status()
+            self._show_feedback(f"✓ Peer sync server saved: '{peer_db}' on {host}:{port}", success=True)
+            self._log(f"✓ Saved peer sync config: {peer_db}@{host}:{port}")
+            self.connection_changed.emit(get_db_config())
+            QMessageBox.information(self, "Peer Config Saved", f"Peer sync server updated to '{peer_db}' ({host}:{port}).")
+        else:
+            QMessageBox.warning(self, "Save Error", "Failed to save peer sync configuration.")
+
+    def _browse_output_drive(self):
+        current = self.txt_output_drive.text().strip() or get_output_drive()
+        start_dir = current if os.path.exists(current) else os.getcwd()
+        chosen = QFileDialog.getExistingDirectory(self, "Select Output Drive / Storage Root", start_dir)
+        if chosen:
+            self.txt_output_drive.setText(normalize_output_drive(chosen))
+
+    def _test_output_drive(self):
+        drive = normalize_output_drive(self.txt_output_drive.text().strip())
+        if not drive:
+            QMessageBox.warning(self, "Input Error", "Please enter or browse an Output Drive path.")
+            return
+        self.txt_output_drive.setText(drive)
+        exists = os.path.exists(drive)
+        writable = os.access(drive, os.W_OK) if exists else False
+        if exists and writable:
+            msg = f"Output Drive '{drive}' is reachable and writable."
+            self._show_feedback(f"✓ {msg}", success=True)
+            QMessageBox.information(self, "Drive Reachable", msg)
+        elif exists:
+            msg = f"Output Drive '{drive}' exists, but write permission could not be verified."
+            self._show_feedback(f"⚠ {msg}", success=True)
+            QMessageBox.information(self, "Drive Reachable", msg)
+        else:
+            msg = f"Path '{drive}' is not currently accessible from this machine. You can still save it if it will be mounted later."
+            self._show_feedback(f"[WARN] {msg}", success=False)
+            QMessageBox.warning(self, "Drive Not Accessible", msg)
+
+    def _save_output_drive_config(self):
+        drive = normalize_output_drive(self.txt_output_drive.text().strip())
+        if not drive:
+            QMessageBox.warning(self, "Input Error", "Output Drive path cannot be empty.")
+            return
+        self.txt_output_drive.setText(drive)
+        if save_output_drive(drive):
+            self._refresh_status()
+            self._show_feedback(f"✓ Output Drive configured: {drive}", success=True)
+            self._log(f"✓ Saved configurable Output Drive: {drive}")
+            self.output_drive_changed.emit(drive)
+            self.connection_changed.emit({"output_drive": drive})
+            QMessageBox.information(
+                self,
+                "Output Drive Saved",
+                f"Output Drive updated successfully!\n\n"
+                f"• Configured Output Drive: {drive}\n"
+                f"• Booklet PDFs Path Pattern: {drive}/{{ProjectId}}/{{PaperId}}/copies"
+            )
+        else:
+            QMessageBox.warning(self, "Save Error", "Failed to save Output Drive configuration.")
+
     def _test_form_connection(self):
         host = self.txt_host.text().strip()
         port = self.spin_port.value()
@@ -1368,28 +1694,30 @@ class DatabaseSyncWidget(QWidget):
         self.btn_apply_connection.setText("Save && Switch Database")
 
         if ok:
-            # Also save peer database if specified
+            # Save selected mode, peer sync server settings, and output drive alongside active DB
             target_peer = self.combo_sync_peer_form.currentText().strip()
-            if target_peer and target_peer != target_db:
+            sync_host = self.txt_sync_host.text().strip()
+            sync_port = self.spin_sync_port.value()
+            sync_user = self.txt_sync_user.text().strip()
+            sync_pw = self.txt_sync_password.text()
+            if sync_host and sync_user:
+                self.sync_service.set_sync_peer_config(sync_host, sync_port, sync_user, sync_pw, target_peer)
+            elif target_peer and target_peer != target_db:
                 self.sync_service.set_peer_database(target_peer)
+
+            out_drive = normalize_output_drive(self.txt_output_drive.text().strip()) if hasattr(self, "txt_output_drive") else ""
+            cfg_patch = {"db_mode": self.combo_db_mode.currentData() or infer_db_mode(host)}
+            if out_drive:
+                cfg_patch["output_drive"] = out_drive
+            save_db_config(cfg_patch)
 
             self._log(f"✓ Database switched to '{target_db}' on {host}:{port}")
             self._refresh_status()
-            self.lbl_feedback.setVisible(True)
-            self.lbl_feedback.setText(f"✓ Active database switched to '{target_db}' ({host}:{port})")
-            if is_dark:
-                self.lbl_feedback.setStyleSheet("background-color: #064e3b; color: #34d399; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #059669;")
-            else:
-                self.lbl_feedback.setStyleSheet("background-color: #ecfdf5; color: #047857; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #86efac;")
+            self._show_feedback(f"✓ Active database switched to '{target_db}' ({host}:{port})", success=True)
 
-            new_cfg = {
-                "host": host,
-                "port": port,
-                "user": user,
-                "password": pw,
-                "database": target_db,
-                "sync_target_database": target_peer
-            }
+            new_cfg = get_db_config()
+            if out_drive:
+                self.output_drive_changed.emit(out_drive)
             self.connection_changed.emit(new_cfg)
 
             QMessageBox.information(
@@ -1424,6 +1752,17 @@ class DatabaseSyncWidget(QWidget):
         self.combo_database.setCurrentText(curr_db)
         curr_peer = str(curr_cfg.get("sync_target_database", "osm"))
         self.combo_sync_peer_form.setCurrentText(curr_peer)
+        if hasattr(self, "combo_db_mode"):
+            mode_idx = self.combo_db_mode.findData(infer_db_mode(curr_cfg.get("host", ""), curr_cfg.get("db_mode", "")))
+            if mode_idx >= 0:
+                self.combo_db_mode.setCurrentIndex(mode_idx)
+        if hasattr(self, "txt_sync_host"):
+            self.txt_sync_host.setText(str(curr_cfg.get("sync_target_host") or curr_cfg.get("host", "")))
+            self.spin_sync_port.setValue(int(curr_cfg.get("sync_target_port") or curr_cfg.get("port", 3306) or 3306))
+            self.txt_sync_user.setText(str(curr_cfg.get("sync_target_user") or curr_cfg.get("user", "")))
+            self.txt_sync_password.setText(str(curr_cfg.get("sync_target_password") or curr_cfg.get("password", "")))
+        if hasattr(self, "txt_output_drive"):
+            self.txt_output_drive.setText(get_output_drive())
         self.lbl_feedback.setVisible(False)
 
 
@@ -1434,6 +1773,7 @@ class DatabaseSyncDialog(QDialog):
     """Modal dialog wrapper for DatabaseSyncWidget."""
     sync_completed = pyqtSignal(object)
     connection_changed = pyqtSignal(dict)
+    output_drive_changed = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1448,6 +1788,7 @@ class DatabaseSyncDialog(QDialog):
         self.sync_widget = DatabaseSyncWidget(self)
         self.sync_widget.sync_completed.connect(self.sync_completed.emit)
         self.sync_widget.connection_changed.connect(self.connection_changed.emit)
+        self.sync_widget.output_drive_changed.connect(self.output_drive_changed.emit)
         layout.addWidget(self.sync_widget, 1)
 
         # Footer close button

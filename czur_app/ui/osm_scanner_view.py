@@ -50,6 +50,7 @@ except ImportError:
     QPdfView = None
 
 from database.connection import get_db_connection
+from database.db_config import get_output_drive, normalize_output_drive
 from services.file_loader import FileLoader
 from services.barcode_reader import BarcodeReader
 from services.page_number_validator import PageNumberValidator
@@ -765,7 +766,7 @@ class BookletSequenceBatchWorker(QThread):
                 except Exception:
                     pass
 
-            prev_detected = [p for p in detected_pages if p is not None]
+            prev_detected = detected_pages[self.skip_count:] if len(detected_pages) > self.skip_count else []
             try:
                 seq_res = PageNumberValidator.validate_page_sequence_on_scan(
                     image_input=img_path,
@@ -2039,6 +2040,7 @@ class OSMScannerView(QWidget):
                 if win and hasattr(win, "_on_database_synced"):
                     widget.sync_completed.connect(win._on_database_synced)
                     widget.connection_changed.connect(win._on_database_synced)
+                widget.output_drive_changed.connect(lambda _drv: self.refresh_output_drive_from_config())
                 self.register_system_pages(db_sync_widget=widget)
             except Exception as e:
                 logger.error(f"Failed to create DatabaseSyncWidget: {e}")
@@ -2357,7 +2359,7 @@ class OSMScannerView(QWidget):
 
         # Output Folder (Requirement 3 & 4)
         out_row = QHBoxLayout()
-        default_out = "OSM/1/1/copies"
+        default_out = f"{self._get_configured_output_drive()}/1/1/copies"
         self.txt_config_output_folder = QLineEdit(default_out)
         self.btn_browse_config_out = QPushButton("Browse")
         self.btn_browse_config_out.clicked.connect(lambda: self._browse_folder(self.txt_config_output_folder))
@@ -2385,66 +2387,34 @@ class OSMScannerView(QWidget):
         scan_save_row.addWidget(self.btn_open_scan_save_folder)
         card_settings_layout.addRow("Scan Save Location:*", scan_save_row)
 
-        # Sequence OCR System Selector (synced from the configured template; view/override)
-        ocr_row = QHBoxLayout()
+        # Sequence OCR, manual correction, page layout & banner kept as internal backing state (not shown in Project Configuration UI)
         self.combo_ocr_system = QComboBox()
         self.combo_ocr_system.setMinimumHeight(32)
         self.combo_ocr_system.addItem("On Every Scan (Real-Time Sequence Verification)", "on_scan")
         self.combo_ocr_system.addItem("After Answer Book Completed (Batch Sequence Verification)", "after_booklet")
         self.combo_ocr_system.addItem("Disabled (Turn Sequence OCR Off)", "off")
         self.combo_ocr_system.setEnabled(False)
-        self.combo_ocr_system.setToolTip("Configured per-template in Template Settings -> Page No tab.")
         self.combo_ocr_system.currentIndexChanged.connect(self._on_ocr_system_dropdown_changed)
-        ocr_row.addWidget(self.combo_ocr_system, 1)
-        card_settings_layout.addRow("Sequence OCR (From Template):", ocr_row)
 
         self.chk_enable_ocr_val = QCheckBox("Sequence OCR Enabled")
         self.chk_enable_ocr_val.setChecked(True)
-        self.chk_enable_ocr_val.setToolTip("Uncheck to turn Sequence OCR OFF for continuous, uninterrupted scanning without page number checks.")
         self.chk_enable_ocr_val.toggled.connect(self._on_ocr_val_toggled)
         self.chk_enable_ocr_val.setVisible(False)
 
         self.chk_enable_manual_correction = QCheckBox("Enable Manual Correction / Discard Dialog for Failed Sequence")
         self.chk_enable_manual_correction.setChecked(True)
-        card_settings_layout.addRow("", self.chk_enable_manual_correction)
-
-        # Page Capture Format (Single Page vs Two Pages in One Image)
-        layout_box = QVBoxLayout()
-        layout_box.setSpacing(4)
 
         self.combo_page_layout = QComboBox()
         self.combo_page_layout.setMinimumHeight(32)
         self.combo_page_layout.addItem("Single Page (1 Page per Scan / Image)", "single")
         self.combo_page_layout.addItem("Two Pages in One Image (Facing Pages Spread / Booklet)", "facing_spread")
         self.combo_page_layout.currentIndexChanged.connect(self._on_page_layout_changed)
-        layout_box.addWidget(self.combo_page_layout)
 
-        # Facing Spread Options Container
         self.facing_options_container = QWidget()
-        facing_opt_layout = QVBoxLayout(self.facing_options_container)
-        facing_opt_layout.setContentsMargins(4, 2, 4, 2)
-        facing_opt_layout.setSpacing(4)
-
         self.chk_auto_split_facing = QCheckBox("Auto-Split Spread into 2 Individual Pages in Output PDF")
         self.chk_auto_split_facing.setChecked(True)
-        self.chk_auto_split_facing.setToolTip("Automatically splits open booklet spreads into Left Page and Right Page so each page is individually validated and added to the PDF.")
-        facing_opt_layout.addWidget(self.chk_auto_split_facing)
-
         self.chk_first_spread_cover = QCheckBox("First Opening: Inside Cover on Left (No #) + Page 1 on Right")
         self.chk_first_spread_cover.setChecked(True)
-        self.chk_first_spread_cover.setToolTip("Enables automatic handling for answer booklets where the first spread has student instructions on the left and Page 1 on the right.")
-        facing_opt_layout.addWidget(self.chk_first_spread_cover)
-
-        layout_box.addWidget(self.facing_options_container)
-        self.facing_options_container.setVisible(False)
-
-        card_settings_layout.addRow("Page Capture Format:*", layout_box)
-
-        # Info Callout Banner
-        info_banner = QLabel("Selected barcode will be incorporated onto every page of the output PDF. Template crop margin and confidential blur mask will be applied automatically during PDF creation.")
-        info_banner.setObjectName("infoBanner")
-        info_banner.setWordWrap(True)
-        card_settings_layout.addRow("", info_banner)
 
         # Required fields hint
         lbl_required = QLabel("* Required fields")
@@ -2564,7 +2534,7 @@ class OSMScannerView(QWidget):
         # 2. Output PDFs Folder
         lbl_out = QLabel("Output PDFs Folder:")
         lbl_out.setStyleSheet("font-size: 11.5px; font-weight: 600; color: #374151;")
-        self.txt_batch_output_folder = QLineEdit("OSM/1/1/copies")
+        self.txt_batch_output_folder = QLineEdit(f"{self._get_configured_output_drive()}/1/1/copies")
         self.txt_batch_output_folder.setFixedHeight(30)
         self.btn_browse_out = QPushButton("Browse...")
         self.btn_browse_out.setIcon(get_svg_icon(SVG_FOLDER, "#0f766e", 14))
@@ -5155,10 +5125,13 @@ class OSMScannerView(QWidget):
 
             # Col 5: Output Directory
             curr_pp = p.get("ProjectPaperId") or p.get("PaperId") or 1
-            default_p_out = f"OSM/{p_id}/{curr_pp}/copies"
+            default_base = self._get_configured_output_drive()
+            default_p_out = f"{default_base}/{p_id}/{curr_pp}/copies"
             raw_out = self._normalize_output_folder(p.get("output_folder") or "")
             if not raw_out or "server/osm" in raw_out.lower():
                 out_folder = default_p_out
+            elif raw_out.lower().startswith("osm/") and default_base.lower() != "osm":
+                out_folder = f"{default_base}/{raw_out[4:]}"
             else:
                 out_folder = raw_out
             item_out = QTableWidgetItem(out_folder)
@@ -5331,11 +5304,33 @@ class OSMScannerView(QWidget):
         return re.sub(r"/+", "/", norm)
 
     @classmethod
+    def _get_configured_output_drive(cls) -> str:
+        """Returns normalized configured output drive root (e.g. '//192.168.1.16/dev/OSM' or 'OSM')."""
+        return normalize_output_drive(get_output_drive()) or "OSM"
+
+    def refresh_output_drive_from_config(self):
+        """Recomputes active output folder fields from the currently configured global output drive."""
+        curr_p_id = self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else 1
+        curr_paper_id = self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else 1
+        drive_base = self._get_configured_output_drive()
+        new_path = self._compute_default_output_folder(
+            project_id=curr_p_id,
+            paper_id=curr_paper_id,
+            current_text=drive_base,
+        )
+        if hasattr(self, "txt_config_output_folder"):
+            self.txt_config_output_folder.setText(new_path)
+        if hasattr(self, "txt_batch_output_folder"):
+            self.txt_batch_output_folder.setText(new_path)
+        self._update_live_config_banner()
+
+    @classmethod
     def _resolve_pdf_output_dir(cls, out_dir: str, proj_id: Any, p_paper_id: Any) -> str:
         """Resolves final directory where booklet PDFs are saved without stripping UNC or drive prefixes."""
-        norm_out = cls._normalize_output_folder(out_dir) or "OSM"
+        default_base = cls._get_configured_output_drive()
+        norm_out = cls._normalize_output_folder(out_dir) or default_base
         if "server/osm" in norm_out.lower():
-            norm_out = "OSM"
+            norm_out = default_base
         expected_suffix = f"/{proj_id}/{p_paper_id}/copies"
         if norm_out.endswith(expected_suffix) or norm_out.lower().endswith("/copies"):
             return norm_out
@@ -5349,8 +5344,9 @@ class OSMScannerView(QWidget):
         p_id = str(project_id or (self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else 1) or 1)
         pp_id = str(paper_id or (self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else 1) or 1)
 
+        default_base = self._get_configured_output_drive()
         raw_text = current_text if current_text is not None else (self.txt_config_output_folder.text().strip() if hasattr(self, "txt_config_output_folder") else "")
-        raw_norm = self._normalize_output_folder(raw_text) or "OSM"
+        raw_norm = self._normalize_output_folder(raw_text) or default_base
 
         # Strip existing /{pid}/{paperid}/copies, /test, /copies from base while keeping root/UNC prefix intact
         base = re.sub(r"/test$", "", raw_norm, flags=re.IGNORECASE)
@@ -5358,7 +5354,7 @@ class OSMScannerView(QWidget):
         base = re.sub(r"/copies$", "", base, flags=re.IGNORECASE)
         base = self._normalize_output_folder(base)
         if not base or "server/osm" in base.lower():
-            base = "OSM"
+            base = default_base
 
         return f"{base}/{p_id}/{pp_id}/copies"
 
@@ -5452,8 +5448,11 @@ class OSMScannerView(QWidget):
 
         saved_out = self._normalize_output_folder(cfg.get("output_folder") or "")
         curr_paper_id = self.combo_paper_code.currentData() or 1
+        configured_drive = self._get_configured_output_drive()
         if not saved_out or "server/osm" in saved_out.lower():
-            resolved_out = self._compute_default_output_folder(project_id=curr_p_id, paper_id=curr_paper_id)
+            resolved_out = self._compute_default_output_folder(project_id=curr_p_id, paper_id=curr_paper_id, current_text=configured_drive)
+        elif saved_out.lower() == "osm" or saved_out.lower().startswith("osm/"):
+            resolved_out = self._compute_default_output_folder(project_id=curr_p_id, paper_id=curr_paper_id, current_text=configured_drive)
         elif not saved_out.lower().endswith("/copies"):
             resolved_out = self._compute_default_output_folder(project_id=curr_p_id, paper_id=curr_paper_id, current_text=saved_out)
         else:
@@ -5578,7 +5577,7 @@ class OSMScannerView(QWidget):
                 self.combo_page_layout.blockSignals(True)
                 self.combo_page_layout.setCurrentIndex(idx_layout)
                 self.combo_page_layout.blockSignals(False)
-        if hasattr(self, "facing_options_container"):
+        if hasattr(self, "facing_options_container") and self.facing_options_container.parent() is not None:
             self.facing_options_container.setVisible(is_facing)
         auto_split = bool(tpl.get("auto_split_facing", True) if is_facing else False)
         if hasattr(self, "chk_auto_split_facing"):
@@ -5733,7 +5732,7 @@ class OSMScannerView(QWidget):
 
     def _on_page_layout_changed(self, index: int):
         is_facing = (self.combo_page_layout.currentData() == "facing_spread") if hasattr(self, "combo_page_layout") else False
-        if hasattr(self, "facing_options_container"):
+        if hasattr(self, "facing_options_container") and self.facing_options_container.parent() is not None:
             self.facing_options_container.setVisible(is_facing)
         # Synchronize with MainWindow camera scan mode
         win = self.window()
@@ -5882,20 +5881,41 @@ class OSMScannerView(QWidget):
     # -------------------------------------------------------------
     # Dialog Openers
     # -------------------------------------------------------------
+    def _select_saved_template_or_reload_project(self, saved_id: Any, prefer_select: bool = True):
+        """After template creation/edit, keep the saved template active instead of reverting to old defaults."""
+        if prefer_select and saved_id and hasattr(self, "combo_template"):
+            idx = self.combo_template.findData(int(saved_id))
+            if idx >= 0:
+                self.combo_template.setCurrentIndex(idx)
+                self._on_template_selection_changed(idx)
+                self._update_live_config_banner()
+                return
+        self._load_saved_project_configuration()
+
     def _open_visual_template_dialog(self, template_data: Optional[Dict[str, Any]] = None):
+        prev_selected_id = self.combo_template.currentData() if hasattr(self, "combo_template") else None
+        orig_tpl_id = (template_data or {}).get("template_id") if isinstance(template_data, dict) else None
         if template_data is None:
-            tpl_id = self.combo_template.currentData()
+            tpl_id = prev_selected_id
+            orig_tpl_id = tpl_id
             template_data = self.db.get_template_by_id(tpl_id) if tpl_id else None
         dlg = VisualTemplateEditorDialog(template_data=template_data, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._load_masters_data()
-            self._load_saved_project_configuration()
+            saved_id = getattr(dlg, "saved_template_id", None) or (dlg.template_data or {}).get("template_id")
+            should_select = bool(saved_id) and (
+                orig_tpl_id is None
+                or prev_selected_id == orig_tpl_id
+                or saved_id != orig_tpl_id
+            )
+            self._select_saved_template_or_reload_project(saved_id, prefer_select=should_select)
 
     def _open_new_template_dialog(self):
         dlg = VisualTemplateEditorDialog(template_data=None, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._load_masters_data()
-            self._load_saved_project_configuration()
+            saved_id = getattr(dlg, "saved_template_id", None) or (dlg.template_data or {}).get("template_id")
+            self._select_saved_template_or_reload_project(saved_id, prefer_select=True)
 
     def _get_checked_template_rows(self) -> List[tuple]:
         """Returns [(template_id, template_name, row_idx), ...] for checked rows in table_templates."""
@@ -6853,45 +6873,64 @@ class OSMScannerView(QWidget):
                     if w_p > 1.15 * h_p and cv2 is not None:
                         img = cv2.imdecode(np.fromfile(image_path, dtype=np.uint8), cv2.IMREAD_COLOR)
                         if img is not None:
-                            # Spread detected: split into individual Left Page and Right Page
-                            left_img, right_img = CZURImageProcessor.split_facing_pages(img)
+                            # Spread/split detected: crop populated half(s) along center divider
+                            halves = CZURImageProcessor.select_populated_split_halves(img, crop_background=True)
                             base, ext = os.path.splitext(image_path)
-                            left_path = f"{base}_pL{ext}"
-                            right_path = f"{base}_pR{ext}"
-                            cv2.imwrite(left_path, left_img)
-                            cv2.imwrite(right_path, right_img)
-                            # Ingest Left Page then Right Page, coalescing PDF write to once per spread
-                            # Ingest Left Page then Right Page under one shared batch so both halves
-                            # participate in duplicate comparison & PDF generation coalesces cleanly.
-                            spread_group = [left_path, right_path]
-                            spread_batch_id = batch_id or f"spread_{time.time_ns()}"
-                            self.on_live_scan_page_added(
-                                left_path,
-                                is_visual_duplicate=is_visual_duplicate,
-                                suppress_popup=suppress_popup,
-                                defer_pdf=True,
-                                skip_auto_split=True,
-                                batch_id=spread_batch_id,
-                                batch_total=2,
-                                force_link_pairs=force_link_pairs,
-                                page_side="left",
-                                spread_stem=spread_batch_id,
-                                companion_paths=spread_group,
-                            )
-                            self.on_live_scan_page_added(
-                                right_path,
-                                is_visual_duplicate=is_visual_duplicate,
-                                suppress_popup=suppress_popup,
-                                defer_pdf=defer_pdf,
-                                skip_auto_split=True,
-                                batch_id=spread_batch_id,
-                                batch_total=2,
-                                force_link_pairs=force_link_pairs,
-                                page_side="right",
-                                spread_stem=spread_batch_id,
-                                companion_paths=spread_group,
-                            )
-                            return
+                            if len(halves) == 2:
+                                left_path = f"{base}_pL{ext}"
+                                right_path = f"{base}_pR{ext}"
+                                cv2.imwrite(left_path, halves[0][1])
+                                cv2.imwrite(right_path, halves[1][1])
+                                # Ingest Left Page then Right Page under one shared batch so both halves
+                                # participate in duplicate comparison & PDF generation coalesces cleanly.
+                                spread_group = [left_path, right_path]
+                                spread_batch_id = batch_id or f"spread_{time.time_ns()}"
+                                self.on_live_scan_page_added(
+                                    left_path,
+                                    is_visual_duplicate=is_visual_duplicate,
+                                    suppress_popup=suppress_popup,
+                                    defer_pdf=True,
+                                    skip_auto_split=True,
+                                    batch_id=spread_batch_id,
+                                    batch_total=2,
+                                    force_link_pairs=force_link_pairs,
+                                    page_side="left",
+                                    spread_stem=spread_batch_id,
+                                    companion_paths=spread_group,
+                                )
+                                self.on_live_scan_page_added(
+                                    right_path,
+                                    is_visual_duplicate=is_visual_duplicate,
+                                    suppress_popup=suppress_popup,
+                                    defer_pdf=defer_pdf,
+                                    skip_auto_split=True,
+                                    batch_id=spread_batch_id,
+                                    batch_total=2,
+                                    force_link_pairs=force_link_pairs,
+                                    page_side="right",
+                                    spread_stem=spread_batch_id,
+                                    companion_paths=spread_group,
+                                )
+                                return
+                            elif len(halves) == 1:
+                                only_side, only_img = halves[0]
+                                suf = "_pL" if only_side == "left" else "_pR"
+                                single_path = f"{base}{suf}{ext}"
+                                cv2.imwrite(single_path, only_img)
+                                self.on_live_scan_page_added(
+                                    single_path,
+                                    is_visual_duplicate=is_visual_duplicate,
+                                    suppress_popup=suppress_popup,
+                                    defer_pdf=defer_pdf,
+                                    skip_auto_split=True,
+                                    insert_at_idx=insert_at_idx,
+                                    batch_id=batch_id,
+                                    batch_total=batch_total,
+                                    force_link_pairs=force_link_pairs,
+                                    page_side=only_side,
+                                    spread_stem=spread_stem,
+                                )
+                                return
                 except Exception as e:
                     logger.warning(f"Auto-split facing spread check error: {e}")
 
@@ -7222,8 +7261,9 @@ class OSMScannerView(QWidget):
                 QTimer.singleShot(400, lambda: self.verify_completed_booklet_sequence(auto_finalize=True))
             return
 
-        # Launch non-blocking background analysis thread with sequence history (prior rows only)
-        prev_pages = [p for i, p in enumerate(getattr(self, "live_detected_pages", [])) if p is not None and i < row]
+        # Launch non-blocking background analysis thread with slot-aligned sequence history (prior rows only)
+        live_det = getattr(self, "live_detected_pages", [])
+        prev_pages = list(live_det[skip_count:row]) if row > skip_count else []
         worker = LiveScanPageWorker(
             row=row,
             scan_idx=scan_idx,
@@ -7272,8 +7312,9 @@ class OSMScannerView(QWidget):
             force_link_pairs=force_links,
         )
         err_items = [r for r in results if not r.get("is_seq_valid", True) and r.get("seq_error_type")]
-        dup_items_in_err = [r for r in err_items if r.get("seq_error_type") == "DUPLICATE"]
-        primary = dup_items_in_err[0] if dup_items_in_err else (err_items[0] if err_items else (results[-1] if results else data))
+        err_prio = {"DUPLICATE": 0, "JUMP": 1, "OUT_OF_RANGE": 2, "MISMATCH": 3, "UNDETECTED": 4}
+        err_items.sort(key=lambda r: (err_prio.get(str(r.get("seq_error_type")), 9), int(r.get("scan_idx", 0))))
+        primary = err_items[0] if err_items else (results[-1] if results else data)
 
         merged = dict(primary)
         merged["batch_pending"] = False
@@ -7297,16 +7338,60 @@ class OSMScannerView(QWidget):
                 self.live_sequence_errors.append(merged)
         else:
             merged["suppress_popup"] = batch_suppress
+            if len(results) >= 2 and not merged.get("is_seq_valid", True):
+                spread_items = []
+                path_meta = getattr(self, "_live_path_meta", {}) or {}
+                for res_r in results:
+                    r_path = str(res_r.get("image_path") or "")
+                    if not r_path:
+                        continue
+                    r_idx = int(res_r.get("scan_idx", 1))
+                    r_det = res_r.get("det_page")
+                    r_side = (path_meta.get(r_path) or {}).get("page_side")
+                    if not r_side and CZURImageProcessor is not None:
+                        r_side = CZURImageProcessor._infer_side_and_stem(r_path)[0]
+                    side_lbl = f"{r_side.title()} • " if r_side else ""
+                    pg_lbl = f"Page {r_det} • " if r_det is not None else side_lbl
+                    spread_items.append({
+                        "scan_idx": r_idx,
+                        "image_path": r_path,
+                        "label": f"{pg_lbl}Scan #{r_idx}",
+                        "detected_page": r_det,
+                        "page_side": r_side,
+                    })
+                if len(spread_items) >= 2:
+                    merged["spread_batch_items"] = spread_items
+            if merged.get("seq_error_type") == "JUMP":
+                merged["force_popup"] = not batch_suppress
+                # Update banner text cleanly if both detected pages in spread are known
+                det_pair = [r.get("det_page") for r in results if r.get("det_page") is not None]
+                if len(det_pair) >= 2 and len(det_pair) == len(results):
+                    exp_first = merged.get("exp_page")
+                    det_min, det_max = min(det_pair), max(det_pair)
+                    if exp_first is not None and det_min > exp_first:
+                        miss_lbl = f"Page {exp_first}" if (det_min - exp_first) == 1 else f"Pages {exp_first}-{det_min - 1}"
+                        det_str = " & ".join(str(p) for p in det_pair)
+                        merged["status"] = f"✖ Sequence Jump: Missing {miss_lbl} (Detected Pages {det_str})"
+                        if not hasattr(self, "live_sequence_errors"):
+                            self.live_sequence_errors = []
+                        if not any(e.get("scan_idx") == merged.get("scan_idx") for e in self.live_sequence_errors):
+                            self.live_sequence_errors.append(merged)
 
         self.live_session_page_analyzed.emit(merged)
         win = self.window()
         has_mw_handler = bool(win and hasattr(win, "_on_osm_page_analyzed"))
+        manual_corr_on = hasattr(self, "chk_enable_manual_correction") and self.chk_enable_manual_correction.isChecked()
         should_local_popup = (
             not merged.get("is_seq_valid", True)
             and not batch_suppress
             and not has_mw_handler
             and not getattr(self, "_suppress_dialogs", False)
-            and (merged.get("seq_error_type") == "DUPLICATE" or getattr(self, "auto_popup_sequence_alert", False))
+            and (
+                merged.get("seq_error_type") == "DUPLICATE"
+                or (merged.get("seq_error_type") == "JUMP" and manual_corr_on)
+                or getattr(self, "auto_popup_sequence_alert", False)
+                or (hasattr(self, "chk_auto_popup_alert") and self.chk_auto_popup_alert.isChecked())
+            )
         )
         if should_local_popup:
             QTimer.singleShot(100, lambda d=merged: self.show_sequence_correction_dialog(d))
@@ -7343,12 +7428,45 @@ class OSMScannerView(QWidget):
         while len(self.live_detected_pages) <= row:
             self.live_detected_pages.append(None)
 
+        # Cache visual fingerprint for this analyzed image BEFORE checking OCR page-number duplicates
+        curr_fp = None
+        if img_p and CZURImageProcessor is not None:
+            if not hasattr(self, "_live_dup_fingerprints"):
+                self._live_dup_fingerprints = {}
+            curr_fp = self._live_dup_fingerprints.get(img_p)
+            if curr_fp is None:
+                img_src = CZURImageProcessor._load_image_for_fingerprint(img_p)
+                if img_src is not None:
+                    curr_fp = CZURImageProcessor.compute_frame_fingerprint(img_src)
+                    self._live_dup_fingerprints[img_p] = curr_fp
+
+        def _is_row_visually_and_side_compatible(idx_p: int) -> bool:
+            p_src = images[idx_p] if 0 <= idx_p < len(images) else ""
+            if img_p and p_src and CZURImageProcessor is not None:
+                path_meta = getattr(self, "_live_path_meta", {}) or {}
+                c_side = (path_meta.get(img_p) or {}).get("page_side") or CZURImageProcessor._infer_side_and_stem(img_p)[0]
+                p_side = (path_meta.get(p_src) or {}).get("page_side") or CZURImageProcessor._infer_side_and_stem(p_src)[0]
+                if c_side and p_side and c_side != p_side:
+                    return False
+                p_fp = self._live_dup_fingerprints.get(p_src)
+                if p_fp is None:
+                    p_img = CZURImageProcessor._load_image_for_fingerprint(p_src)
+                    if p_img is not None:
+                        p_fp = CZURImageProcessor.compute_frame_fingerprint(p_img)
+                        self._live_dup_fingerprints[p_src] = p_fp
+                if curr_fp is not None and p_fp is not None:
+                    ok, _ = CZURImageProcessor.are_fingerprints_duplicate(
+                        curr_fp, p_fp, change_threshold=0.08
+                    )
+                    return ok
+            return True
+
         if det_page is not None and not is_skipped:
-            prior_pages = [
-                p for idx_p, p in enumerate(self.live_detected_pages)
-                if p is not None and idx_p != row
+            matching_rows = [
+                idx_p for idx_p, p in enumerate(self.live_detected_pages)
+                if p == det_page and idx_p != row and _is_row_visually_and_side_compatible(idx_p)
             ]
-            if det_page in prior_pages and seq_error_type != "DUPLICATE":
+            if matching_rows and seq_error_type != "DUPLICATE":
                 is_seq_valid = False
                 seq_error_type = "DUPLICATE"
                 status = f"✖ Duplicate Page {det_page}! (Already scanned)"
@@ -7356,18 +7474,58 @@ class OSMScannerView(QWidget):
                 data["seq_error_type"] = "DUPLICATE"
                 data["status"] = status
                 data["details"] = f"Page {det_page} was already captured earlier in this booklet."
+            elif seq_error_type == "DUPLICATE" and not matching_rows:
+                # OCR page number matched a prior scan (e.g. '16'->'6' vs '8'->'6'), but visually
+                # they are different pages -> reclassify strictly by sequence instead of DUPLICATE!
+                exp_p = data.get("exp_page")
+                if exp_p is not None and det_page == exp_p:
+                    is_seq_valid = True
+                    seq_error_type = None
+                    status = f"✔ Page {det_page} (In Sequence)"
+                elif exp_p is not None and det_page > exp_p:
+                    is_seq_valid = False
+                    seq_error_type = "JUMP"
+                    gap = det_page - exp_p
+                    miss_lbl = f"Page {exp_p}" if gap == 1 else f"Pages {exp_p}-{det_page - 1}"
+                    status = f"✖ Sequence Jump: Missing {miss_lbl} (Detected Page {det_page})"
+                else:
+                    is_seq_valid = False
+                    seq_error_type = "MISMATCH"
+                    status = f"✖ Sequence Mismatch: Expected Page {exp_p}, got Page {det_page}"
+                data["is_seq_valid"] = is_seq_valid
+                data["seq_error_type"] = seq_error_type
+                data["status"] = status
+
+            # Live skipped-page guard against finalized prior rows (catches page skips even if an
+            # earlier duplicate shifted expected_page, while respecting pending/in-flight spread slots!)
+            if seq_error_type not in ("DUPLICATE", "JUMP", "OUT_OF_RANGE"):
+                prior_pairs = [
+                    (idx_p, p) for idx_p, p in enumerate(self.live_detected_pages)
+                    if idx_p < row and p is not None
+                ]
+                if prior_pairs:
+                    last_det_row, prev_max = max(prior_pairs, key=lambda item: (item[1], item[0]))
+                    slot_diff = row - last_det_row
+                    page_diff = det_page - prev_max
+                    if page_diff > slot_diff and det_page > prev_max + 1:
+                        prev_set = {p for _, p in prior_pairs}
+                        missing_gap = [p for p in range(prev_max + 1, det_page) if p not in prev_set]
+                        if missing_gap:
+                            is_seq_valid = False
+                            seq_error_type = "JUMP"
+                            gap = len(missing_gap)
+                            miss_start = missing_gap[0]
+                            miss_lbl = f"Page {miss_start}" if gap == 1 else f"Pages {miss_start}-{det_page - 1}"
+                            status = f"✖ Sequence Jump: Missing {miss_lbl} (Detected Page {det_page})"
+                            data["is_seq_valid"] = False
+                            data["seq_error_type"] = "JUMP"
+                            data["status"] = status
+                            data["details"] = (
+                                f"Skipped {gap} page(s) ({miss_lbl}) between Page {prev_max} and Page {det_page}."
+                            )
             self.live_detected_pages[row] = det_page
         else:
             self.live_detected_pages[row] = None
-
-        # Cache visual fingerprint for this analyzed image
-        if img_p and CZURImageProcessor is not None:
-            if not hasattr(self, "_live_dup_fingerprints"):
-                self._live_dup_fingerprints = {}
-            if img_p not in self._live_dup_fingerprints:
-                img_src = CZURImageProcessor._load_image_for_fingerprint(img_p)
-                if img_src is not None:
-                    self._live_dup_fingerprints[img_p] = CZURImageProcessor.compute_frame_fingerprint(img_src)
 
         # Visual duplicate fallback across ALL prior booklet pages (catches repeat scans even after Discard & Rescan or OCR miss)
         if not is_skipped and seq_error_type != "DUPLICATE" and img_p:
@@ -7419,9 +7577,11 @@ class OSMScannerView(QWidget):
                     active_dlg.refresh_duplicate_images(data.get("duplicate_images"))
                 except Exception:
                     pass
-            # Show correction popup if enabled by user or strict duplicate detection
+            # Show correction popup immediately for duplicates, skipped pages (JUMP), or when auto-popup is enabled
+            manual_corr_on = hasattr(self, "chk_enable_manual_correction") and self.chk_enable_manual_correction.isChecked()
             should_popup = (
                 seq_error_type == "DUPLICATE"
+                or (seq_error_type == "JUMP" and manual_corr_on)
                 or getattr(self, "auto_popup_sequence_alert", False)
                 or (hasattr(self, "chk_auto_popup_alert") and self.chk_auto_popup_alert.isChecked())
             )
@@ -7710,45 +7870,11 @@ class OSMScannerView(QWidget):
             })
 
         links = list(force_link_pairs or [])
-
-        # Pair companion spread halves from _live_spread_groups when either half matches an earlier spread
-        if len(unique_spread_pairs) >= 2:
-            for r in records:
-                if r["fingerprint"] is None and r.get("image_path"):
-                    img_src = CZURImageProcessor._load_image_for_fingerprint(r["image_path"])
-                    if img_src is not None:
-                        r["fingerprint"] = CZURImageProcessor.compute_frame_fingerprint(img_src)
-            for idx_b, (b0, b1) in enumerate(unique_spread_pairs):
-                if active_curr_rows and not (active_curr_rows & {b0, b1}):
-                    continue
-                for idx_a, (a0, a1) in enumerate(unique_spread_pairs):
-                    if idx_a == idx_b:
-                        continue
-                    def _halves_match(ia: int, ib: int) -> bool:
-                        da, db = records[ia].get("detected_page"), records[ib].get("detected_page")
-                        if da is not None and db is not None:
-                            return str(da) == str(db)
-                        fa, fb = records[ia].get("fingerprint"), records[ib].get("fingerprint")
-                        if fa is not None and fb is not None:
-                            ok, _ = CZURImageProcessor.are_fingerprints_duplicate(fa, fb)
-                            return ok
-                        return False
-                    if _halves_match(a0, b0) or _halves_match(a1, b1):
-                        if (a0, b0) not in links:
-                            links.append((a0, b0))
-                        if (a1, b1) not in links:
-                            links.append((a1, b1))
-
-        entries = CZURImageProcessor.collect_all_duplicate_entries(records, force_link_pairs=links)
-
-        # When collecting for a specific current scan/spread, scope to groups containing those current scans
-        if active_curr_rows and entries:
-            curr_group_ids = {
-                e.get("dup_group_id") for e in entries
-                if e.get("is_current") and e.get("dup_group_id") is not None
-            }
-            if curr_group_ids:
-                entries = [e for e in entries if e.get("dup_group_id") in curr_group_ids]
+        entries = CZURImageProcessor.collect_all_duplicate_entries(
+            records,
+            force_link_pairs=links,
+            spread_pairs=unique_spread_pairs,
+        )
 
         # Persist cached fingerprints back
         for rec in records:
@@ -7801,6 +7927,47 @@ class OSMScannerView(QWidget):
             if hasattr(win, "_sync_inline_preview_after_pages_changed"):
                 win._sync_inline_preview_after_pages_changed()
 
+    def _collect_spread_companion_items(self, current_path: str) -> List[Dict[str, Any]]:
+        """Collects both halves (Left & Right) of the spread containing current_path for side-by-side display & joint discard."""
+        images = list(getattr(self, "live_booklet_images", []) or [])
+        if not images or not current_path:
+            return []
+        detected = list(getattr(self, "live_detected_pages", []) or [])
+        path_meta = getattr(self, "_live_path_meta", {}) or {}
+        spread_groups = getattr(self, "_live_spread_groups", {}) or {}
+        norm_curr = os.path.normcase(os.path.abspath(current_path))
+        comp_paths = list(spread_groups.get(current_path, []) or [])
+        if len(comp_paths) < 2 and CZURImageProcessor is not None:
+            curr_stem = (path_meta.get(current_path) or {}).get("spread_stem") or CZURImageProcessor._infer_side_and_stem(current_path)[1]
+            if curr_stem:
+                comp_paths = [
+                    p for p in images
+                    if p and ((path_meta.get(p) or {}).get("spread_stem") or CZURImageProcessor._infer_side_and_stem(p)[1]) == curr_stem
+                ]
+        if len(comp_paths) < 2:
+            return []
+        path_to_idx = {os.path.normcase(os.path.abspath(p)): i for i, p in enumerate(images) if p}
+        if norm_curr not in path_to_idx:
+            return []
+        items = []
+        for p in comp_paths:
+            idx_r = path_to_idx.get(os.path.normcase(os.path.abspath(p)))
+            if idx_r is None:
+                continue
+            s_idx = idx_r + 1
+            det_p = detected[idx_r] if idx_r < len(detected) else None
+            side = (path_meta.get(p) or {}).get("page_side") or (CZURImageProcessor._infer_side_and_stem(p)[0] if CZURImageProcessor else None)
+            prefix = f"Page {det_p} • " if det_p is not None else (f"{side.title()} • " if side else "")
+            items.append({
+                "scan_idx": s_idx,
+                "image_path": p,
+                "label": f"{prefix}Scan #{s_idx}",
+                "detected_page": det_p,
+                "page_side": side,
+            })
+        items.sort(key=lambda d: int(d["scan_idx"]))
+        return items if len(items) >= 2 else []
+
     def show_sequence_correction_dialog(self, data: dict, parent: Optional[QWidget] = None):
         """Displays interactive sequence correction dialog (queuing simultaneous split-spread alerts)."""
         win = self.window()
@@ -7836,6 +8003,12 @@ class OSMScannerView(QWidget):
                 if dup_images:
                     data["duplicate_images"] = dup_images
 
+            spread_items = data.get("spread_batch_items")
+            if not dup_images and not spread_items and data.get("seq_error_type") in ("JUMP", "MISMATCH", "OUT_OF_RANGE", "UNDETECTED"):
+                spread_items = self._collect_spread_companion_items(data.get("image_path", ""))
+                if spread_items:
+                    data["spread_batch_items"] = spread_items
+
             dialog_parent = parent or self.window() or self
             dlg = SequenceCorrectionDialog(
                 image_path=data.get("image_path", ""),
@@ -7853,12 +8026,14 @@ class OSMScannerView(QWidget):
                 parent=dialog_parent,
                 duplicate_images=dup_images,
                 on_delete_preview_callback=self._delete_live_preview_from_dialog,
+                spread_batch_items=spread_items,
             )
             self._active_seq_correction_dialog = dlg
             res = dlg.exec()
             if res == QDialog.DialogCode.Accepted:
                 scan_idx = data.get("scan_idx", 1)
                 is_dup_action = (data.get("seq_error_type") == "DUPLICATE" or dlg.is_duplicate_comparison)
+                spread_discard_indices = dlg.get_discard_spread_indices()
                 if dlg.result_action == "CORRECT":
                     self.apply_manual_page_correction(scan_idx, dlg.corrected_page_number)
                 elif dlg.result_action == "SPLIT":
@@ -7868,11 +8043,15 @@ class OSMScannerView(QWidget):
                 elif dlg.result_action == "RESCAN":
                     if is_dup_action:
                         self.discard_pages_batch(dlg.get_discard_duplicate_indices(), for_rescan=True)
+                    elif len(spread_discard_indices) >= 2:
+                        self.discard_pages_batch(spread_discard_indices, for_rescan=True)
                     else:
                         self.discard_and_rescan_page(scan_idx)
                 elif dlg.result_action == "DISCARD":
                     if is_dup_action:
                         self.discard_pages_batch(dlg.get_discard_duplicate_indices(), for_rescan=False)
+                    elif len(spread_discard_indices) >= 2:
+                        self.discard_pages_batch(spread_discard_indices, for_rescan=False)
                     else:
                         self.discard_page(scan_idx)
                 elif dlg.result_action == "RESOLVED_BY_DELETE":
@@ -7893,8 +8072,8 @@ class OSMScannerView(QWidget):
             self._correction_dialog_active = False
             handled_curr_paths = {
                 os.path.normcase(os.path.abspath(d["image_path"]))
-                for d in (data.get("duplicate_images") or [])
-                if d.get("is_current") and d.get("image_path")
+                for d in ((data.get("duplicate_images") or []) if data.get("duplicate_images") else (data.get("spread_batch_items") or []))
+                if (d.get("is_current", True) if not data.get("duplicate_images") else d.get("is_current")) and d.get("image_path")
             }
             pending_q = getattr(self, "_pending_correction_queue", None)
             if pending_q:
@@ -9341,6 +9520,9 @@ class OSMScannerView(QWidget):
                                 out_bases.append(str(cfg_rec["output_folder"]).strip())
                         except Exception:
                             pass
+                cfg_drive = self._get_configured_output_drive()
+                if cfg_drive:
+                    out_bases.append(cfg_drive)
                 net_base = os.environ.get("OSM_NETWORK_STORAGE_PATH", "").strip()
                 if net_base:
                     out_bases.append(net_base)

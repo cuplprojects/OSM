@@ -27,8 +27,10 @@ from PyQt6.QtWidgets import (
     QComboBox, QScrollArea, QFrame, QSplitter, QWidget,
     QMessageBox, QFileDialog, QSizePolicy, QGroupBox, QGraphicsView,
     QGraphicsScene, QGraphicsPixmapItem, QTableWidget, QTableWidgetItem,
-    QHeaderView, QAbstractItemView, QButtonGroup, QRadioButton
+    QHeaderView, QAbstractItemView, QButtonGroup, QRadioButton, QStackedWidget
 )
+
+from .camera_view import CameraPreviewWidget
 
 from services.page_number_validator import PageNumberValidator
 from services.barcode_reader import BarcodeReader
@@ -165,7 +167,7 @@ class PostScanningCorrectionDialog(QDialog):
         self.candidate_barcode = candidate_barcode or f"BOOKLET_{len(self.live_booklet_images)}P"
         self.project_name = project_name or "Active Project"
         self.paper_name = paper_name or ""
-        self.main_window = main_window
+        self.main_window = self._resolve_main_window(main_window, parent)
 
         self.chosen_action = "CORRECT"  # 'CONFIRM' or 'CORRECT'
         self.current_selected_idx = 1
@@ -173,6 +175,11 @@ class PostScanningCorrectionDialog(QDialog):
         self.staged_preview_pixmap: Optional[QPixmap] = None
         self.corrections_count = 0
         self._record_sides: Dict[int, Optional[str]] = {}
+        self._last_live_frame_key = None
+
+        self._live_cam_timer = QTimer(self)
+        self._live_cam_timer.setInterval(60)
+        self._live_cam_timer.timeout.connect(self._poll_live_camera_frame)
 
         self.setObjectName("postCorrectionDialog")
         self.setWindowTitle("Answer Booklet OCR Review & Page Correction")
@@ -216,6 +223,25 @@ class PostScanningCorrectionDialog(QDialog):
         self.btn_accept_page = self.btn_replace
         self.page_corrected = self.page_replaced
         self._select_first_error_or_first_page()
+        self._sync_live_camera_preview()
+
+    @staticmethod
+    def _resolve_main_window(main_window: Optional[QWidget], parent: Optional[QWidget]) -> Optional[QWidget]:
+        """Resolves the main window exposing camera feed state and recapture helpers."""
+        candidates = []
+        if main_window is not None:
+            candidates.append(main_window)
+        if parent is not None:
+            candidates.append(parent)
+            if callable(getattr(parent, "window", None)):
+                candidates.append(parent.window())
+        for cand in candidates:
+            if cand is not None and any(
+                hasattr(cand, attr)
+                for attr in ("capture_frame_for_correction", "has_active_camera", "last_frame_raw")
+            ):
+                return cand
+        return main_window
 
     @property
     def staged_captured_path(self):
@@ -602,14 +628,29 @@ class PostScanningCorrectionDialog(QDialog):
         icon_new = QLabel()
         icon_new.setPixmap(get_svg_icon(SVG_CAMERA, "#0f766e", 14).pixmap(14, 14))
         bsi_hdr.addWidget(icon_new)
-        lbl_new = QLabel("NEWLY CAPTURED PAGE (PREVIEW)")
-        lbl_new.setStyleSheet("font-size: 11px; font-weight: 700; color: #0f766e; letter-spacing: 0.5px;")
-        bsi_hdr.addWidget(lbl_new)
+        self.lbl_preview_hdr = QLabel("LIVE CAMERA FEED")
+        self.lbl_preview_hdr.setStyleSheet("font-size: 11px; font-weight: 700; color: #0f766e; letter-spacing: 0.5px;")
+        bsi_hdr.addWidget(self.lbl_preview_hdr)
         bsi_hdr.addStretch()
         bsi_layout.addLayout(bsi_hdr)
 
+        self.preview_stack = QStackedWidget()
+        self.preview_stack.setStyleSheet("background: transparent; border: none;")
+
+        self.live_camera_preview = CameraPreviewWidget(self)
+        self.live_camera_preview.setMinimumSize(220, 260)
+        self.live_camera_preview.show_grid = False
+        self.live_camera_preview.show_info_overlay = False
+        self.live_camera_preview.show_detected_bounds = False
+        self.live_camera_preview._block_low_light = False
+        self.live_camera_preview.set_camera_offline(True, "Connecting to live camera...")
+        self.preview_stack.addWidget(self.live_camera_preview)
+
         self.canvas_preview = CorrectionImageCanvas(self)
-        bsi_layout.addWidget(self.canvas_preview, 1)
+        self.preview_stack.addWidget(self.canvas_preview)
+
+        self.preview_stack.setCurrentIndex(0)
+        bsi_layout.addWidget(self.preview_stack, 1)
         self.view_splitter.addWidget(self.box_staged_image)
 
         self.view_splitter.setSizes([450, 450])
@@ -661,6 +702,7 @@ class PostScanningCorrectionDialog(QDialog):
         self.combo_recapture_side.addItem("Left Half (Book)", "left")
         self.combo_recapture_side.addItem("Right Half (Book)", "right")
         self.combo_recapture_side.addItem("Flat (Single Page)", "flat")
+        self.combo_recapture_side.currentIndexChanged.connect(lambda _idx: self._update_live_camera_overlay())
         self.combo_recapture_side.setToolTip("Choose which half of an open booklet spread to crop on recapture (Auto matches the original scan side)")
         self.combo_recapture_side.setStyleSheet(f"""
             QComboBox {{
@@ -1013,13 +1055,77 @@ class PostScanningCorrectionDialog(QDialog):
         else:
             self.canvas_current.set_image(QPixmap())
 
+    def _update_live_camera_overlay(self):
+        """Updates spread center-guide visibility on the live camera feed to match target recapture mode."""
+        if not hasattr(self, "live_camera_preview"):
+            return
+        eff_side = self._get_effective_recapture_side(self.current_selected_idx)
+        self.live_camera_preview.show_center_line = eff_side in ("left", "right")
+        self.live_camera_preview.update()
+
+    def _sync_live_camera_preview(self):
+        """Shows live camera when no staged capture exists, or staged preview when one is active."""
+        if not hasattr(self, "preview_stack"):
+            return
+        self._update_live_camera_overlay()
+        if self.staged_preview_path:
+            if self._live_cam_timer.isActive():
+                self._live_cam_timer.stop()
+            self.preview_stack.setCurrentIndex(1)
+            self.lbl_preview_hdr.setText("NEWLY CAPTURED PAGE (PREVIEW)")
+        else:
+            self.preview_stack.setCurrentIndex(0)
+            self.lbl_preview_hdr.setText("LIVE CAMERA FEED")
+            self._last_live_frame_key = None
+            self._poll_live_camera_frame()
+            if not self._live_cam_timer.isActive():
+                self._live_cam_timer.start()
+
+    def _poll_live_camera_frame(self):
+        """Streams latest frame from main_window into the embedded CameraPreviewWidget."""
+        if not hasattr(self, "preview_stack") or self.preview_stack.currentIndex() != 0:
+            return
+        mw = self.main_window
+        if not mw:
+            self.live_camera_preview.set_camera_offline(True, "No Camera Connected")
+            return
+        frame = getattr(mw, "last_frame_raw", None)
+        has_cam_fn = getattr(mw, "has_active_camera", None)
+        has_cam = bool(has_cam_fn()) if callable(has_cam_fn) else (frame is not None)
+        if has_cam and frame is not None and cv2 is not None:
+            frame_time = getattr(mw, "last_frame_time", None)
+            frame_key = (id(frame), frame_time, getattr(frame, "shape", None)) if frame_time is not None else None
+            if frame_key is not None and frame_key == self._last_live_frame_key:
+                return
+            try:
+                h, w = frame.shape[:2]
+                preview_frame = frame
+                if max(h, w) > 1280:
+                    scale = 1280.0 / float(max(h, w))
+                    preview_frame = cv2.resize(
+                        frame,
+                        (max(1, int(w * scale)), max(1, int(h * scale))),
+                        interpolation=cv2.INTER_AREA,
+                    )
+                ok, buf = cv2.imencode(".jpg", preview_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                if ok:
+                    self._last_live_frame_key = frame_key
+                    self.live_camera_preview.set_camera_offline(False)
+                    self.live_camera_preview.update_frame(buf.tobytes(), {})
+                    return
+            except Exception:
+                pass
+        self._last_live_frame_key = None
+        self.live_camera_preview.set_camera_offline(True, "No Camera Connected")
+
     def _clear_staged_preview(self):
-        """Clears right canvas and disables retake/replace."""
+        """Clears right canvas, disables retake/replace, and returns to live camera feed."""
         self.staged_preview_path = None
         self.staged_preview_pixmap = None
         self.canvas_preview.clear_image()
         self.btn_replace.setEnabled(False)
         self.btn_retake.setEnabled(False)
+        self._sync_live_camera_preview()
 
     def _display_staged_preview(self, image_path: str):
         """Loads captured replacement image into right canvas preview."""
@@ -1035,6 +1141,7 @@ class PostScanningCorrectionDialog(QDialog):
         self.canvas_preview.set_image(pix, highlight_box=roi)
         self.btn_replace.setEnabled(True)
         self.btn_retake.setEnabled(True)
+        self._sync_live_camera_preview()
 
     def _get_effective_recapture_side(self, target_page: int) -> Optional[str]:
         """Resolves whether scanner recapture should capture Left Half, Right Half, or Flat single frame."""
@@ -1268,6 +1375,16 @@ class PostScanningCorrectionDialog(QDialog):
         else:
             # Back to correction: stays in the dialog
             pass
+
+    def done(self, result: int):
+        if getattr(self, "_live_cam_timer", None) and self._live_cam_timer.isActive():
+            self._live_cam_timer.stop()
+        super().done(result)
+
+    def closeEvent(self, event):
+        if getattr(self, "_live_cam_timer", None) and self._live_cam_timer.isActive():
+            self._live_cam_timer.stop()
+        super().closeEvent(event)
 
 
 # =============================================================================

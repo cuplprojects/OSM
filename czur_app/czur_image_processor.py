@@ -840,13 +840,96 @@ class CZURImageProcessor:
         rotated = cv2.warpAffine(img, matrix, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         return rotated
 
+    @staticmethod
+    def _compute_paper_foreground_mask(small_bgr: "np.ndarray") -> "np.ndarray":
+        """
+        Builds a binary foreground mask separating light/printed paper sheets from both
+        black scanning mats and warm wooden tabletop backgrounds.
+        """
+        gray = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
+        blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+        otsu_val, otsu_mask = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+        b_ch, g_ch, r_ch = cv2.split(small_bgr)
+        hsv = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2HSV)
+        sat = hsv[:, :, 1]
+        val = hsv[:, :, 2]
+
+        warm_diff = r_ch.astype(np.int16) - b_ch.astype(np.int16)
+        border_band = np.concatenate([
+            gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]
+        ])
+        border_med = float(np.median(border_band)) if border_band.size else float(np.median(gray))
+
+        is_wood_or_dark_bg = (border_med < 155.0)
+        if is_wood_or_dark_bg:
+            warm_wood = (warm_diff > 24) & (sat > 45) & (val < 185)
+            paper_min_v = max(int(otsu_val), int(min(155.0, border_med + 22.0)))
+            paper_mask = ((val >= paper_min_v) | ((sat <= 55) & (val >= 115))) & (~warm_wood)
+            mask = np.where(paper_mask, np.uint8(255), np.uint8(0))
+        else:
+            mask = otsu_mask
+
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)))
+        return mask
+
+    @staticmethod
+    def _measure_document_presence(img: "np.ndarray") -> Tuple[bool, float, Optional[Tuple[int, int, int, int]]]:
+        """
+        Determines whether a frame/half contains an actual document/booklet page vs empty background.
+        Returns (has_document, doc_area_ratio, (x1, y1, x2, y2) in original coords).
+        """
+        if img is None or img.size == 0 or cv2 is None or np is None:
+            return False, 0.0, None
+
+        h, w = img.shape[:2]
+        if h < 20 or w < 20:
+            return False, 0.0, None
+
+        max_dim = max(h, w)
+        scale = 400.0 / float(max_dim) if max_dim > 400 else 1.0
+        small = cv2.resize(img, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR) if scale < 1.0 else img
+        sh, sw = small.shape[:2]
+        small_area = float(sh * sw)
+
+        mask = CZURImageProcessor._compute_paper_foreground_mask(small)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not contours:
+            return False, 0.0, None
+
+        max_c = max(contours, key=cv2.contourArea)
+        area_ratio = float(cv2.contourArea(max_c)) / small_area
+        if area_ratio < 0.16:
+            return False, area_ratio, None
+
+        c_mask = np.zeros((sh, sw), dtype=np.uint8)
+        cv2.drawContours(c_mask, [max_c], -1, 255, -1)
+        b_ch, g_ch, r_ch = cv2.split(small)
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        val_in = hsv[:, :, 2][c_mask > 0]
+        sat_in = hsv[:, :, 1][c_mask > 0]
+        warm_in = (r_ch.astype(np.int16) - b_ch.astype(np.int16))[c_mask > 0]
+
+        mean_v = float(np.mean(val_in)) if val_in.size else 0.0
+        warm_frac = float(np.mean((warm_in > 28) & (sat_in > 55) & (val_in < 180))) if warm_in.size else 0.0
+        if warm_frac > 0.65 and mean_v < 155.0:
+            return False, area_ratio, None
+        if mean_v < 85.0:
+            return False, area_ratio, None
+
+        sx, sy, scw, sch = cv2.boundingRect(max_c)
+        inv = 1.0 / scale
+        return True, area_ratio, (int(sx * inv), int(sy * inv), int((sx + scw) * inv), int((sy + sch) * inv))
+
     # -------------------------------------------------------------
-    # Auto Crop Page
+    # Auto Crop Page (Paper vs Black Mat / Wooden Desk)
     # -------------------------------------------------------------
     @staticmethod
     def auto_crop_page(img: "np.ndarray", margin: int = 15) -> "np.ndarray":
         """
-        Find document bounding box against black scanning mat background and crop.
+        Find document bounding box against black scanning mat or wooden table background and crop.
         Optimized via downsampled proxy contour detection.
         """
         if img is None or img.size == 0 or cv2 is None or np is None:
@@ -861,17 +944,14 @@ class CZURImageProcessor:
             scale = 1.0
             small = img
 
-        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-        blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-        _, thresh = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-
-        contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        mask = CZURImageProcessor._compute_paper_foreground_mask(small)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         if not contours:
             return img
 
         max_contour = max(contours, key=cv2.contourArea)
         area = cv2.contourArea(max_contour)
-        if area < (small.shape[0] * small.shape[1] * 0.1):
+        if area < (small.shape[0] * small.shape[1] * 0.08):
             return img
 
         sx, sy, scw, sch = cv2.boundingRect(max_contour)
@@ -881,18 +961,18 @@ class CZURImageProcessor:
         x2 = min(w, int((sx + scw) * inv) + margin)
         y2 = min(h, int((sy + sch) * inv) + margin)
 
-        if (x2 - x1) < (w * 0.3) or (y2 - y1) < (h * 0.3):
+        if (x2 - x1) < (w * 0.22) or (y2 - y1) < (h * 0.28):
             return img
 
         return img[y1:y2, x1:x2]
 
     # -------------------------------------------------------------
-    # Split Facing Book Pages (Left & Right)
+    # Split Facing Book Pages (Left & Right) with Empty-Half Filtering
     # -------------------------------------------------------------
     @staticmethod
     def split_facing_pages(img: "np.ndarray") -> Tuple["np.ndarray", "np.ndarray"]:
         """
-        Splits an open book capture into Left Page and Right Page.
+        Splits an open book capture into Left Page and Right Page along the center partition.
         """
         h, w = img.shape[:2]
         mid_x = w // 2
@@ -906,6 +986,45 @@ class CZURImageProcessor:
         right_clean = CZURImageProcessor.auto_crop_page(right_img)
 
         return left_clean, right_clean
+
+    @staticmethod
+    def select_populated_split_halves(
+        img: "np.ndarray",
+        crop_background: bool = True,
+    ) -> List[Tuple[str, "np.ndarray"]]:
+        """
+        Splits frame along the center vertical partition into Left & Right halves, crops
+        background on each populated half, and discards an empty table/mat half when only
+        one flat/cover page is placed on a single side of the divider.
+        """
+        if img is None or img.size == 0:
+            return []
+        h, w = img.shape[:2]
+        mid_x = w // 2
+        left_raw = img[:, :mid_x]
+        right_raw = img[:, mid_x:]
+
+        has_l, ratio_l, _ = CZURImageProcessor._measure_document_presence(left_raw)
+        has_r, ratio_r, _ = CZURImageProcessor._measure_document_presence(right_raw)
+
+        if has_l and not has_r:
+            return [("left", CZURImageProcessor.auto_crop_page(left_raw) if crop_background else left_raw)]
+        if has_r and not has_l:
+            return [("right", CZURImageProcessor.auto_crop_page(right_raw) if crop_background else right_raw)]
+        if has_l and has_r:
+            if ratio_l >= 0.40 and ratio_r < 0.20:
+                return [("left", CZURImageProcessor.auto_crop_page(left_raw) if crop_background else left_raw)]
+            if ratio_r >= 0.40 and ratio_l < 0.20:
+                return [("right", CZURImageProcessor.auto_crop_page(right_raw) if crop_background else right_raw)]
+            return [
+                ("left", CZURImageProcessor.auto_crop_page(left_raw) if crop_background else left_raw),
+                ("right", CZURImageProcessor.auto_crop_page(right_raw) if crop_background else right_raw),
+            ]
+
+        return [
+            ("left", CZURImageProcessor.auto_crop_page(left_raw) if crop_background else left_raw),
+            ("right", CZURImageProcessor.auto_crop_page(right_raw) if crop_background else right_raw),
+        ]
 
     # -------------------------------------------------------------
     # Image Clarity & Audio Beep Utilities
@@ -1275,6 +1394,7 @@ class CZURImageProcessor:
         records: List[Dict[str, Any]],
         force_link_pairs: Optional[List[Tuple[int, int]]] = None,
         change_threshold: float = 0.02,
+        spread_pairs: Optional[List[Tuple[int, int]]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Clusters all duplicate pages across an entire scan list by BOTH detected page numbers
@@ -1328,7 +1448,20 @@ class CZURImageProcessor:
                 if 0 <= ia < n and 0 <= ib < n and ia != ib and _sides_compatible_for_visual_match(ia, ib):
                     _union(ia, ib)
 
-        # 2. OCR Detected Page Number grouping (for scans with numeric detected_page)
+        # Precompute/cache visual fingerprints for all records so OCR matches can also verify visual similarity
+        fps: List[Optional["np.ndarray"]] = []
+        for rec in records:
+            fp = rec.get("fingerprint")
+            if fp is None:
+                src_path = str(rec.get("fp_path") or rec.get("image_path") or "").strip()
+                img = CZURImageProcessor._load_image_for_fingerprint(src_path)
+                if img is not None:
+                    fp = CZURImageProcessor.compute_frame_fingerprint(img)
+                    rec["fingerprint"] = fp
+            fps.append(fp)
+
+        # 2. OCR Detected Page Number grouping (only when sides match and images are visually consistent,
+        #    preventing false duplicates when OCR misreads distinct pages e.g. '16'->'6' and '8'->'6')
         by_det_page: Dict[int, List[int]] = {}
         for i, rec in enumerate(records):
             det_p = rec.get("detected_page")
@@ -1341,21 +1474,22 @@ class CZURImageProcessor:
                     by_det_page.setdefault(dp_int, []).append(i)
         for indices in by_det_page.values():
             if len(indices) >= 2:
-                first_i = indices[0]
-                for other_i in indices[1:]:
-                    _union(first_i, other_i)
+                for pos_a in range(len(indices)):
+                    ia = indices[pos_a]
+                    for pos_b in range(pos_a + 1, len(indices)):
+                        ib = indices[pos_b]
+                        if not _sides_compatible_for_visual_match(ia, ib):
+                            continue
+                        fp_a, fp_b = fps[ia], fps[ib]
+                        if fp_a is not None and fp_b is not None:
+                            is_vis_compat, _ = CZURImageProcessor.are_fingerprints_duplicate(
+                                fp_a, fp_b, change_threshold=0.08
+                            )
+                            if not is_vis_compat:
+                                continue
+                        _union(ia, ib)
 
-        # 3. Visual fingerprint matching across all records (caches computed fingerprints back on rec)
-        fps: List[Optional["np.ndarray"]] = []
-        for rec in records:
-            fp = rec.get("fingerprint")
-            if fp is None:
-                src_path = str(rec.get("fp_path") or rec.get("image_path") or "").strip()
-                img = CZURImageProcessor._load_image_for_fingerprint(src_path)
-                if img is not None:
-                    fp = CZURImageProcessor.compute_frame_fingerprint(img)
-                    rec["fingerprint"] = fp
-            fps.append(fp)
+        # 3. Visual fingerprint matching across all records
 
         for i in range(n):
             fp_i = fps[i]
@@ -1384,13 +1518,67 @@ class CZURImageProcessor:
                 if is_match:
                     _union(i, j)
 
-        # 4. Assemble connected components of size >= 2 ordered by earliest scan_idx
+        # 3b. Companion spread linking across ALL spread pairs: if either Left or Right half
+        #     matched another spread (via OCR or visual fingerprint), pair their companion halves
+        #     unless their OCR page numbers explicitly conflict.
+        stem_to_indices: Dict[str, List[int]] = {}
+        for i, st in enumerate(stems):
+            if st:
+                stem_to_indices.setdefault(st, []).append(i)
+        all_spread_pairs: List[Tuple[int, int]] = []
+        seen_sp: set = set()
+
+        def _add_sp(idx0: int, idx1: int) -> None:
+            if not (0 <= idx0 < n and 0 <= idx1 < n) or idx0 == idx1:
+                return
+            if sides[idx0] == "right" and sides[idx1] == "left":
+                idx0, idx1 = idx1, idx0
+            key = (idx0, idx1)
+            if key not in seen_sp:
+                seen_sp.add(key)
+                all_spread_pairs.append(key)
+
+        for sp in (spread_pairs or []):
+            if isinstance(sp, (tuple, list)) and len(sp) == 2:
+                _add_sp(int(sp[0]), int(sp[1]))
+        for idxs in stem_to_indices.values():
+            if len(idxs) == 2:
+                _add_sp(idxs[0], idxs[1])
+
+        if len(all_spread_pairs) >= 2:
+            def _can_link_companion(ia: int, ib: int) -> bool:
+                if not _sides_compatible_for_visual_match(ia, ib):
+                    return False
+                da, db = records[ia].get("detected_page"), records[ib].get("detected_page")
+                if da is not None and db is not None and str(da) != str(db):
+                    return False
+                return True
+
+            for idx_a in range(len(all_spread_pairs)):
+                a0, a1 = all_spread_pairs[idx_a]
+                for idx_b in range(idx_a + 1, len(all_spread_pairs)):
+                    b0, b1 = all_spread_pairs[idx_b]
+                    if _find(a0) == _find(b0) and _can_link_companion(a1, b1):
+                        _union(a1, b1)
+                    elif _find(a1) == _find(b1) and _can_link_companion(a0, b0):
+                        _union(a0, b0)
+
+        # 4. Assemble connected components of size >= 2:
+        #    Keep pre-existing (non-current) scan as Original even if a new scan was inserted at a lower index.
         clusters: Dict[int, List[int]] = {}
         for i in range(n):
             clusters.setdefault(_find(i), []).append(i)
 
-        dup_clusters = [sorted(idxs, key=lambda idx: int(records[idx].get("scan_idx", idx + 1)))
-                        for idxs in clusters.values() if len(idxs) >= 2]
+        dup_clusters = [
+            sorted(
+                idxs,
+                key=lambda idx: (
+                    1 if bool(records[idx].get("is_current", False)) else 0,
+                    int(records[idx].get("scan_idx", idx + 1)),
+                ),
+            )
+            for idxs in clusters.values() if len(idxs) >= 2
+        ]
         dup_clusters.sort(key=lambda idxs: int(records[idxs[0]].get("scan_idx", idxs[0] + 1)))
 
         result: List[Dict[str, Any]] = []
@@ -1421,7 +1609,7 @@ class CZURImageProcessor:
                     "scan_idx": s_idx,
                     "image_path": str(rec.get("image_path") or ""),
                     "label": f"{prefix}Scan #{s_idx} ({role})",
-                    "is_current": bool(rec.get("is_current", False)),
+                    "is_current": is_curr,
                     "is_original": is_orig,
                     "is_duplicate": not is_orig,
                     "dup_group_id": g_idx,

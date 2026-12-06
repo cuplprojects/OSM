@@ -154,7 +154,7 @@ class PDFGenerator:
         blur_area_str = str(template_config.get("blur_area") or "").strip().upper()
         blur_pages = int(template_config.get("blur_pages_count", 0) or 0)
         if blur_pages > 0 and blur_area_str:
-            if blur_area_str not in ("FULL", "FULL_PAGE", "ALL", "ALL_PAGE", "PAGE", "0,0,0,0"):
+            if blur_area_str not in ("FULL", "FULL_PAGE", "ALL", "ALL_PAGE", "PAGE", "0,0,0,0", "NONE", "OFF", "DISABLED", "TOP", "BOTTOM"):
                 roi = BarcodeReader.parse_roi(blur_area_str)
                 if not roi or roi[2] <= 0 or roi[3] <= 0:
                     return False, f"Template '{tpl_name}' Configuration Error: Invalid Confidential Blur ROI '{blur_area_str}'. Must be 'x,y,w,h' or 'FULL'."
@@ -328,22 +328,33 @@ class PDFGenerator:
             logger.warning(f"Could not stamp vector barcode: {e}")
 
     @classmethod
-    def _needs_transforms(cls, template_config: Optional[Dict[str, Any]], page_idx: int) -> bool:
-        """Determines if a page needs OpenCV transforms (crop or blur)."""
+    def _should_blur_page(cls, template_config: Optional[Dict[str, Any]], page_idx: int) -> Tuple[bool, str]:
+        """Determines whether page_idx requires confidential masking and returns normalized blur_area spec."""
         if not template_config:
-            return False
+            return False, ""
+        blur_area_str = str(template_config.get("blur_area") or "").strip().upper()
+        if blur_area_str in ("NONE", "OFF", "DISABLED", "NO", "-"):
+            return False, ""
+
         blur_count_raw = template_config.get("blur_pages_count")
         if blur_count_raw is None or str(blur_count_raw).strip() == "":
-            blur_count = int(template_config.get("skip_pages", 0) or 0)
+            skip_p = int(template_config.get("skip_pages", 0) or 0)
+            blur_count = skip_p if skip_p > 0 else (1 if blur_area_str else 0)
         else:
             try:
                 blur_count = int(blur_count_raw)
             except (ValueError, TypeError):
-                blur_count = 0
+                blur_count = 1 if blur_area_str else 0
 
         if blur_count > 0 and page_idx <= blur_count:
-            return True
+            return True, blur_area_str
+        return False, ""
 
+    @classmethod
+    def _needs_page_crop(cls, template_config: Optional[Dict[str, Any]]) -> bool:
+        """Determines whether template specifies a valid margin crop ROI."""
+        if not template_config:
+            return False
         page_dim = str(template_config.get("page_dimension", "")).strip()
         if ":" in page_dim:
             return True
@@ -352,43 +363,135 @@ class PDFGenerator:
         return False
 
     @classmethod
-    def apply_image_transforms(
+    def _needs_transforms(cls, template_config: Optional[Dict[str, Any]], page_idx: int) -> bool:
+        """Determines if a page needs OpenCV transforms (crop or blur)."""
+        should_blur, _ = cls._should_blur_page(template_config, page_idx)
+        return should_blur or cls._needs_page_crop(template_config)
+
+    @staticmethod
+    def _resolve_template_ref_size(template_config: Dict[str, Any]) -> Tuple[int, int]:
+        """Returns (ref_w, ref_h) from template metadata or first existing sample image if available."""
+        try:
+            rw = int(template_config.get("reference_width") or 0)
+            rh = int(template_config.get("reference_height") or 0)
+            if rw > 0 and rh > 0:
+                return rw, rh
+        except (ValueError, TypeError):
+            pass
+
+        samples_raw = template_config.get("sample_images")
+        sample_paths: List[str] = []
+        if isinstance(samples_raw, (list, tuple)):
+            sample_paths = [str(p) for p in samples_raw if p]
+        elif isinstance(samples_raw, str) and samples_raw.strip():
+            raw_s = samples_raw.strip()
+            if raw_s.startswith("["):
+                try:
+                    import json
+                    parsed = json.loads(raw_s)
+                    if isinstance(parsed, list):
+                        sample_paths = [str(p) for p in parsed if p]
+                except Exception:
+                    pass
+            else:
+                sample_paths = [p.strip() for p in raw_s.split(",") if p.strip()]
+
+        for sp in sample_paths:
+            if os.path.exists(sp):
+                if Image is not None:
+                    try:
+                        with Image.open(sp) as im_ref:
+                            return im_ref.size
+                    except Exception:
+                        pass
+                if cv2 is not None and np is not None:
+                    try:
+                        im_cv = cv2.imdecode(np.fromfile(sp, dtype=np.uint8), cv2.IMREAD_COLOR)
+                        if im_cv is not None:
+                            return im_cv.shape[1], im_cv.shape[0]
+                    except Exception:
+                        pass
+        return 0, 0
+
+    @classmethod
+    def apply_confidential_blur(
         cls,
         img_input: "np.ndarray",
         template_config: Optional[Dict[str, Any]] = None,
         page_idx: int = 1
     ) -> "np.ndarray":
-        """
-        Applies:
-        1. [5g] Confidential blur / masking (if initial pages within blur_pages_count or skip_pages)
-           - Guarantees full-page blur on initial cover pages (page_idx <= blur_pages_count). Applied FIRST in original scan coordinates.
-        2. [5a] Page dimension margin crop (if specified) - APPLIED SECOND after blur
-        """
+        """Applies high-privacy mosaic pixelation to the configured cover page(s) or ROI box."""
+        if img_input is None or img_input.size == 0 or not template_config or cv2 is None:
+            return img_input
+        should_blur, blur_area_str = cls._should_blur_page(template_config, page_idx)
+        if not should_blur:
+            return img_input
+
+        h, w = img_input.shape[:2]
+        x1, y1, x2, y2 = 0, 0, w, h
+
+        if blur_area_str in ("", "FULL", "FULL_PAGE", "ALL", "ALL_PAGE", "PAGE", "0,0,0,0"):
+            x1, y1, x2, y2 = 0, 0, w, h
+        elif blur_area_str == "TOP":
+            x1, y1, x2, y2 = 0, 0, w, max(1, h // 2)
+        elif blur_area_str == "BOTTOM":
+            x1, y1, x2, y2 = 0, min(h - 1, h // 2), w, h
+        else:
+            roi = BarcodeReader.parse_roi(blur_area_str)
+            if roi:
+                bx, by, bw, bh = roi
+                ref_w, ref_h = cls._resolve_template_ref_size(template_config)
+                if ref_w > 0 and ref_h > 0:
+                    covers_sheet = (bw * bh >= 0.45 * ref_w * ref_h) or (bw >= 0.55 * ref_w and bh >= 0.65 * ref_h)
+                    img_aspect = w / float(max(1, h))
+                    roi_aspect = bw / float(max(1, bh))
+                    ref_aspect = ref_w / float(max(1, ref_h))
+                    is_already_cropped = (w < 0.90 * ref_w) or (abs(img_aspect - roi_aspect) + 0.08 < abs(img_aspect - ref_aspect))
+                    if covers_sheet and is_already_cropped:
+                        x1, y1, x2, y2 = 0, 0, w, h
+                    else:
+                        x1 = max(0, min(w - 1, int(round(bx * w / float(ref_w)))))
+                        y1 = max(0, min(h - 1, int(round(by * h / float(ref_h)))))
+                        x2 = max(x1 + 1, min(w, int(round((bx + bw) * w / float(ref_w)))))
+                        y2 = max(y1 + 1, min(h, int(round((by + bh) * h / float(ref_h)))))
+                else:
+                    if bx >= w or by >= h or (bx + bw) <= 0 or (by + bh) <= 0:
+                        x1, y1, x2, y2 = 0, 0, w, h
+                    elif bx > 0 and bw >= int(0.80 * w) and bh >= int(0.80 * h):
+                        x1, y1, x2, y2 = 0, 0, w, h
+                    else:
+                        x1 = max(0, min(w - 1, bx))
+                        y1 = max(0, min(h - 1, by))
+                        x2 = max(x1 + 1, min(w, bx + bw))
+                        y2 = max(y1 + 1, min(h, by + bh))
+
+        rw = max(1, x2 - x1)
+        rh = max(1, y2 - y1)
+        small_w = max(1, rw // 25)
+        small_h = max(1, rh // 25)
+        roi_slice = img_input[y1:y2, x1:x2]
+        pix = cv2.resize(roi_slice, (small_w, small_h), interpolation=cv2.INTER_LINEAR)
+        pix_blurred = cv2.GaussianBlur(pix, (5, 5), 5)
+        mosaic = cv2.resize(pix_blurred, (rw, rh), interpolation=cv2.INTER_NEAREST)
+
+        if x1 == 0 and y1 == 0 and x2 == w and y2 == h:
+            return mosaic
+        out = img_input.copy()
+        out[y1:y2, x1:x2] = mosaic
+        return out
+
+    @classmethod
+    def apply_page_crop(
+        cls,
+        img_input: "np.ndarray",
+        template_config: Optional[Dict[str, Any]] = None,
+    ) -> "np.ndarray":
+        """Applies template margin crop ROI (if specified)."""
         if img_input is None or img_input.size == 0 or not template_config:
             return img_input
 
         img = img_input
         h, w = img.shape[:2]
-
-        # 1. Confidential Blur / Redaction Area (5g)
-        blur_count_raw = template_config.get("blur_pages_count")
-        if blur_count_raw is None or str(blur_count_raw).strip() == "":
-            blur_count = int(template_config.get("skip_pages", 0) or 1)
-        else:
-            try:
-                blur_count = int(blur_count_raw)
-            except (ValueError, TypeError):
-                blur_count = 1
-
-        # If blur is configured for the first N page(s) (e.g. 1), apply fast high-privacy mosaic pixelation
-        if blur_count > 0 and page_idx <= blur_count:
-            small_w = max(1, w // 25)
-            small_h = max(1, h // 25)
-            pix = cv2.resize(img, (small_w, small_h), interpolation=cv2.INTER_LINEAR)
-            pix_blurred = cv2.GaussianBlur(pix, (5, 5), 5)
-            img = cv2.resize(pix_blurred, (w, h), interpolation=cv2.INTER_NEAREST)
-
-        # 2. Page Dimension Margin Crop (5a)
         page_dim = template_config.get("page_dimension", "")
         crop_roi = None
         if ":" in str(page_dim):
@@ -405,7 +508,26 @@ class PDFGenerator:
             y2 = max(y1 + 10, min(h, cy + ch))
             if (x2 - x1) > 50 and (y2 - y1) > 50:
                 img = img[y1:y2, x1:x2]
+        return img
 
+    @classmethod
+    def apply_image_transforms(
+        cls,
+        img_input: "np.ndarray",
+        template_config: Optional[Dict[str, Any]] = None,
+        page_idx: int = 1
+    ) -> "np.ndarray":
+        """
+        Applies:
+        1. [5g] Confidential blur / masking (if initial pages within blur_pages_count or skip_pages)
+           - Guarantees mosaic redaction on initial cover pages (page_idx <= blur_pages_count). Applied FIRST in original scan coordinates.
+        2. [5a] Page dimension margin crop (if specified) - APPLIED SECOND after blur
+        """
+        if img_input is None or img_input.size == 0 or not template_config:
+            return img_input
+
+        img = cls.apply_confidential_blur(img_input, template_config, page_idx=page_idx)
+        img = cls.apply_page_crop(img, template_config)
         return img
 
     @classmethod
@@ -513,19 +635,23 @@ class PDFGenerator:
                         and (eff_brightness != 0)
                         and cls.is_page_in_target_range(p_num, eff_brightness_pages, total_p)
                     )
-                    needs_tf = (
-                        (not is_preprocessed_file)
-                        and (cls._needs_transforms(template_config, p_num) or apply_bright_this_p or (eff_dpi and eff_dpi != 300))
-                    )
+                    needs_blur, _ = cls._should_blur_page(template_config, p_num)
+                    needs_crop = (not is_preprocessed_file) and cls._needs_page_crop(template_config)
+                    apply_dpi_this_p = (not is_preprocessed_file) and bool(eff_dpi and eff_dpi != 300)
+                    needs_tf = bool(needs_blur or needs_crop or apply_bright_this_p or apply_dpi_this_p)
 
                     if needs_tf and cv2 is not None and os.path.exists(img_path):
                         raw_img = cv2.imdecode(np.fromfile(img_path, dtype=np.uint8), cv2.IMREAD_COLOR)
                         if raw_img is not None:
-                            processed_img = cls.apply_image_transforms(raw_img, template_config, page_idx=p_num)
+                            processed_img = raw_img
+                            if needs_blur:
+                                processed_img = cls.apply_confidential_blur(processed_img, template_config, page_idx=p_num)
+                            if needs_crop:
+                                processed_img = cls.apply_page_crop(processed_img, template_config)
                             if apply_bright_this_p:
                                 from czur_app.czur_image_processor import CZURImageProcessor
                                 processed_img = CZURImageProcessor.adjust_brightness_contrast(processed_img, brightness=eff_brightness)
-                            if eff_dpi and eff_dpi > 0 and eff_dpi != 300:
+                            if apply_dpi_this_p:
                                 from czur_app.czur_image_processor import CZURImageProcessor
                                 processed_img = CZURImageProcessor.scale_image_dpi(processed_img, target_dpi=eff_dpi, base_dpi=300)
 
@@ -587,7 +713,16 @@ class PDFGenerator:
         if Image is not None and not stamp_barcode:
             try:
                 pil_imgs = []
-                for p in image_paths:
+                for idx_p, p in enumerate(image_paths):
+                    p_num = idx_p + 1
+                    needs_blur, _ = cls._should_blur_page(template_config, p_num)
+                    if needs_blur and cv2 is not None and np is not None and os.path.exists(p):
+                        cv_im = cv2.imdecode(np.fromfile(p, dtype=np.uint8), cv2.IMREAD_COLOR)
+                        if cv_im is not None:
+                            cv_im = cls.apply_confidential_blur(cv_im, template_config, page_idx=p_num)
+                            im = Image.fromarray(cv2.cvtColor(cv_im, cv2.COLOR_BGR2RGB))
+                            pil_imgs.append(im)
+                            continue
                     im = Image.open(p).convert("RGB")
                     pil_imgs.append(im)
                 if pil_imgs:

@@ -215,20 +215,25 @@ class PageNumberValidator:
                 if in_x1 - in_x0 < 6 or in_y1 - in_y0 < 6:
                     continue
 
+                # Always extract full white box interior first so thin leading digits like '1' in '[16]' aren't clipped
+                full_box = resized_gray[in_y0:in_y1, in_x0:in_x1]
+                if full_box.size > 0:
+                    fb_scale = 48.0 / max(float(full_box.shape[0]), 1.0)
+                    fb_s = cv2.resize(full_box, (0, 0), fx=fb_scale, fy=fb_scale, interpolation=cv2.INTER_CUBIC)
+                    crops.append(cv2.copyMakeBorder(fb_s, 12, 12, 18, 18, cv2.BORDER_CONSTANT, value=255))
+
                 min_cx = max(in_x0, min(b[0] for b in child_boxes) - 4)
                 min_cy = max(in_y0, min(b[1] for b in child_boxes) - 4)
                 max_cx = min(in_x1, max(b[0] + b[2] for b in child_boxes) + 4)
                 max_cy = min(in_y1, max(b[1] + b[3] for b in child_boxes) + 4)
 
-                if max_cx - min_cx < 4 or max_cy - min_cy < 6:
-                    continue
-
-                crop = resized_gray[min_cy:max_cy, min_cx:max_cx]
-                scale_d = 48.0 / max(float(crop.shape[0]), 1.0)
-                crop_s = cv2.resize(crop, (0, 0), fx=scale_d, fy=scale_d, interpolation=cv2.INTER_CUBIC)
-                padded = cv2.copyMakeBorder(crop_s, 12, 12, 18, 18, cv2.BORDER_CONSTANT, value=255)
-                crops.append(padded)
-                if len(crops) >= 2:
+                if max_cx - min_cx >= 4 and max_cy - min_cy >= 6:
+                    crop = resized_gray[min_cy:max_cy, min_cx:max_cx]
+                    scale_d = 48.0 / max(float(crop.shape[0]), 1.0)
+                    crop_s = cv2.resize(crop, (0, 0), fx=scale_d, fy=scale_d, interpolation=cv2.INTER_CUBIC)
+                    padded = cv2.copyMakeBorder(crop_s, 12, 12, 18, 18, cv2.BORDER_CONSTANT, value=255)
+                    crops.append(padded)
+                if len(crops) >= 3:
                     break
             return crops
         except Exception as e:
@@ -764,7 +769,14 @@ class PageNumberValidator:
                                         found_match = True
                                         break
 
-                                    if conf_val > best_conf or best_page_no is None:
+                                    is_fuller_multidigit = (
+                                        best_page_no is not None
+                                        and best_zone == zone_name
+                                        and len(str(parsed_no)) > len(str(best_page_no))
+                                        and str(parsed_no).endswith(str(best_page_no))
+                                        and conf_val >= 0.50
+                                    )
+                                    if is_fuller_multidigit or conf_val > best_conf or best_page_no is None:
                                         best_page_no = parsed_no
                                         best_text = text
                                         best_conf = conf_val
@@ -878,13 +890,23 @@ class PageNumberValidator:
         offset = scan_idx - 1 - skip_pages
         expected_page = range_start + offset
 
-        # 5. Run OCR extraction
+        # 5. Resolve side-aware ROI (use right_page_no_position when scanning a right spread half)
         page_no_pos = template_config.get("page_no_position")
+        is_right_half_file = False
+        if isinstance(image_input, str) and image_input:
+            low_p = image_input.lower()
+            is_right_half_file = any(suf in low_p for suf in ("_right.", "_pr."))
+        eff_tpl_cfg = template_config
+        if is_right_half_file and template_config.get("right_page_no_position"):
+            page_no_pos = template_config.get("right_page_no_position")
+            eff_tpl_cfg = dict(template_config)
+            eff_tpl_cfg["page_no_position"] = page_no_pos
+
         ocr_res = cls.read_page_number_from_image(
             image_input,
             page_no_position=page_no_pos,
             expected_page=expected_page,
-            template_config=template_config
+            template_config=eff_tpl_cfg
         )
         det_page = ocr_res.get("page_number")
         raw_text = ocr_res.get("raw_text", "")
@@ -970,6 +992,15 @@ class PageNumberValidator:
                                 "details": f"Facing spread correctly matched Pages ({l_det}, {r_det}).",
                                 "zone": "spread"
                             }
+                    else:
+                        # Spread OCR succeeded cleanly but neither half matched expected (e.g. skipped spread!)
+                        spread_cand = l_det if (l_det is not None and exp_l is not None and l_det != exp_l) else (r_det or l_det)
+                        if spread_cand is not None:
+                            det_page = spread_cand
+                            raw_text = spread_info.get("raw_text", raw_text)
+                            conf = max(conf, float(spread_info.get("confidence", 0.0)))
+                            if r_det is not None and exp_r is not None and r_det > exp_r:
+                                expected_page = exp_l if (l_det is not None and exp_l is not None and l_det > exp_l) else exp_r
             except Exception as e:
                 logger.debug(f"Spread detection error: {e}")
 
@@ -997,6 +1028,16 @@ class PageNumberValidator:
         seq_error_type = None
         details = ""
 
+        prior_gap_missing: List[int] = []
+        non_none_prev = [(i, p) for i, p in enumerate(prev_pages) if p is not None]
+        if det_page is not None and non_none_prev:
+            last_prev_idx, last_prev = max(non_none_prev, key=lambda item: (item[1], item[0]))
+            slot_diff = len(prev_pages) - last_prev_idx
+            page_diff = det_page - last_prev
+            if page_diff > slot_diff and det_page > last_prev + 1:
+                prev_set = {p for _, p in non_none_prev}
+                prior_gap_missing = [p for p in range(last_prev + 1, det_page) if p not in prev_set]
+
         if det_page is None:
             is_seq_valid = False
             seq_error_type = "UNDETECTED"
@@ -1007,22 +1048,31 @@ class PageNumberValidator:
             seq_error_type = "DUPLICATE"
             status = f"✖ Duplicate Page {det_page}! (Already scanned)"
             details = f"Page {det_page} was already captured earlier in this booklet."
-        elif det_page == expected_page:
-            is_seq_valid = True
-            seq_error_type = None
-            status = f"✔ Page {det_page} (In Sequence)"
-            details = f"Page {det_page} strictly matches expected sequence position."
         elif det_page < range_start or det_page > range_end:
             is_seq_valid = False
             seq_error_type = "OUT_OF_RANGE"
             status = f"✖ Out of Range: Page {det_page} (Allowed: {range_start}-{range_end})"
             details = f"Detected page {det_page} lies outside configured template range {range_start}-{range_end}."
-        elif det_page > expected_page:
+        elif det_page > expected_page or prior_gap_missing:
             is_seq_valid = False
             seq_error_type = "JUMP"
-            gap = det_page - expected_page
-            status = f"✖ Sequence Jump: Missing Page {expected_page} (Detected Page {det_page})"
-            details = f"User may have turned multiple pages or skipped {gap} page(s). Expected {expected_page}, detected {det_page}."
+            if det_page > expected_page and not prior_gap_missing:
+                miss_start = expected_page
+                gap = det_page - expected_page
+            elif prior_gap_missing:
+                miss_start = prior_gap_missing[0]
+                gap = len(prior_gap_missing)
+            else:
+                miss_start = expected_page
+                gap = det_page - expected_page
+            miss_label = f"Page {miss_start}" if gap == 1 else f"Pages {miss_start}-{det_page - 1}"
+            status = f"✖ Sequence Jump: Missing {miss_label} (Detected Page {det_page})"
+            details = f"User may have turned multiple pages or skipped {gap} page(s). Expected {miss_start}, detected {det_page}."
+        elif det_page == expected_page:
+            is_seq_valid = True
+            seq_error_type = None
+            status = f"✔ Page {det_page} (In Sequence)"
+            details = f"Page {det_page} strictly matches expected sequence position."
         else:
             is_seq_valid = False
             seq_error_type = "MISMATCH"

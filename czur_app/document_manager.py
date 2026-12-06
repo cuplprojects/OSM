@@ -148,30 +148,46 @@ class DocumentManager:
         base_page_num = target_page_num if target_page_num is not None else (len(self.pages) + 1)
 
         if split_double_pages:
-            # Split book into Left and Right pages and process both halves concurrently
-            left_raw, right_raw = CZURImageProcessor.split_facing_pages(raw_img)
+            # Split along center partition and keep only half(s) containing an actual booklet page
+            # (drops empty desk/mat half when only 1 flat/cover page is placed on one side).
+            selected_halves = CZURImageProcessor.select_populated_split_halves(
+                raw_img,
+                crop_background=auto_crop,
+            )
             next_idx = len(self.pages) + 1
+            if len(selected_halves) == 2:
+                left_raw = selected_halves[0][1]
+                right_raw = selected_halves[1][1]
+                fut_left = self._page_executor.submit(
+                    self._save_single_page,
+                    left_raw, f"{timestamp}_left", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
+                    template_config=template_config, auto_rotate_template=auto_rotate_template,
+                    orientation=orientation, brightness=brightness, dpi=dpi, quality=quality,
+                    target_page_num=base_page_num, page_num_override=next_idx, append_to_list=False
+                )
+                fut_right = self._page_executor.submit(
+                    self._save_single_page,
+                    right_raw, f"{timestamp}_right", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
+                    template_config=template_config, auto_rotate_template=auto_rotate_template,
+                    orientation=orientation, brightness=brightness, dpi=dpi, quality=quality,
+                    target_page_num=base_page_num + 1, page_num_override=next_idx + 1, append_to_list=False
+                )
 
-            fut_left = self._page_executor.submit(
-                self._save_single_page,
-                left_raw, f"{timestamp}_left", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
-                template_config=template_config, auto_rotate_template=auto_rotate_template,
-                orientation=orientation, brightness=brightness, dpi=dpi, quality=quality,
-                target_page_num=base_page_num, page_num_override=next_idx, append_to_list=False
-            )
-            fut_right = self._page_executor.submit(
-                self._save_single_page,
-                right_raw, f"{timestamp}_right", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
-                template_config=template_config, auto_rotate_template=auto_rotate_template,
-                orientation=orientation, brightness=brightness, dpi=dpi, quality=quality,
-                target_page_num=base_page_num + 1, page_num_override=next_idx + 1, append_to_list=False
-            )
-
-            left_page = fut_left.result()
-            right_page = fut_right.result()
-            self.pages.append(left_page)
-            self.pages.append(right_page)
-            created_pages.extend([left_page, right_page])
+                left_page = fut_left.result()
+                right_page = fut_right.result()
+                self.pages.append(left_page)
+                self.pages.append(right_page)
+                created_pages.extend([left_page, right_page])
+            else:
+                only_side, only_raw = selected_halves[0]
+                page = self._save_single_page(
+                    only_raw, f"{timestamp}_{only_side}", color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
+                    template_config=template_config, auto_rotate_template=auto_rotate_template,
+                    orientation=orientation, brightness=brightness, dpi=dpi, quality=quality,
+                    target_page_num=base_page_num
+                )
+                page._page_side = only_side
+                created_pages.append(page)
         else:
             page = self._save_single_page(
                 raw_img, timestamp, color_mode, remove_fingers, auto_deskew, auto_crop, flatten_curve,
@@ -388,7 +404,8 @@ class DocumentManager:
         include_ocr: bool = True,
         dpi: Optional[int] = None,
         quality: Optional[int] = None,
-        brightness: Optional[int] = None
+        brightness: Optional[int] = None,
+        template_config: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """Export all scanned pages to a high-quality multi-page PDF with configurable DPI and Quality."""
         if not self.pages:
@@ -397,16 +414,26 @@ class DocumentManager:
         eff_dpi = self.dpi if dpi is None else dpi
         eff_quality = self.quality if quality is None else quality
         eff_brightness = self.brightness if brightness is None else brightness
+        pdf_gen = None
+        if template_config:
+            try:
+                from utils.pdf_generator import PDFGenerator
+                pdf_gen = PDFGenerator
+            except Exception:
+                pdf_gen = None
 
         try:
             if canvas is not None:
                 c = canvas.Canvas(output_path, pagesize=A4)
                 a4_w, a4_h = A4
 
-                for page in self.pages:
+                for idx_p, page in enumerate(self.pages):
                     img = page.get_display_image()
                     if img is None:
                         continue
+
+                    if pdf_gen is not None and template_config:
+                        img = pdf_gen.apply_confidential_blur(img, template_config, page_idx=idx_p + 1)
 
                     if eff_brightness != 0:
                         img = CZURImageProcessor.adjust_brightness_contrast(img, brightness=eff_brightness)
@@ -446,9 +473,11 @@ class DocumentManager:
             elif Image is not None:
                 # Fallback to PIL PDF export
                 pil_images = []
-                for p in self.pages:
+                for idx_p, p in enumerate(self.pages):
                     img = p.get_display_image()
                     if img is not None:
+                        if pdf_gen is not None and template_config:
+                            img = pdf_gen.apply_confidential_blur(img, template_config, page_idx=idx_p + 1)
                         if eff_brightness != 0:
                             img = CZURImageProcessor.adjust_brightness_contrast(img, brightness=eff_brightness)
                         if eff_dpi and eff_dpi > 0 and eff_dpi != 300:

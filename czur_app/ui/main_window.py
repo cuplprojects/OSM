@@ -141,6 +141,8 @@ class SidebarRescanDialog(QDialog):
 
         self.preview = CameraPreviewWidget(self)
         self.preview.setMinimumSize(640, 380)
+        self.preview.show_info_overlay = False
+        self.preview._block_low_light = False
         self.preview.set_camera_offline(True, "Waiting for live camera feed...")
         root.addWidget(self.preview, 1)
 
@@ -767,6 +769,7 @@ class MainWindow(QMainWindow):
         # Section 1: Capture Mode & Image Processing
         # ---------------------------------------------------------
         sec_mode = CollapsibleSection("Scan Mode", parent=sidebar, is_expanded=False)
+        self.sec_scan_mode = sec_mode
         
         # Underlying hidden QComboBox for backward compatibility & tests
         self.combo_scan_mode = QComboBox()
@@ -775,25 +778,27 @@ class MainWindow(QMainWindow):
         self.combo_scan_mode.setVisible(False)
         self.combo_scan_mode.currentIndexChanged.connect(self._on_scan_mode_changed)
 
-        # Segmented Icon Buttons for Scan Mode (Space Utilization)
+        # Segmented / Toggle Control for Split Mode (blue center line always remains visible)
         mode_btn_row = QHBoxLayout()
         mode_btn_row.setContentsMargins(0, 2, 0, 2)
         mode_btn_row.setSpacing(4)
 
-        self.btn_mode_single = QPushButton("Flat")
-        self.btn_mode_single.setIcon(get_svg_icon(SVG_AUDIT, "#0f766e", 14))
-        self.btn_mode_single.setToolTip("Single Page (Flat Document)")
-        self.btn_mode_single.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_mode_single.clicked.connect(lambda: self._set_scan_mode_by_key("single"))
+        self.btn_split_mode = QPushButton("Split: OFF")
+        self.btn_split_mode.setCheckable(True)
+        self.btn_split_mode.setChecked(False)
+        self.btn_split_mode.setIcon(get_svg_icon(SVG_BOOKLET, "#334155", 14))
+        self.btn_split_mode.setToolTip(
+            "Center blue guide line is always shown.\n"
+            "• Split ON: Divides along the blue line into 2 halves and crops each populated page "
+            "(ignores empty side when scanning 1 flat/cover page).\n"
+            "• Split OFF: Captures as 1 single page without dividing into 2 halves."
+        )
+        self.btn_split_mode.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_split_mode.clicked.connect(
+            lambda checked: self._set_scan_mode_by_key("book" if checked else "single")
+        )
 
-        self.btn_mode_book = QPushButton("Book")
-        self.btn_mode_book.setIcon(get_svg_icon(SVG_BOOKLET, "#0f766e", 14))
-        self.btn_mode_book.setToolTip("Facing Pages (Book Spread)")
-        self.btn_mode_book.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_mode_book.clicked.connect(lambda: self._set_scan_mode_by_key("book"))
-
-        mode_btn_row.addWidget(self.btn_mode_single, 1)
-        mode_btn_row.addWidget(self.btn_mode_book, 1)
+        mode_btn_row.addWidget(self.btn_split_mode, 1)
         sec_mode.addLayout(mode_btn_row)
 
         # Expandable Fine-Tuning Drawer for Checkboxes
@@ -1707,6 +1712,7 @@ class MainWindow(QMainWindow):
                 self.combo_scan_mode.blockSignals(True)
                 self.combo_scan_mode.setCurrentIndex(idx_m)
                 self.combo_scan_mode.blockSignals(False)
+            self._update_scan_mode_buttons()
 
     def _on_banner_configure_or_start_project(self):
         """Triggered from banner: verifies configuration and starts on-the-go scanning session."""
@@ -2190,6 +2196,21 @@ class MainWindow(QMainWindow):
         self.adv_drawer.setVisible(is_vis)
         self.btn_toggle_adv.setText("▴ Fine-Tune AI Filters" if is_vis else "▾ Fine-Tune AI Filters")
 
+    @staticmethod
+    def _is_split_mode_enabled_for_host(host, active_tpl: Optional[Dict[str, Any]] = None) -> bool:
+        """Resolves Split ON/OFF from a MainWindow instance or test stub."""
+        if hasattr(host, "combo_scan_mode") and getattr(host, "combo_scan_mode", None) is not None:
+            return host.combo_scan_mode.currentData() == "book"
+        if hasattr(host, "btn_split_mode") and getattr(host, "btn_split_mode", None) is not None:
+            return bool(host.btn_split_mode.isChecked())
+        if active_tpl and (active_tpl.get("pages_per_image") == 2 or active_tpl.get("page_layout") == "facing_spread" or active_tpl.get("auto_split_facing")):
+            return True
+        return False
+
+    def _is_split_mode_enabled(self, active_tpl: Optional[Dict[str, Any]] = None) -> bool:
+        """Returns whether Split ON mode is active; user's Split toggle controls splitting."""
+        return MainWindow._is_split_mode_enabled_for_host(self, active_tpl)
+
     def _set_scan_mode_by_key(self, key: str):
         idx = 1 if key == "book" else 0
         if hasattr(self, "combo_scan_mode"):
@@ -2200,7 +2221,7 @@ class MainWindow(QMainWindow):
 
     def _update_scan_mode_buttons(self):
         curr_key = self.combo_scan_mode.currentData() if hasattr(self, "combo_scan_mode") else "single"
-        is_book = (curr_key == "book")
+        is_split = (curr_key == "book")
         active_style = """
             QPushButton {
                 background: #0f766e;
@@ -2209,7 +2230,7 @@ class MainWindow(QMainWindow):
                 font-size: 11px;
                 border: 1px solid #065f46;
                 border-radius: 5px;
-                padding: 5px 6px;
+                padding: 5px 8px;
             }
             QPushButton:hover { background: #065f46; }
         """
@@ -2217,17 +2238,25 @@ class MainWindow(QMainWindow):
             QPushButton {
                 background: #f1f5f9;
                 color: #334155;
+                font-weight: 600;
                 font-size: 11px;
                 border: 1px solid #cbd5e1;
                 border-radius: 5px;
-                padding: 5px 6px;
+                padding: 5px 8px;
             }
             QPushButton:hover { background: #e2e8f0; }
         """
-        if hasattr(self, "btn_mode_single"):
-            self.btn_mode_single.setStyleSheet(inactive_style if is_book else active_style)
-        if hasattr(self, "btn_mode_book"):
-            self.btn_mode_book.setStyleSheet(active_style if is_book else inactive_style)
+        if hasattr(self, "btn_split_mode"):
+            self.btn_split_mode.blockSignals(True)
+            self.btn_split_mode.setChecked(is_split)
+            self.btn_split_mode.setText("Split: ON" if is_split else "Split: OFF")
+            self.btn_split_mode.setIcon(get_svg_icon(SVG_BOOKLET, "#ffffff" if is_split else "#334155", 14))
+            self.btn_split_mode.setStyleSheet(active_style if is_split else inactive_style)
+            self.btn_split_mode.blockSignals(False)
+        if hasattr(self, "camera_view") and self.camera_view is not None:
+            # Always keep blue center divider visible in both Split ON and Split OFF modes
+            self.camera_view.show_center_line = True
+            self.camera_view.update()
 
     def _update_auto_scan_button(self):
         is_auto = bool(getattr(self, "auto_page_turn_enabled", False))
@@ -3105,7 +3134,21 @@ class MainWindow(QMainWindow):
             if ia is not None and ib is not None and ia != ib:
                 force_links.append((ia, ib))
 
-        entries = CZURImageProcessor.collect_all_duplicate_entries(records, force_link_pairs=force_links)
+        spread_pairs: List[Tuple[int, int]] = []
+        seen_sp = set()
+        for pg in all_pages:
+            gp = getattr(pg, "_spread_group_pages", None) or []
+            if len(gp) == 2 and gp[0] in page_to_idx and gp[1] in page_to_idx:
+                i0, i1 = page_to_idx[gp[0]], page_to_idx[gp[1]]
+                if i0 != i1 and (i0, i1) not in seen_sp:
+                    seen_sp.add((i0, i1))
+                    spread_pairs.append((i0, i1))
+
+        entries = CZURImageProcessor.collect_all_duplicate_entries(
+            records,
+            force_link_pairs=force_links,
+            spread_pairs=spread_pairs,
+        )
         for pg, rec in zip(all_pages, records):
             if rec.get("fingerprint") is not None:
                 pg._dup_fingerprint = rec["fingerprint"]
@@ -3293,7 +3336,7 @@ class MainWindow(QMainWindow):
                             is_visual_duplicate=p_is_dup,
                             suppress_popup=not show_popup,
                             defer_pdf=(idx_p < len(new_pages) - 1),
-                            skip_auto_split=already_split,
+                            skip_auto_split=True,
                             insert_at_idx=(pending_insert_idx + idx_p) if pending_insert_idx is not None else None,
                             batch_id=batch_id,
                             batch_total=batch_total,
@@ -3408,9 +3451,7 @@ class MainWindow(QMainWindow):
             auto_deskew = self.chk_auto_deskew.isChecked()
             auto_crop = self.chk_auto_crop.isChecked()
             flatten_curve = self.chk_flatten.isChecked()
-            is_book_mode = (self.combo_scan_mode.currentData() == "book") if hasattr(self, "combo_scan_mode") else False
-            if active_tpl and (active_tpl.get("pages_per_image") == 2 or active_tpl.get("page_layout") == "facing_spread" or active_tpl.get("auto_split_facing")):
-                is_book_mode = True
+            is_book_mode = self._is_split_mode_enabled(active_tpl)
             auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
             orientation = self.scan_orientation
             live_active = hasattr(self, "osm_view") and getattr(self.osm_view, "_live_session_active", False)
@@ -3495,9 +3536,7 @@ class MainWindow(QMainWindow):
             active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
             auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
 
-            is_book_mode = (self.combo_scan_mode.currentData() == "book") if hasattr(self, "combo_scan_mode") else False
-            if active_tpl and (active_tpl.get("pages_per_image") == 2 or active_tpl.get("page_layout") == "facing_spread" or active_tpl.get("auto_split_facing")):
-                is_book_mode = True
+            is_book_mode = MainWindow._is_split_mode_enabled_for_host(self, active_tpl)
 
             ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
             target_pg = target_page_num or 1
@@ -3697,9 +3736,7 @@ class MainWindow(QMainWindow):
                 auto_crop = self.chk_auto_crop.isChecked()
                 flatten_curve = self.chk_flatten.isChecked()
                 active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
-                is_book_mode = (self.combo_scan_mode.currentData() == "book") if hasattr(self, "combo_scan_mode") else False
-                if active_tpl and (active_tpl.get("pages_per_image") == 2 or active_tpl.get("page_layout") == "facing_spread" or active_tpl.get("auto_split_facing")):
-                    is_book_mode = True
+                is_book_mode = self._is_split_mode_enabled(active_tpl)
                 auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
                 live_active = hasattr(self, "osm_view") and getattr(self.osm_view, "_live_session_active", False)
                 target_pg = (len(self.osm_view.live_booklet_images) + 1) if live_active else None
@@ -3770,9 +3807,7 @@ class MainWindow(QMainWindow):
             is_sdk_dup = self._is_duplicate_scan(sdk_img) if sdk_img is not None else False
             active_tpl = self.osm_view._get_active_template_config() if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_active_template_config") else None
             auto_rotate = self.chk_auto_rotate_template.isChecked() if hasattr(self, "chk_auto_rotate_template") else self.auto_rotate_template
-            is_book_mode = (self.combo_scan_mode.currentData() == "book") if hasattr(self, "combo_scan_mode") else False
-            if active_tpl and (active_tpl.get("pages_per_image") == 2 or active_tpl.get("page_layout") == "facing_spread" or active_tpl.get("auto_split_facing")):
-                is_book_mode = True
+            is_book_mode = self._is_split_mode_enabled(active_tpl)
             new_sdk_pages = self.doc_manager.add_scanned_image(
                 out_path,
                 template_config=active_tpl,
@@ -3996,6 +4031,14 @@ class MainWindow(QMainWindow):
     # -------------------------------------------------------------
     # Document Export Handlers
     # -------------------------------------------------------------
+    def _get_explicit_selected_template_config(self) -> Optional[Dict[str, Any]]:
+        """Returns the selected OSM template config when one is chosen in the UI, or None."""
+        if hasattr(self, "osm_view") and hasattr(self.osm_view, "combo_template"):
+            tpl_id = self.osm_view.combo_template.currentData()
+            if tpl_id:
+                return self.osm_view._get_active_template_config()
+        return None
+
     def _export_pdf(self):
         if not self.doc_manager.pages:
             QMessageBox.warning(self, "No Pages", "No scanned pages to export.")
@@ -4005,7 +4048,8 @@ class MainWindow(QMainWindow):
         if path:
             success = self.doc_manager.export_pdf(
                 path, include_ocr=False,
-                dpi=self.scan_dpi, quality=self.image_quality, brightness=self.image_brightness
+                dpi=self.scan_dpi, quality=self.image_quality, brightness=self.image_brightness,
+                template_config=self._get_explicit_selected_template_config(),
             )
             if success:
                 QMessageBox.information(self, "Export Complete", f"PDF exported successfully:\n{path}")
@@ -4021,7 +4065,8 @@ class MainWindow(QMainWindow):
         if path:
             success = self.doc_manager.export_pdf(
                 path, include_ocr=True,
-                dpi=self.scan_dpi, quality=self.image_quality, brightness=self.image_brightness
+                dpi=self.scan_dpi, quality=self.image_quality, brightness=self.image_brightness,
+                template_config=self._get_explicit_selected_template_config(),
             )
             if success:
                 QMessageBox.information(self, "Export Complete", f"Searchable PDF exported successfully:\n{path}")
@@ -4095,7 +4140,7 @@ class MainWindow(QMainWindow):
         can_scan = auth_manager.has_permission("SCANNER_CONTROL")
         can_preview = auth_manager.has_any_permission("SCAN_PREVIEW", "SCANNER_CONTROL")
         can_gallery = auth_manager.has_any_permission("READ_SCRIPT", "UPDATE_SCRIPT", "EXPORT_PDF")
-        can_ocr = auth_manager.has_any_permission("OCR_INSPECTION", "MANAGE_SECTIONS")
+        can_ocr = auth_manager.has_any_permission("OCR_INSPECTION", "MANAGE_SECTIONS", "EXPORT_PDF")
         can_osm = auth_manager.has_any_permission("CREATE_SCRIPT", "HOTFOLDER_AUTOMATION", "LIVE_ASSISTANT", "READ_PROJECT", "MANAGE_TEMPLATES")
         can_console = auth_manager.has_any_permission("MANAGE_SETTINGS", "VIEW_LOGS")
 
@@ -4345,6 +4390,8 @@ class MainWindow(QMainWindow):
                     self.osm_view._load_masters_data()
                 elif hasattr(self.osm_view, "_load_projects"):
                     self.osm_view._load_projects()
+                if hasattr(self.osm_view, "refresh_output_drive_from_config") and isinstance(data, dict) and "output_drive" in data:
+                    self.osm_view.refresh_output_drive_from_config()
                 if hasattr(self.osm_view, "_refresh_records"):
                     self.osm_view._refresh_records()
                 self._sync_banner_projects()

@@ -191,7 +191,8 @@ class DatabaseManager:
             cursor.close()
             conn.close()
 
-            # 2. Update config
+            # 2. Update config (preserve previous config on failure)
+            prev_cfg = dict(self.mysql_config)
             new_cfg = {
                 "host": clean_host,
                 "port": clean_port,
@@ -201,12 +202,16 @@ class DatabaseManager:
             }
             self.mysql_config = new_cfg
 
-            # 3. Test connecting directly to the database
-            test_conn = self.get_raw_connection()
-            test_conn.close()
+            try:
+                # 3. Test connecting directly to the database
+                test_conn = self.get_raw_connection()
+                test_conn.close()
 
-            # 4. Initialize schema / create tables on this database
-            self._create_tables()
+                # 4. Initialize schema / create tables on this database
+                self._create_tables()
+            except Exception:
+                self.mysql_config = prev_cfg
+                raise
 
             # 5. Persist to disk configuration
             save_db_config(new_cfg)
@@ -1006,6 +1011,13 @@ class DatabaseManager:
 
 
     def update_template(self, template_id: int, data: Dict[str, Any]) -> bool:
+        # Preserve existing template columns when callers pass partial update payloads
+        existing = self.get_template_by_id(int(template_id))
+        if existing:
+            merged = dict(existing)
+            merged.update(data or {})
+            data = merged
+
         conn = self.get_raw_connection()
         cursor = conn.cursor()
         try:
@@ -2252,9 +2264,7 @@ class DatabaseManager:
             "CREATE_SCRIPT", "HOTFOLDER_AUTOMATION", "LIVE_ASSISTANT",
             # 3. Scanned Pages & Gallery Review
             "READ_SCRIPT", "UPDATE_SCRIPT", "EXPORT_PDF",
-            # 4. OCR & Text Extraction
-            "OCR_INSPECTION", "MANAGE_SECTIONS",
-            # 5. Project & Examination Masters
+            # 4. Project & Examination Masters
             "READ_PROJECT", "CREATE_PROJECT", "UPDATE_PROJECT", "READ_PAPER", "CREATE_PAPER", "CREATE_SUBJECT",
             # 6. Template & Barcode Configuration
             "MANAGE_TEMPLATES", "MANAGE_BARCODES",
@@ -2291,10 +2301,6 @@ class DatabaseManager:
                 ("READ_SCRIPT", "View Scanned Pages & Generated PDFs"),
                 ("UPDATE_SCRIPT", "Rotate, Reorder & Delete Scanned Images"),
                 ("EXPORT_PDF", "Assemble & Export Multi-Page Booklet PDFs"),
-            ],
-            "OCR Text Extractor": [
-                ("OCR_INSPECTION", "Run OCR Extraction & Confidence Inspection"),
-                ("MANAGE_SECTIONS", "Validate Sequence & Edit OCR Text"),
             ],
             "Project & Paper Masters": [
                 ("READ_PROJECT", "View Projects & Storage Paths"),

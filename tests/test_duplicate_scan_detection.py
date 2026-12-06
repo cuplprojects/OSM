@@ -240,10 +240,10 @@ class TestDuplicateScanDetection(unittest.TestCase):
             osm.live_session_page_analyzed.connect(lambda d: events.append(d))
 
             with patch.object(CZURImageProcessor, "detect_object_or_hand", return_value=(False, "none", "Clear", 0)):
-                # Scan 1 (single cover using single/flat mode briefly, then book mode)
-                idx_flat = win.combo_scan_mode.findData("single")
-                if idx_flat >= 0:
-                    win.combo_scan_mode.setCurrentIndex(idx_flat)
+                # Scan 1 (single cover using single/Split OFF briefly, then Split ON)
+                idx_single = win.combo_scan_mode.findData("single")
+                if idx_single >= 0:
+                    win.combo_scan_mode.setCurrentIndex(idx_single)
                 win.last_frame_raw = cover_img.copy()
                 win.trigger_capture(show_popup=True)
                 self.assertEqual(len(osm.live_booklet_images), 1)
@@ -603,15 +603,16 @@ class TestDuplicateScanDetection(unittest.TestCase):
 
             with patch.object(SequenceCorrectionDialog, "exec", fake_exec):
                 osm.show_sequence_correction_dialog(d4, parent=osm)
-                # Flush queued QTimer trigger for Page 5 dialog
+                # Flush any queued QTimer trigger
                 for _ in range(15):
                     app.processEvents()
                     import time
                     time.sleep(0.02)
 
+            # Consolidated popup shows ALL duplicated halves (p4 & p5), discards both at once,
+            # and suppresses stale queued popup for already-discarded d5.
             self.assertEqual(len(shown_alerts), 1)
             self.assertEqual(shown_alerts[0]["dup_paths"], ["p4_orig.jpg", "p4_dup.jpg", "p5_orig.jpg", "p5_dup.jpg"])
-            # Both split duplicates (Scan #3 and Scan #4) were discarded together in one consolidated dialog
             self.assertEqual(osm.live_booklet_images, [paths[0], paths[1]])
 
             # Verify MainWindow._dispatch_captured_pages coalesces book-mode halves under one batch_id without suppressing final popup
@@ -693,10 +694,11 @@ class TestDuplicateScanDetection(unittest.TestCase):
             )
             try:
                 self.assertEqual(dlg.get_discard_duplicate_indices(), [4, 3])
-                self.assertEqual(dlg._format_target_scan_label(), "Scans #3 & #4")
                 with patch.object(dlg, "_confirm_discard_dialog", return_value=True) as mock_confirm:
                     dlg._on_rescan_page()
-                self.assertIn("Scans #3 & #4", mock_confirm.call_args.kwargs["headline"])
+                self.assertIn("2 duplicate occurrences", mock_confirm.call_args.kwargs["headline"])
+                self.assertIn("Scan #3", mock_confirm.call_args.kwargs["description"])
+                self.assertIn("Scan #4", mock_confirm.call_args.kwargs["description"])
                 self.assertEqual(dlg.result_action, "RESCAN")
             finally:
                 dlg.close()
@@ -751,7 +753,11 @@ class TestDuplicateScanDetection(unittest.TestCase):
 
         osm = OSMScannerView(self.dm)
         try:
-            prefix = [_make_page_image(f"COVER {i}", seed_offset=i * 5) for i in range(3)]
+            prefix = []
+            for i in range(3):
+                c_img = _make_page_image(f"COVER {i}", seed_offset=10 + i * 8)
+                cv2.rectangle(c_img, (80 + i * 90, 340), (320 + i * 90, 620), (25, 25, 25), 5)
+                prefix.append(c_img)
             names_imgs = [
                 ("c1.jpg", prefix[0]), ("c2.jpg", prefix[1]), ("c3.jpg", prefix[2]),
                 ("p4_orig.jpg", p4_orig), ("p5_orig.jpg", p5),
@@ -772,8 +778,8 @@ class TestDuplicateScanDetection(unittest.TestCase):
             }
             dup_items = osm._collect_duplicate_images_for_live_scan(6, None, True, paths[6])
             self.assertEqual(len(dup_items), 4)
-            self.assertEqual([d["scan_idx"] for d in dup_items], [4, 5, 6, 7])
-            self.assertEqual([d["is_current"] for d in dup_items], [False, False, True, True])
+            self.assertEqual([d["scan_idx"] for d in dup_items], [4, 6, 5, 7])
+            self.assertEqual({d["scan_idx"]: d["is_current"] for d in dup_items}, {4: False, 5: False, 6: True, 7: True})
         finally:
             osm.close()
 
@@ -785,6 +791,8 @@ class TestDuplicateScanDetection(unittest.TestCase):
         cv2.rectangle(p3, (120, 380), (500, 620), (30, 30, 30), 4)
         p4 = _make_page_image("PAGE 4", seed_offset=35)
         cv2.circle(p4, (350, 480), 90, (25, 25, 25), 5)
+        p_cov = _make_page_image("COVER", seed_offset=55)
+        cv2.rectangle(p_cov, (80, 120), (520, 260), (20, 20, 20), 6)
 
         osm = OSMScannerView(self.dm)
         osm._suppress_dialogs = True
@@ -793,7 +801,7 @@ class TestDuplicateScanDetection(unittest.TestCase):
             osm.live_sequence_errors = []
 
             names_imgs = [
-                ("cov.jpg", p4),
+                ("cov.jpg", p_cov),
                 ("p2_a.jpg", p2), ("p3_a.jpg", p3),
                 ("p2_b.jpg", p2), ("p3_b.jpg", p3),
                 ("mid_p4.jpg", p4),
@@ -834,11 +842,11 @@ class TestDuplicateScanDetection(unittest.TestCase):
             osm._on_live_page_analyzed(d_right)
             self.assertEqual(d_right["seq_error_type"], "DUPLICATE")
 
-            # 2) Non-consecutive 4 occurrences of Page 2 (#2, #4, #7, #9) all detected & shown
+            # 2) Non-consecutive 4 occurrences of Page 2 (#2, #4, #7, #9) PLUS 3 occurrences of Page 3 (#3, #5, #8) all detected & shown
             osm.live_booklet_images = list(paths)
             osm.live_detected_pages = [None, 2, 3, 2, 3, 4, 2, 3, 2]
             dup_4x = osm._collect_duplicate_images_for_live_scan(8, 2, True, paths[8])
-            self.assertEqual([d["scan_idx"] for d in dup_4x], [2, 4, 7, 9])
+            self.assertEqual([d["scan_idx"] for d in dup_4x], [2, 4, 7, 9, 3, 5, 8])
 
             # 3) MainWindow._is_duplicate_scan catches non-consecutive repeat captures too
             win = MainWindow()
@@ -856,6 +864,199 @@ class TestDuplicateScanDetection(unittest.TestCase):
                 win.close()
         finally:
             osm.close()
+
+    def test_multiple_duplicate_pairs_show_all_occurrences_across_all_pages(self):
+        # Exact scenario:
+        # Page 2 & Page 3 clicked 3 times (3x Page 2, 3x Page 3),
+        # then Page 8 & Page 9 clicked 2 times (2x Page 8, 2x Page 9).
+        # Every duplicate check must return ALL 10 duplicated occurrences across all 4 groups.
+        from czur_app.ui.sequence_correction_dialog import SequenceCorrectionDialog
+
+        p2 = _make_page_image("PAGE 2", seed_offset=0)
+        p3 = _make_page_image("PAGE 3", seed_offset=16)
+        cv2.rectangle(p3, (120, 380), (480, 620), (30, 30, 30), 4)
+        p8 = _make_page_image("PAGE 8", seed_offset=32)
+        cv2.circle(p8, (320, 460), 75, (25, 25, 25), 5)
+        p9 = _make_page_image("PAGE 9", seed_offset=48)
+        cv2.line(p9, (120, 340), (520, 660), (20, 20, 20), 6)
+
+        specs = [
+            ("20261205_174700_100_left.jpg", p2, 2),
+            ("20261205_174700_100_right.jpg", p3, 3),
+            ("20261205_174702_200_left.jpg", p2, 2),
+            ("20261205_174702_200_right.jpg", p3, None),  # OCR missed 2nd click of Page 3
+            ("20261205_174704_300_left.jpg", p2, 2),
+            ("20261205_174704_300_right.jpg", p3, 3),
+            ("20261205_174707_400_left.jpg", p8, 8),
+            ("20261205_174707_400_right.jpg", p9, 9),
+            ("20261205_174710_500_left.jpg", p8, 8),
+            ("20261205_174710_500_right.jpg", p9, None),  # OCR missed 2nd click of Page 9
+        ]
+
+        osm = OSMScannerView(self.dm)
+        osm._suppress_dialogs = True
+        try:
+            paths = []
+            det_pages = []
+            for fname, im, det_p in specs:
+                fp = os.path.join(self.test_dir, fname).replace("\\", "/")
+                cv2.imwrite(fp, im)
+                paths.append(fp)
+                det_pages.append(det_p)
+
+            osm.live_booklet_images = list(paths)
+            osm.live_detected_pages = list(det_pages)
+            osm.table_live_pages.setRowCount(len(paths))
+
+            # Notice NO manual _live_spread_groups: stem matching must still pair spreads cleanly
+            entries = osm._collect_duplicate_images_for_live_scan(
+                row=-1,
+                det_page=None,
+                is_visual=True,
+                curr_rows={8, 9},
+            )
+            self.assertEqual(len(entries), 10)
+            self.assertEqual(
+                [d["scan_idx"] for d in entries],
+                [1, 3, 5, 2, 4, 6, 7, 9, 8, 10],
+            )
+            self.assertEqual(len({d["dup_group_id"] for d in entries}), 4)
+            # Current batch (scans #9, #10) marked as is_current while #7, #8 stay Original
+            by_idx = {d["scan_idx"]: d for d in entries}
+            self.assertTrue(by_idx[9]["is_current"])
+            self.assertTrue(by_idx[10]["is_current"])
+            self.assertTrue(by_idx[1]["is_original"])
+            self.assertTrue(by_idx[2]["is_original"])
+            self.assertTrue(by_idx[7]["is_original"])
+            self.assertTrue(by_idx[8]["is_original"])
+
+            # Batch completion callback must also include all 10 occurrences across 4 pages
+            emitted = []
+            osm.live_session_page_analyzed.connect(lambda d: emitted.append(d))
+            osm._pending_live_batches = {
+                "b_8_9": {
+                    "expected": 2,
+                    "completed": 0,
+                    "rows": [8, 9],
+                    "results": [],
+                    "suppress_popup": False,
+                    "force_link_pairs": [],
+                }
+            }
+            osm._record_live_batch_completion("b_8_9", {
+                "row": 8, "scan_idx": 9, "det_page": 8, "exp_page": 9,
+                "raw_text": "8", "conf": 0.99, "status": "✖ Duplicate Page 8",
+                "is_seq_valid": False, "seq_error_type": "DUPLICATE",
+                "total_exp": 32, "image_path": paths[8],
+            })
+            osm._record_live_batch_completion("b_8_9", {
+                "row": 9, "scan_idx": 10, "det_page": None, "exp_page": 10,
+                "raw_text": "", "conf": 0.0, "status": "[!] Undetected",
+                "is_seq_valid": False, "seq_error_type": "UNDETECTED",
+                "total_exp": 32, "image_path": paths[9],
+            })
+            final_evt = emitted[-1]
+            self.assertEqual(len(final_evt["duplicate_images"]), 10)
+            self.assertIn("4 Page(s) (10 Occurrences)", final_evt["status"])
+
+            # Dialog displays all 10 cards and discards all 6 duplicate copies while keeping all 4 originals
+            dlg = SequenceCorrectionDialog(
+                image_path=paths[8],
+                scan_idx=9,
+                total_exp=32,
+                expected_page=9,
+                detected_page=8,
+                raw_text="8",
+                status=final_evt["status"],
+                seq_error_type="DUPLICATE",
+                duplicate_images=final_evt["duplicate_images"],
+            )
+            try:
+                self.assertEqual(len(dlg.duplicate_images), 10)
+                self.assertIn("10 Occurrences across 4 Pages", dlg.lbl_view_title.text())
+                self.assertIn("10 Occurrences (4 Pages)", dlg.lbl_banner_title.text())
+                self.assertEqual(dlg.get_discard_duplicate_indices(), [10, 9, 6, 5, 4, 3])
+            finally:
+                dlg.close()
+
+            osm.discard_pages_batch([10, 9, 6, 5, 4, 3], for_rescan=False, sync_doc_manager=False)
+            self.assertEqual(osm.live_booklet_images, [paths[0], paths[1], paths[6], paths[7]])
+        finally:
+            osm.close()
+
+    def test_ocr_misread_different_pages_not_duplicate_and_original_protected(self):
+        from czur_app.ui.sequence_correction_dialog import SequenceCorrectionDialog
+
+        # Visually distinct pages: Page 16 (dark left gutter + block) vs Page 8 (clean left margin + oval)
+        p16 = _make_page_image("PAGE 16", seed_offset=0)
+        cv2.rectangle(p16, (0, 0), (95, 900), (15, 15, 15), -1)
+        cv2.rectangle(p16, (180, 420), (540, 680), (35, 35, 35), 6)
+
+        p8 = _make_page_image("PAGE 8", seed_offset=28)
+        cv2.circle(p8, (350, 520), 110, (25, 25, 25), 6)
+
+        p16_path = os.path.join(self.test_dir, "20261205_181028_left.jpg").replace("\\", "/")
+        p8_path = os.path.join(self.test_dir, "20261205_180848_left.jpg").replace("\\", "/")
+        p8_dup_path = os.path.join(self.test_dir, "20261205_181100_left.jpg").replace("\\", "/")
+        cv2.imwrite(p16_path, p16)
+        cv2.imwrite(p8_path, p8)
+        cv2.imwrite(p8_dup_path, p8)
+
+        # 1) Even if OCR misreads both p16 and p8 as '6', distinct pages must NOT pair as DUPLICATE
+        osm = OSMScannerView(self.dm)
+        osm._suppress_dialogs = True
+        try:
+            osm.live_booklet_images = [p8_path, p16_path]
+            osm.live_detected_pages = [6, None]
+            osm.live_sequence_errors = []
+            osm.table_live_pages.setRowCount(2)
+
+            evt = {
+                "row": 1, "scan_idx": 2, "det_page": 6, "exp_page": 4,
+                "raw_text": "6", "conf": 0.99, "status": "✖ Duplicate Page 6! (Already scanned)",
+                "is_seq_valid": False, "seq_error_type": "DUPLICATE",
+                "total_exp": 32, "image_path": p16_path,
+            }
+            osm._on_live_page_analyzed(evt)
+            self.assertNotEqual(evt["seq_error_type"], "DUPLICATE")
+            self.assertEqual(evt["seq_error_type"], "JUMP")
+            self.assertEqual(osm._collect_duplicate_images_for_live_scan(1, 6, False, p16_path), [])
+        finally:
+            osm.close()
+
+        # 2) When a real newly scanned duplicate (is_current=True) is inserted at an earlier slot (#1)
+        #    than an already-present original scan (#3, is_current=False), the pre-existing scan stays Original
+        #    and Discard targets ONLY the newly inserted Current Duplicate (#1), never deleting the Original (#3).
+        recs = [
+            {"scan_idx": 1, "image_path": p8_dup_path, "detected_page": 8, "is_current": True, "page_side": "left"},
+            {"scan_idx": 2, "image_path": p16_path, "detected_page": 16, "is_current": False, "page_side": "left"},
+            {"scan_idx": 3, "image_path": p8_path, "detected_page": 8, "is_current": False, "page_side": "left"},
+        ]
+        entries = CZURImageProcessor.collect_all_duplicate_entries(recs)
+        self.assertEqual(len(entries), 2)
+        by_idx = {e["scan_idx"]: e for e in entries}
+        self.assertTrue(by_idx[3]["is_original"])
+        self.assertFalse(by_idx[3]["is_duplicate"])
+        self.assertFalse(by_idx[3]["is_current"])
+        self.assertFalse(by_idx[1]["is_original"])
+        self.assertTrue(by_idx[1]["is_duplicate"])
+        self.assertTrue(by_idx[1]["is_current"])
+
+        dlg = SequenceCorrectionDialog(
+            image_path=p8_dup_path,
+            scan_idx=1,
+            total_exp=32,
+            expected_page=1,
+            detected_page=8,
+            raw_text="8",
+            status="✖ Duplicate Page 8",
+            seq_error_type="DUPLICATE",
+            duplicate_images=entries,
+        )
+        try:
+            self.assertEqual(dlg.get_discard_duplicate_indices(), [1])
+        finally:
+            dlg.close()
 
 
 if __name__ == "__main__":
