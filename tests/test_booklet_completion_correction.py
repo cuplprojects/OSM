@@ -95,6 +95,7 @@ class TestBookletCompletionAndCorrection(unittest.TestCase):
             parent=self.osm_view
         )
 
+        self.assertEqual(dlg.windowTitle(), "Booklet Completed")
         self.assertIsNotNone(dlg.btn_confirm_continue)
         self.assertIsNotNone(dlg.btn_correct_page)
         self.assertEqual(dlg.btn_confirm_continue.text(), "Confirm & Continue")
@@ -109,8 +110,96 @@ class TestBookletCompletionAndCorrection(unittest.TestCase):
         self.assertEqual(dlg.chosen_action, "CONFIRM")
         dlg.close()
 
+    def test_browse_image_option_removed_from_correction_dialogs(self):
+        """Verifies Browse Image button is absent from both PostScanningCorrectionDialog and SidebarRescanDialog."""
+        from PyQt6.QtWidgets import QPushButton
+        from czur_app.ui.main_window import SidebarRescanDialog
+
+        dlg = PostScanningCorrectionDialog(
+            live_booklet_images=self.osm_view.live_booklet_images,
+            live_detected_pages=self.osm_view.live_detected_pages,
+            live_sequence_errors=self.osm_view.live_sequence_errors,
+            template_config=self.osm_view._get_active_template_config(),
+            barcode_config={},
+            candidate_barcode="TEST_NO_BROWSE",
+            parent=self.osm_view,
+        )
+        try:
+            self.assertFalse(hasattr(dlg, "btn_browse"))
+            btn_texts = [b.text() for b in dlg.findChildren(QPushButton)]
+            self.assertFalse(any("browse image" in t.lower() for t in btn_texts))
+        finally:
+            dlg.close()
+
+        rescan_dlg = SidebarRescanDialog(main_window=None, page_num=2, parent=self.osm_view)
+        try:
+            self.assertFalse(hasattr(rescan_dlg, "btn_browse"))
+            btn_texts_r = [b.text() for b in rescan_dlg.findChildren(QPushButton)]
+            self.assertFalse(any("browse image" in t.lower() for t in btn_texts_r))
+        finally:
+            rescan_dlg.close()
+
+    def test_completion_shows_booklet_completed_prompt_and_confirms(self):
+        """Verifies _show_booklet_ocr_completion_dialog prompts BookletCompletionDialog first."""
+        from unittest.mock import patch, MagicMock
+
+        self.osm_view._suppress_dialogs = False
+        self.osm_view.isVisible = lambda: True
+        self.osm_view._compile_live_booklet = MagicMock()
+
+        with patch("czur_app.ui.booklet_completion_dialog.BookletCompletionDialog") as mock_comp_cls:
+            inst = MagicMock()
+            inst.exec.return_value = QDialog.DialogCode.Accepted
+            inst.chosen_action = "CONFIRM"
+            mock_comp_cls.return_value = inst
+
+            self.osm_view._show_booklet_ocr_completion_dialog()
+
+            mock_comp_cls.assert_called_once()
+            inst.exec.assert_called_once()
+            self.osm_view._compile_live_booklet.assert_called_once_with(auto_finalize=True)
+
+    def test_post_scanning_dialog_right_click_delete_image_emits_and_updates(self):
+        """Verifies right-click context menu & delete_page_at remove an image from PostScanningCorrectionDialog."""
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QMenu
+
+        dlg = PostScanningCorrectionDialog(
+            live_booklet_images=list(self.osm_view.live_booklet_images),
+            live_detected_pages=list(self.osm_view.live_detected_pages),
+            live_sequence_errors=list(self.osm_view.live_sequence_errors),
+            template_config=self.osm_view._get_active_template_config(),
+            barcode_config={},
+            candidate_barcode="TEST_DEL",
+            parent=self.osm_view,
+        )
+        try:
+            self.assertEqual(dlg.table_pages.contextMenuPolicy(), Qt.ContextMenuPolicy.CustomContextMenu)
+            self.assertEqual(dlg.canvas_current.contextMenuPolicy(), Qt.ContextMenuPolicy.CustomContextMenu)
+
+            captured_actions = []
+
+            def fake_exec(menu_self, _pos):
+                captured_actions.append([a.text() for a in menu_self.actions() if a.text()])
+                return None
+
+            rect_row1 = dlg.table_pages.visualRect(dlg.table_pages.model().index(1, 0))
+            with patch.object(QMenu, "exec", fake_exec):
+                dlg._on_table_context_menu(rect_row1.center())
+            self.assertTrue(any("Delete Image" in t for t in captured_actions[-1]))
+
+            deleted_signals = []
+            dlg.page_deleted.connect(lambda idx: deleted_signals.append(idx))
+            ok = dlg.delete_page_at(2, confirm=False)
+            self.assertTrue(ok)
+            self.assertEqual(deleted_signals, [2])
+            self.assertEqual(len(dlg.live_booklet_images), 3)
+            self.assertEqual(dlg.table_pages.rowCount(), 3)
+        finally:
+            dlg.close()
+
     def test_page_correction_dialog_setup_and_preselection(self):
-        """Verifies PageCorrectionWorkflowDialog preselects error page and populates controls."""
+        """Verifies no page is selected by default, single preview shows on click, and live controls show on Retake."""
         tpl = dict(self.osm_view._get_active_template_config())
         tpl["skip_pages"] = 1
 
@@ -123,10 +212,25 @@ class TestBookletCompletionAndCorrection(unittest.TestCase):
             candidate_barcode="TEST_BOOKLET_2026_001",
             parent=self.osm_view
         )
+        dlg.show()
 
-        # Page 2 has a sequence error, so combo_page_select should pre-select Page 2
+        # Default: no page selected & right panel hidden
         self.assertEqual(dlg.combo_page_select.count(), 4)
+        self.assertEqual(dlg.table_pages.currentRow(), -1)
+        self.assertFalse(dlg.right_widget.isVisible())
+
+        # Selecting Page 2 shows single-page preview only (no live camera until Retake clicked)
+        dlg.combo_page_select.setCurrentIndex(1)
         self.assertEqual(dlg.combo_page_select.currentData(), 2)
+        self.assertTrue(dlg.right_widget.isVisible())
+        self.assertTrue(dlg.box_current_image.isVisible())
+        self.assertFalse(dlg.box_staged_image.isVisible())
+        self.assertTrue(dlg.btn_start_retake.isVisible())
+
+        # Clicking Retake opens live feed & capture controls
+        dlg._enter_live_retake_mode()
+        self.assertTrue(dlg.box_staged_image.isVisible())
+        self.assertTrue(dlg.btn_recapture.isVisible())
 
         # Staged preview initially empty
         self.assertIsNone(dlg.staged_captured_path)

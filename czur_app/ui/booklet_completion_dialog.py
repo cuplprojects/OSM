@@ -25,9 +25,10 @@ from PyQt6.QtGui import QIcon, QPixmap, QImage, QColor, QFont, QPainter, QPen, Q
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QComboBox, QScrollArea, QFrame, QSplitter, QWidget,
-    QMessageBox, QFileDialog, QSizePolicy, QGroupBox, QGraphicsView,
+    QMessageBox, QSizePolicy, QGroupBox, QGraphicsView,
     QGraphicsScene, QGraphicsPixmapItem, QTableWidget, QTableWidgetItem,
-    QHeaderView, QAbstractItemView, QButtonGroup, QRadioButton, QStackedWidget
+    QHeaderView, QAbstractItemView, QButtonGroup, QRadioButton, QStackedWidget,
+    QMenu
 )
 
 from .camera_view import CameraPreviewWidget
@@ -39,7 +40,7 @@ from ..theme import CHEVRON_DOWN_LIGHT, CHEVRON_DOWN_LIGHT_HOVER
 from .icons import (
     get_svg_icon, SVG_SHIELD_CHECK, SVG_AUDIT, SVG_CAMERA,
     SVG_BOOKLET, SVG_REFRESH, SVG_SAVE, SVG_CHEVRON_RIGHT, SVG_SEARCH,
-    SVG_ALERT_TRIANGLE
+    SVG_ALERT_TRIANGLE, SVG_TRASH
 )
 
 
@@ -144,6 +145,7 @@ class PostScanningCorrectionDialog(QDialog):
     """
 
     page_replaced = pyqtSignal(int, str, dict)  # (scan_idx, new_image_path, ocr_result)
+    page_deleted = pyqtSignal(int)  # (scan_idx)
 
     def __init__(
         self,
@@ -170,7 +172,8 @@ class PostScanningCorrectionDialog(QDialog):
         self.main_window = self._resolve_main_window(main_window, parent)
 
         self.chosen_action = "CORRECT"  # 'CONFIRM' or 'CORRECT'
-        self.current_selected_idx = 1
+        self.current_selected_idx = 0
+        self._preview_mode = "EMPTY"  # 'EMPTY' | 'SINGLE' | 'RETAKE'
         self.staged_preview_path: Optional[str] = None
         self.staged_preview_pixmap: Optional[QPixmap] = None
         self.corrections_count = 0
@@ -222,8 +225,9 @@ class PostScanningCorrectionDialog(QDialog):
         self._setup_ui()
         self.btn_accept_page = self.btn_replace
         self.page_corrected = self.page_replaced
-        self._select_first_error_or_first_page()
-        self._sync_live_camera_preview()
+        self.table_pages.clearSelection()
+        self.table_pages.setCurrentCell(-1, -1)
+        self._set_preview_mode("EMPTY")
 
     @staticmethod
     def _resolve_main_window(main_window: Optional[QWidget], parent: Optional[QWidget]) -> Optional[QWidget]:
@@ -538,12 +542,15 @@ class PostScanningCorrectionDialog(QDialog):
             }
         """)
         self.table_pages.itemSelectionChanged.connect(self._on_table_selection_changed)
+        self.table_pages.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table_pages.customContextMenuRequested.connect(self._on_table_context_menu)
         left_layout.addWidget(self.table_pages, 1)
 
         splitter.addWidget(left_widget)
 
         # RIGHT PANEL: Preview, Recapture & Correction Workspace
         right_widget = QWidget()
+        self.right_widget = right_widget
         right_layout = QVBoxLayout(right_widget)
         right_layout.setContentsMargins(6, 0, 0, 0)
         right_layout.setSpacing(8)
@@ -606,6 +613,8 @@ class PostScanningCorrectionDialog(QDialog):
         bci_layout.addLayout(bci_hdr)
 
         self.canvas_current = CorrectionImageCanvas(self)
+        self.canvas_current.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.canvas_current.customContextMenuRequested.connect(self._on_current_canvas_context_menu)
         bci_layout.addWidget(self.canvas_current, 1)
         self.view_splitter.addWidget(self.box_current_image)
 
@@ -669,6 +678,32 @@ class PostScanningCorrectionDialog(QDialog):
         ab_layout = QHBoxLayout(action_bar)
         ab_layout.setContentsMargins(10, 8, 10, 8)
         ab_layout.setSpacing(10)
+
+        # 0. Retake Picture Trigger (shown in single-page preview before opening live camera)
+        self.btn_start_retake = QPushButton("Retake Picture")
+        self.btn_start_retake.setIcon(get_svg_icon(SVG_CAMERA, "#ffffff", 15))
+        self.btn_start_retake.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_start_retake.setToolTip("Open live camera preview to retake and replace this page")
+        self.btn_start_retake.setStyleSheet("""
+            QPushButton {
+                background-color: #0f766e;
+                color: #ffffff;
+                font-weight: 600;
+                font-size: 12px;
+                padding: 0 16px;
+                border-radius: 6px;
+                border: none;
+                min-height: 34px;
+            }
+            QPushButton:hover {
+                background-color: #0d9488;
+            }
+            QPushButton:pressed {
+                background-color: #115e59;
+            }
+        """)
+        self.btn_start_retake.clicked.connect(self._enter_live_retake_mode)
+        ab_layout.addWidget(self.btn_start_retake)
 
         # 1. Recapture
         self.btn_recapture = QPushButton("Recapture Page from Scanner")
@@ -737,34 +772,6 @@ class PostScanningCorrectionDialog(QDialog):
             }}
         """)
         ab_layout.addWidget(self.combo_recapture_side)
-
-        # 1b. Browse Image
-        self.btn_browse = QPushButton("Browse Image...")
-        self.btn_browse.setIcon(get_svg_icon(SVG_SEARCH, "#0f766e", 14))
-        self.btn_browse.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_browse.setToolTip("Select replacement page image from disk")
-        self.btn_browse.setStyleSheet("""
-            QPushButton {
-                background-color: #ffffff;
-                color: #334155;
-                border: 1px solid #cbd5e1;
-                font-size: 12px;
-                font-weight: 600;
-                padding: 0 14px;
-                border-radius: 6px;
-                min-height: 34px;
-            }
-            QPushButton:hover {
-                background-color: #f8fafc;
-                border-color: #0f766e;
-                color: #0f766e;
-            }
-            QPushButton:pressed {
-                background-color: #f1f5f9;
-            }
-        """)
-        self.btn_browse.clicked.connect(self._on_browse_clicked)
-        ab_layout.addWidget(self.btn_browse)
 
         ab_layout.addStretch(1)
 
@@ -846,33 +853,6 @@ class PostScanningCorrectionDialog(QDialog):
         bottom_bar.addWidget(self.lbl_bottom_summary)
         bottom_bar.addStretch(1)
 
-        # Back to Correction
-        self.btn_back_to_correction = QPushButton("Back to Correction")
-        self.btn_back_to_correction.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_back_to_correction.setToolTip("Continue reviewing and correcting booklet pages")
-        self.btn_back_to_correction.setStyleSheet("""
-            QPushButton {
-                background-color: #ffffff;
-                color: #334155;
-                border: 1px solid #cbd5e1;
-                font-size: 12.5px;
-                font-weight: 600;
-                padding: 0 18px;
-                border-radius: 6px;
-                min-height: 36px;
-            }
-            QPushButton:hover {
-                background-color: #f8fafc;
-                border-color: #94a3b8;
-                color: #0f172a;
-            }
-            QPushButton:pressed {
-                background-color: #f1f5f9;
-            }
-        """)
-        self.btn_back_to_correction.clicked.connect(self.reject)
-        bottom_bar.addWidget(self.btn_back_to_correction)
-
         # Confirm & Generate PDF
         self.btn_confirm_generate = QPushButton("Confirm && Generate PDF")
         self.btn_confirm_generate.setIcon(get_svg_icon(SVG_SHIELD_CHECK, "#ffffff", 16))
@@ -895,6 +875,10 @@ class PostScanningCorrectionDialog(QDialog):
             QPushButton:pressed {
                 background-color: #115e59;
             }
+            QPushButton:disabled {
+                background-color: #cbd5e1;
+                color: #64748b;
+            }
         """)
         self.btn_confirm_generate.clicked.connect(self._on_confirm_generate_clicked)
         bottom_bar.addWidget(self.btn_confirm_generate)
@@ -902,6 +886,7 @@ class PostScanningCorrectionDialog(QDialog):
         root_layout.addLayout(bottom_bar)
 
         self._populate_page_table()
+        self._update_stat_badges()
 
     def _populate_page_table(self):
         """Fills the page table with status highlighting and badges."""
@@ -994,10 +979,50 @@ class PostScanningCorrectionDialog(QDialog):
         elif self.table_pages.rowCount() > 0:
             self.table_pages.selectRow(0)
 
+    def _set_preview_mode(self, mode: str):
+        """Controls progressive disclosure: EMPTY (no page selected) -> SINGLE (current image only) -> RETAKE (live feed + options)."""
+        self._preview_mode = mode
+        if mode == "EMPTY":
+            if hasattr(self, "right_widget"):
+                self.right_widget.setVisible(False)
+            if self._live_cam_timer.isActive():
+                self._live_cam_timer.stop()
+            return
+
+        if hasattr(self, "right_widget"):
+            self.right_widget.setVisible(True)
+        if hasattr(self, "box_current_image"):
+            self.box_current_image.setVisible(True)
+
+        is_retake = (mode == "RETAKE")
+        if hasattr(self, "box_staged_image"):
+            self.box_staged_image.setVisible(is_retake)
+        if hasattr(self, "btn_start_retake"):
+            self.btn_start_retake.setVisible(not is_retake)
+        for ctrl in (
+            getattr(self, "btn_recapture", None),
+            getattr(self, "combo_recapture_side", None),
+            getattr(self, "btn_retake", None),
+            getattr(self, "btn_replace", None),
+        ):
+            if ctrl is not None:
+                ctrl.setVisible(is_retake)
+        if not is_retake and self._live_cam_timer.isActive():
+            self._live_cam_timer.stop()
+
+    def _enter_live_retake_mode(self):
+        """Opens the live camera feed and capture controls so the user can retake the selected page."""
+        if not (1 <= self.current_selected_idx <= len(self.live_booklet_images)):
+            return
+        self._set_preview_mode("RETAKE")
+        self._sync_live_camera_preview()
+
     def _on_table_selection_changed(self):
         """Loads and displays the selected page image and metadata."""
         selected_rows = self.table_pages.selectionModel().selectedRows()
         if not selected_rows:
+            self.current_selected_idx = 0
+            self._set_preview_mode("EMPTY")
             return
         row = selected_rows[0].row()
         item = self.table_pages.item(row, 0)
@@ -1010,7 +1035,8 @@ class PostScanningCorrectionDialog(QDialog):
         if not rec:
             return
 
-        # Clear staged preview
+        # Show single-page preview first (hide live camera & retake controls until user clicks Retake)
+        self._set_preview_mode("SINGLE")
         self._clear_staged_preview()
 
         # Sync Auto label in recapture side dropdown to selected scan's side
@@ -1066,6 +1092,10 @@ class PostScanningCorrectionDialog(QDialog):
     def _sync_live_camera_preview(self):
         """Shows live camera when no staged capture exists, or staged preview when one is active."""
         if not hasattr(self, "preview_stack"):
+            return
+        if getattr(self, "_preview_mode", "EMPTY") != "RETAKE":
+            if self._live_cam_timer.isActive():
+                self._live_cam_timer.stop()
             return
         self._update_live_camera_overlay()
         if self.staged_preview_path:
@@ -1139,6 +1169,8 @@ class PostScanningCorrectionDialog(QDialog):
 
         roi = self.template_config.get("page_no_position")
         self.canvas_preview.set_image(pix, highlight_box=roi)
+        if getattr(self, "_preview_mode", "EMPTY") != "RETAKE":
+            self._set_preview_mode("RETAKE")
         self.btn_replace.setEnabled(True)
         self.btn_retake.setEnabled(True)
         self._sync_live_camera_preview()
@@ -1177,7 +1209,7 @@ class PostScanningCorrectionDialog(QDialog):
                 self._display_staged_preview(proc_path)
                 return
             elif err_msg != "OK":
-                QMessageBox.warning(self, "Scanner Recapture", f"Scanner capture failed:\n\n{err_msg}\n\nYou may also click 'Browse Image...' to select an image from disk.")
+                QMessageBox.warning(self, "Scanner Recapture", f"Scanner capture failed:\n\n{err_msg}\n\nPlease ensure the CZUR scanner is connected and try again.")
                 return
 
         # Direct raw frame from main_window.last_frame_raw fallback (only if active camera)
@@ -1217,17 +1249,8 @@ class PostScanningCorrectionDialog(QDialog):
         QMessageBox.information(
             self, "Scanner Offline",
             "No active video frame received from scanner device.\n\n"
-            "Please ensure the CZUR scanner device is opened in Live Camera Preview, or use 'Browse Image...' to pick a replacement scan."
+            "Please ensure the CZUR scanner device is opened in Live Camera Preview."
         )
-
-    def _on_browse_clicked(self):
-        """Loads replacement image from disk."""
-        fn, _ = QFileDialog.getOpenFileName(
-            self, "Select Replacement Page Scan", "",
-            "Image Files (*.jpg *.jpeg *.png *.tif *.tiff *.bmp)"
-        )
-        if fn and os.path.exists(fn):
-            self._display_staged_preview(fn)
 
     def _on_retake_clicked(self):
         """Discards newly scanned preview to allow another capture."""
@@ -1296,8 +1319,31 @@ class PostScanningCorrectionDialog(QDialog):
         self._analyze_pages()
         self._populate_page_table()
         self._clear_staged_preview()
+        self._update_stat_badges()
 
-        # Update stat counters
+        # Select the replaced row again to show new state
+        for r in range(self.table_pages.rowCount()):
+            item = self.table_pages.item(r, 0)
+            if item and item.data(Qt.ItemDataRole.UserRole) == page_idx:
+                self.table_pages.selectRow(r)
+                break
+
+        from .osm_scanner_view import StyledInfoDialog
+        info_dlg = StyledInfoDialog(
+            title="Page Replaced",
+            headline=f"Page {page_idx} Replaced & Re-Validated",
+            details_html=(
+                f"<b>Detected Page Number:</b> {det_page if det_page is not None else 'None'}<br>"
+                f"<b>Status:</b> {seq_res.get('status', 'OK')}<br><br>"
+                "You may review other pages, or click <b>Confirm &amp; Generate PDF</b> when finished."
+            ),
+            ok_text="OK",
+            parent=self,
+        )
+        info_dlg.exec()
+
+    def _update_stat_badges(self):
+        """Refreshes top valid/review stat pills and footer page summary."""
         valid_cnt = sum(1 for r in self.page_records if r["category"] == "VALID")
         issue_cnt = len(self.page_records) - valid_cnt
         self.lbl_stat_valid.setText(f"[OK] {valid_cnt} Valid")
@@ -1323,39 +1369,155 @@ class PostScanningCorrectionDialog(QDialog):
                 border: 1px solid #e2e8f0;
             """)
         self.lbl_bottom_summary.setText(f"Total: {len(self.page_records)} pages  •  {valid_cnt} valid  •  {issue_cnt} warnings")
+        if hasattr(self, "btn_confirm_generate"):
+            self.btn_confirm_generate.setEnabled(issue_cnt == 0)
+            self.btn_confirm_generate.setCursor(
+                Qt.CursorShape.PointingHandCursor if issue_cnt == 0 else Qt.CursorShape.ForbiddenCursor
+            )
+            self.btn_confirm_generate.setToolTip(
+                "Confirm all pages and generate final PDF"
+                if issue_cnt == 0
+                else f"Cannot create PDF while {issue_cnt} page error(s) remain uncorrected."
+            )
 
-        # Select the replaced row again to show new state
+    def _on_table_context_menu(self, pos):
+        """Opens right-click context menu on a row in the pages table."""
+        item = self.table_pages.itemAt(pos)
+        if item is None:
+            return
+        row = item.row()
+        self.table_pages.selectRow(row)
+        scan_item = self.table_pages.item(row, 0)
+        if not scan_item:
+            return
+        scan_idx = scan_item.data(Qt.ItemDataRole.UserRole)
+        if scan_idx is None:
+            return
+        self._show_page_row_context_menu(int(scan_idx), self.table_pages.viewport().mapToGlobal(pos))
+
+    def _on_current_canvas_context_menu(self, pos):
+        """Opens right-click context menu on the Current Page Image preview canvas."""
+        if not (1 <= self.current_selected_idx <= len(self.live_booklet_images)):
+            return
+        self._show_page_row_context_menu(self.current_selected_idx, self.canvas_current.mapToGlobal(pos))
+
+    def _show_page_row_context_menu(self, scan_idx: int, global_pos):
+        menu = QMenu(self)
+        menu.setStyleSheet("""
+            QMenu {
+                background-color: #ffffff;
+                color: #0f172a;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 4px;
+                font-size: 12px;
+            }
+            QMenu::item {
+                padding: 6px 18px 6px 10px;
+                border-radius: 4px;
+            }
+            QMenu::item:selected {
+                background-color: #f0fdfa;
+                color: #0f766e;
+                font-weight: 600;
+            }
+        """)
+        act_replace = menu.addAction(f"Replace / Recapture Scan #{scan_idx}")
+        act_replace.setIcon(get_svg_icon(SVG_CAMERA, "#0f766e", 14))
+        act_replace.triggered.connect(lambda _chk=False, idx=scan_idx: self._focus_page_for_live_replace(idx))
+
+        menu.addSeparator()
+
+        act_delete = menu.addAction(f"Delete Image (Scan #{scan_idx})")
+        act_delete.setIcon(get_svg_icon(SVG_TRASH, "#dc2626", 14))
+        act_delete.triggered.connect(lambda _chk=False, idx=scan_idx: self.delete_page_at(idx))
+        menu.exec(global_pos)
+
+    def _focus_page_for_live_replace(self, scan_idx: int):
+        """Selects scan_idx and opens the live camera feed for replacement."""
         for r in range(self.table_pages.rowCount()):
             item = self.table_pages.item(r, 0)
-            if item and item.data(Qt.ItemDataRole.UserRole) == page_idx:
+            if item and item.data(Qt.ItemDataRole.UserRole) == scan_idx:
                 self.table_pages.selectRow(r)
                 break
+        self._enter_live_retake_mode()
+        self._clear_staged_preview()
 
-        from .osm_scanner_view import StyledInfoDialog
-        info_dlg = StyledInfoDialog(
-            title="Page Replaced",
-            headline=f"Page {page_idx} Replaced & Re-Validated",
-            details_html=(
-                f"<b>Detected Page Number:</b> {det_page if det_page is not None else 'None'}<br>"
-                f"<b>Status:</b> {seq_res.get('status', 'OK')}<br><br>"
-                "You may review other pages, or click <b>Confirm &amp; Generate PDF</b> when finished."
-            ),
-            ok_text="OK",
-            parent=self,
-        )
-        info_dlg.exec()
+    def delete_page_at(self, scan_idx: int, confirm: bool = True) -> bool:
+        """Deletes the specified page from this dialog and notifies the parent scanner view."""
+        row = scan_idx - 1
+        if not (0 <= row < len(self.live_booklet_images)):
+            return False
+
+        if confirm:
+            from .osm_scanner_view import StyledConfirmDialog
+            dlg = StyledConfirmDialog(
+                title="Delete Scanned Image",
+                headline=f"Delete Scan #{scan_idx}?",
+                description="This will remove the selected image from the current booklet and draft PDF.",
+                confirm_text="Delete Image",
+                cancel_text="Cancel",
+                is_danger=True,
+                parent=self,
+            )
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return False
+
+        self.live_booklet_images.pop(row)
+        if 0 <= row < len(self.live_detected_pages):
+            self.live_detected_pages.pop(row)
+
+        new_errs = []
+        for err in self.live_sequence_errors:
+            e_idx = err.get("scan_idx")
+            if e_idx == scan_idx:
+                continue
+            if isinstance(e_idx, int) and e_idx > scan_idx:
+                err = dict(err)
+                err["scan_idx"] = e_idx - 1
+            new_errs.append(err)
+        self.live_sequence_errors = new_errs
+
+        new_sides: Dict[int, Optional[str]] = {}
+        for k, v in self._record_sides.items():
+            if k == scan_idx:
+                continue
+            new_sides[(k - 1) if k > scan_idx else k] = v
+        self._record_sides = new_sides
+
+        self.page_deleted.emit(scan_idx)
+
+        if not self.live_booklet_images:
+            self._clear_staged_preview()
+            self.reject()
+            return True
+
+        self._analyze_pages()
+        self._populate_page_table()
+        self._clear_staged_preview()
+        self._update_stat_badges()
+
+        next_row = min(row, max(0, self.table_pages.rowCount() - 1))
+        if self.table_pages.rowCount() > 0:
+            self.table_pages.selectRow(next_row)
+        return True
 
     def _on_confirm_generate_clicked(self):
         """Displays final confirmation dialog offering Confirm & Generate PDF or Back to Correction."""
         issue_cnt = sum(1 for r in self.page_records if r["category"] != "VALID")
-        warn_txt = ""
         if issue_cnt > 0:
-            warn_txt = f"\n\n[!] Note: {issue_cnt} page warning(s) remain uncorrected."
+            QMessageBox.warning(
+                self,
+                "Cannot Create PDF — Unresolved Errors",
+                f"{issue_cnt} page error(s) remain uncorrected.\n\n"
+                "PDF creation is blocked until all errors are corrected, replaced, recaptured, or deleted.",
+            )
+            return
 
         msg_box = QMessageBox(self)
         msg_box.setWindowTitle("Confirm & Generate Final PDF")
         msg_box.setText(
-            f"Ready to finalize Answer Booklet <b>{self.candidate_barcode}</b> ({len(self.page_records)} pages)?{warn_txt}\n\n"
+            f"Ready to finalize Answer Booklet <b>{self.candidate_barcode}</b> ({len(self.page_records)} pages)?\n\n"
             "• Stamp candidate & tracking barcodes onto all pages\n"
             "• Assemble final PDF in designated project folder\n"
             "• Log booklet transaction in PDF Audit Records"
@@ -1413,7 +1575,7 @@ class BookletCompletionDialog(QDialog):
         self.paper_name = paper_name
         self.chosen_action = "CONFIRM"
 
-        self.setWindowTitle("Booklet Scanning & OCR Completed")
+        self.setWindowTitle("Booklet Completed")
         self.setMinimumWidth(560)
         self.setModal(True)
         self.setStyleSheet("""
@@ -1454,9 +1616,14 @@ class BookletCompletionDialog(QDialog):
 
         header_text = QVBoxLayout()
         header_text.setSpacing(3)
-        lbl_h = QLabel(f"<b>Booklet Scanning & OCR Completed</b> ({self.scanned_pages}/{self.total_pages} Pages)")
+        lbl_h = QLabel(f"<b>Booklet Completed</b> ({self.scanned_pages}/{self.total_pages} Pages)")
         lbl_h.setStyleSheet("font-size: 15px; font-weight: 700; color: #0f172a;")
-        lbl_sub = QLabel(f"Booklet: <b style='color: #0f766e;'>{self.booklet_id}</b>")
+        sub_parts = [f"Booklet: <b style='color: #0f766e;'>{self.booklet_id}</b>"]
+        if self.project_name:
+            sub_parts.append(f"Project: <b style='color: #0f172a;'>{self.project_name}</b>")
+        if self.paper_name:
+            sub_parts.append(f"Paper: <b style='color: #0f172a;'>{self.paper_name}</b>")
+        lbl_sub = QLabel(" &nbsp;•&nbsp; ".join(sub_parts))
         lbl_sub.setStyleSheet("font-size: 12px; color: #64748b;")
         header_text.addWidget(lbl_h)
         header_text.addWidget(lbl_sub)
@@ -1471,7 +1638,11 @@ class BookletCompletionDialog(QDialog):
         q_lbl.setStyleSheet("font-size: 13px; color: #0f172a;")
         pb_layout.addWidget(q_lbl)
         if has_warnings:
-            w_lbl = QLabel(f"⚠ {len(self.sequence_errors)} page warning(s) were detected. You may review and correct individual pages now.")
+            w_lbl = QLabel(
+                f"⚠ {len(self.sequence_errors)} page error(s) detected. "
+                "PDF cannot be created until all errors are resolved — click 'Correct a Page' to fix them."
+            )
+            w_lbl.setWordWrap(True)
             w_lbl.setStyleSheet("color: #92400e; font-size: 11.5px; font-weight: 600; background-color: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; padding: 6px 10px;")
             pb_layout.addWidget(w_lbl)
         layout.addWidget(prompt_box)
@@ -1503,7 +1674,12 @@ class BookletCompletionDialog(QDialog):
 
         self.btn_confirm_continue = QPushButton("Confirm & Continue")
         self.btn_confirm_continue.setIcon(get_svg_icon(SVG_SHIELD_CHECK, "#ffffff", 16))
-        self.btn_confirm_continue.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_confirm_continue.setCursor(
+            Qt.CursorShape.ForbiddenCursor if has_warnings else Qt.CursorShape.PointingHandCursor
+        )
+        self.btn_confirm_continue.setEnabled(not has_warnings)
+        if has_warnings:
+            self.btn_confirm_continue.setToolTip("Resolve all page errors before creating PDF")
         self.btn_confirm_continue.setStyleSheet("""
             QPushButton {
                 background-color: #0f766e;
@@ -1520,6 +1696,10 @@ class BookletCompletionDialog(QDialog):
             }
             QPushButton:pressed {
                 background-color: #115e59;
+            }
+            QPushButton:disabled {
+                background-color: #cbd5e1;
+                color: #64748b;
             }
         """)
         self.btn_confirm_continue.clicked.connect(self._on_confirm_clicked)

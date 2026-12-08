@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 import mysql.connector
 
 from .db_config import DB_CONFIG, get_db_config, save_db_config
-from .connection import get_db_connection
+from .connection import get_db_connection, safe_mysql_connect
 
 logger = logging.getLogger("OSM_DB")
 
@@ -96,7 +96,11 @@ class DatabaseSyncService:
     _instance: Optional["DatabaseSyncService"] = None
 
     def __init__(self):
-        self.db = get_db_connection()
+        try:
+            self.db = get_db_connection()
+        except Exception as ex:
+            logger.warning(f"DatabaseSyncService initialized without active DB connection: {ex}")
+            self.db = None
         self._sync_lock = threading.Lock()
         self._listeners: List[Callable[[SyncResult], None]] = []
         self._auto_sync_thread: Optional[threading.Thread] = None
@@ -106,6 +110,47 @@ class DatabaseSyncService:
         self._async_worker_thread: Optional[threading.Thread] = None
         self._worker_lock = threading.Lock()
 
+    def _ensure_db_handle(self):
+        if self.db is not None:
+            return self.db
+        try:
+            self.db = get_db_connection()
+            return self.db
+        except Exception:
+            from .connection import DatabaseManager
+            cfg = get_db_config()
+            stub = DatabaseManager.__new__(DatabaseManager)
+            stub.is_mysql = True
+            stub.mysql_config = {
+                "host": cfg.get("host", ""),
+                "port": int(cfg.get("port", 3306) or 3306),
+                "user": cfg.get("user", ""),
+                "password": cfg.get("password", ""),
+                "database": cfg.get("database", ""),
+            }
+            return stub
+
+    def _get_effective_config(self) -> Dict[str, Any]:
+        """Reads active configuration from database_configurations when connected, falling back to get_db_config()."""
+        cfg = dict(get_db_config() or {})
+        try:
+            getter = getattr(self.db, "get_database_configuration", None) if self.db else None
+            if callable(getter):
+                db_cfg = getter("active")
+                if isinstance(db_cfg, dict) and db_cfg:
+                    for k in (
+                        "host", "port", "user", "password", "database", "db_mode",
+                        "output_drive", "sync_target_database", "sync_target_host",
+                        "sync_target_port", "sync_target_user", "sync_target_password",
+                        "auto_sync_enabled", "auto_sync_interval_seconds",
+                    ):
+                        val = db_cfg.get(k)
+                        if val not in (None, "", 0) or k == "password":
+                            cfg[k] = val
+        except Exception:
+            pass
+        return cfg
+
     @classmethod
     def get_instance(cls) -> "DatabaseSyncService":
         if cls._instance is None:
@@ -114,28 +159,35 @@ class DatabaseSyncService:
 
     @property
     def mysql_config(self) -> Dict[str, Any]:
-        return self.db.mysql_config
+        if self.db is not None:
+            return self.db.mysql_config
+        cfg = get_db_config()
+        return {
+            "host": cfg.get("host", ""),
+            "port": int(cfg.get("port", 3306) or 3306),
+            "user": cfg.get("user", ""),
+            "password": cfg.get("password", ""),
+            "database": cfg.get("database", ""),
+        }
 
     @property
     def peer_database_name(self) -> str:
-        cfg = get_db_config()
-        active_db = cfg.get("database", "osm_desktop")
-        peer = cfg.get("sync_target_database", "")
-        if not peer or peer == active_db:
-            peer = "osm" if active_db == "osm_desktop" else "osm_desktop"
-        return peer
+        cfg = self._get_effective_config()
+        return str(cfg.get("sync_target_database") or "").strip()
 
     def get_peer_connection(self, peer_db: Optional[str] = None):
         """Creates connection to peer database for duplex synchronization."""
-        cfg = get_db_config()
-        target_db = peer_db or self.peer_database_name
+        cfg = self._get_effective_config()
+        target_db = (peer_db or self.peer_database_name or "").strip()
+        if not target_db:
+            raise ValueError("Peer sync target database is not configured in database_configurations.")
 
         host = cfg.get("sync_target_host") or cfg.get("host", "")
         port = cfg.get("sync_target_port") or cfg.get("port", 3306)
         user = cfg.get("sync_target_user") or cfg.get("user", "")
         password = cfg.get("sync_target_password") or cfg.get("password", "")
 
-        return mysql.connector.connect(
+        return safe_mysql_connect(
             host=host,
             port=port,
             user=user,
@@ -153,7 +205,7 @@ class DatabaseSyncService:
         database: Optional[str] = None
     ) -> Tuple[bool, str, List[str]]:
         """Tests connecting to MySQL server and retrieves available databases."""
-        return self.db.test_connection_params(host, port, user, password, database)
+        return self._ensure_db_handle().test_connection_params(host, port, user, password, database)
 
     def change_database_connection(
         self,
@@ -164,7 +216,13 @@ class DatabaseSyncService:
         database: str
     ) -> Tuple[bool, str]:
         """Switches active MySQL connection and initializes database schema."""
-        return self.db.update_connection(host, port, user, password, database)
+        handle = self._ensure_db_handle()
+        ok, msg = handle.update_connection(host, port, user, password, database)
+        if ok:
+            from .connection import DatabaseManager
+            DatabaseManager._instance = handle
+            self.db = handle
+        return ok, msg
 
     def set_peer_database(self, peer_database: str) -> bool:
         """Sets target peer database for duplex synchronization."""
@@ -193,8 +251,9 @@ class DatabaseSyncService:
     def is_mysql_available(self, timeout: int = 3) -> Tuple[bool, str]:
         """Checks if current MySQL server is reachable."""
         try:
-            conn = self.db.get_raw_connection()
+            conn = self._ensure_db_handle().get_raw_connection()
             conn.close()
+            self.db = self._ensure_db_handle()
             return True, f"Connected to {self.mysql_config.get('database')} ({self.mysql_config.get('host')})"
         except Exception as e:
             return False, str(e)
@@ -265,11 +324,22 @@ class DatabaseSyncService:
         Pushes locally scanned pdf_records, barcodes, and configurations to peer.
         """
         t0 = time.time()
-        active_db = str(self.mysql_config.get("database", "osm_desktop"))
-        target_peer = peer_database or self.peer_database_name
-        host = str(self.mysql_config.get("host", "192.168.1.27"))
+        active_db = str(self.mysql_config.get("database", "") or "")
+        target_peer = (peer_database or self.peer_database_name or "").strip()
+        host = str(self.mysql_config.get("host", "") or "")
 
-        if active_db == target_peer:
+        if not target_peer:
+            return SyncResult(
+                success=False,
+                message="Peer sync database is not configured. Set Database Name under Peer Sync Server Connection.",
+                database=active_db,
+                peer_database="",
+                host=host,
+                duration_seconds=round(time.time() - t0, 3),
+                errors=["Peer sync target database not configured"],
+            )
+
+        if active_db and active_db == target_peer:
             # Nothing to sync if same database
             return SyncResult(
                 success=True,
@@ -545,9 +615,9 @@ class DatabaseSyncService:
         Backward-compatible with test suites and external integrations.
         """
         t0 = time.time()
-        active_db = str(self.mysql_config.get("database", "osm_desktop"))
+        active_db = str(self.mysql_config.get("database", "") or "")
         target_peer = self.peer_database_name
-        host = str(self.mysql_config.get("host", "192.168.1.27"))
+        host = str(self.mysql_config.get("host", "") or "")
 
         server_ok, msg = self.is_peer_available()
         if not server_ok:
@@ -630,9 +700,9 @@ class DatabaseSyncService:
         Pushes unsynced pdf_records into server/peer database scripts tables.
         """
         t0 = time.time()
-        active_db = str(self.mysql_config.get("database", "osm_desktop"))
+        active_db = str(self.mysql_config.get("database", "") or "")
         target_peer = self.peer_database_name
-        host = str(self.mysql_config.get("host", "192.168.1.27"))
+        host = str(self.mysql_config.get("host", "") or "")
 
         server_ok, msg = self.is_peer_available()
         if not server_ok:
@@ -721,14 +791,15 @@ class DatabaseSyncService:
             scripts_tbl = self._resolve_server_scripts_table(peer_cur)
             self._ensure_non_unique_barcode_index(peer_cur, scripts_tbl, "GeneratedBarcode")
 
-            gen_bc = (r.get("generated_barcode") or "").strip()
+            gen_bc = (r.get("generated_unique_code") or r.get("generated_barcode") or "").strip()
             if not gen_bc:
                 return False
 
+            inbuilt_val = r.get("inbuilt_unique_code") if "inbuilt_unique_code" in r else r.get("inbuilt_barcode")
             new_script_id = self._insert_script_row(
                 peer_cur,
                 scripts_tbl,
-                inbuilt_barcode=r.get("inbuilt_barcode"),
+                inbuilt_barcode=inbuilt_val,
                 generated_barcode=gen_bc,
                 project_paper_id=r.get("projectpaperid") or r.get("paper_id") or 1,
                 project_id=r.get("project_id", 1),
@@ -739,10 +810,10 @@ class DatabaseSyncService:
             )
             peer_conn.commit()
 
-            # Mark local record as synced ONLY after peer commit succeeded (and link peer Scripts.Id)
+            # Mark local record as synced ONLY after peer commit succeeded
             loc_cur.execute(
-                "UPDATE pdf_records SET sync_status = 1, synced_at = NOW(), sync_error = NULL, pdf_id = COALESCE(%s, pdf_id) WHERE id = %s",
-                (str(new_script_id) if new_script_id else None, record_id),
+                "UPDATE pdf_records SET sync_status = 1, synced_at = NOW(), sync_error = NULL WHERE id = %s",
+                (record_id,),
             )
             local_conn.commit()
             return True
@@ -1338,6 +1409,8 @@ class DatabaseSyncService:
 
         has_loc_ocr = (not loc_cols) or ("ocr_validation_mode" in loc_cols)
         has_peer_ocr = "ocr_validation_mode" in peer_cols
+        loc_uc_col = "UniqueCodeId" if ("UniqueCodeId" in loc_cols or not loc_cols or "BarcodeId" not in loc_cols) else "BarcodeId"
+        peer_uc_col = "BarcodeId" if ("BarcodeId" in peer_cols or not peer_cols) else "UniqueCodeId"
 
         for pc in peer_rows:
             cid = pc["ProjectConfigId"]
@@ -1357,39 +1430,40 @@ class DatabaseSyncService:
                     ppid = r_pp["Id"]
 
             target_cid = existing_loc["ProjectConfigId"] if existing_loc else cid
+            peer_uc_val = pc.get("BarcodeId") if pc.get("BarcodeId") is not None else pc.get("UniqueCodeId")
             if has_loc_ocr and has_peer_ocr:
-                loc_cur.execute("""
+                loc_cur.execute(f"""
                 INSERT INTO project_configuration (
-                    ProjectConfigId, ProjectId, TemplateId, BarcodeId, ProjectPaperId,
+                    ProjectConfigId, ProjectId, TemplateId, {loc_uc_col}, ProjectPaperId,
                     input_folder, output_folder, ocr_validation_mode, status, created_at, updated_at
                 )
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON DUPLICATE KEY UPDATE
-                ProjectId = VALUES(ProjectId), TemplateId = VALUES(TemplateId), BarcodeId = VALUES(BarcodeId),
+                ProjectId = VALUES(ProjectId), TemplateId = VALUES(TemplateId), {loc_uc_col} = VALUES({loc_uc_col}),
                 ProjectPaperId = COALESCE(VALUES(ProjectPaperId), ProjectPaperId),
                 input_folder = VALUES(input_folder), output_folder = VALUES(output_folder),
                 ocr_validation_mode = COALESCE(VALUES(ocr_validation_mode), ocr_validation_mode),
                 status = VALUES(status), updated_at = VALUES(updated_at)
                 """, (
-                    target_cid, pid, pc.get("TemplateId"), pc.get("BarcodeId"),
+                    target_cid, pid, pc.get("TemplateId"), peer_uc_val,
                     ppid, pc.get("input_folder", ""), pc.get("output_folder", ""),
                     pc.get("ocr_validation_mode") or "on_scan",
                     pc.get("status", 1), pc.get("created_at"), pc.get("updated_at")
                 ))
             else:
-                loc_cur.execute("""
+                loc_cur.execute(f"""
                 INSERT INTO project_configuration (
-                    ProjectConfigId, ProjectId, TemplateId, BarcodeId, ProjectPaperId,
+                    ProjectConfigId, ProjectId, TemplateId, {loc_uc_col}, ProjectPaperId,
                     input_folder, output_folder, status, created_at, updated_at
                 )
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON DUPLICATE KEY UPDATE
-                ProjectId = VALUES(ProjectId), TemplateId = VALUES(TemplateId), BarcodeId = VALUES(BarcodeId),
+                ProjectId = VALUES(ProjectId), TemplateId = VALUES(TemplateId), {loc_uc_col} = VALUES({loc_uc_col}),
                 ProjectPaperId = COALESCE(VALUES(ProjectPaperId), ProjectPaperId),
                 input_folder = VALUES(input_folder), output_folder = VALUES(output_folder),
                 status = VALUES(status), updated_at = VALUES(updated_at)
                 """, (
-                    target_cid, pid, pc.get("TemplateId"), pc.get("BarcodeId"),
+                    target_cid, pid, pc.get("TemplateId"), peer_uc_val,
                     ppid, pc.get("input_folder", ""), pc.get("output_folder", ""),
                     pc.get("status", 1), pc.get("created_at"), pc.get("updated_at")
                 ))
@@ -1413,39 +1487,40 @@ class DatabaseSyncService:
                 if existing_peer and _ts_val(pc) <= _ts_val(existing_peer):
                     continue
                 target_peer_cid = existing_peer["ProjectConfigId"] if existing_peer else cid
+                loc_uc_val = pc.get("UniqueCodeId") if pc.get("UniqueCodeId") is not None else pc.get("BarcodeId")
                 if has_peer_ocr and has_loc_ocr:
-                    peer_cur.execute("""
+                    peer_cur.execute(f"""
                     INSERT INTO project_configuration (
-                        ProjectConfigId, ProjectId, TemplateId, BarcodeId, ProjectPaperId,
+                        ProjectConfigId, ProjectId, TemplateId, {peer_uc_col}, ProjectPaperId,
                         input_folder, output_folder, ocr_validation_mode, status, created_at, updated_at
                     )
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON DUPLICATE KEY UPDATE
-                    ProjectId = VALUES(ProjectId), TemplateId = VALUES(TemplateId), BarcodeId = VALUES(BarcodeId),
+                    ProjectId = VALUES(ProjectId), TemplateId = VALUES(TemplateId), {peer_uc_col} = VALUES({peer_uc_col}),
                     ProjectPaperId = COALESCE(VALUES(ProjectPaperId), ProjectPaperId),
                     input_folder = VALUES(input_folder), output_folder = VALUES(output_folder),
                     ocr_validation_mode = COALESCE(VALUES(ocr_validation_mode), ocr_validation_mode),
                     status = VALUES(status), updated_at = VALUES(updated_at)
                     """, (
-                        target_peer_cid, pid, pc.get("TemplateId"), pc.get("BarcodeId"),
+                        target_peer_cid, pid, pc.get("TemplateId"), loc_uc_val,
                         pc.get("ProjectPaperId"), pc.get("input_folder", ""), pc.get("output_folder", ""),
                         pc.get("ocr_validation_mode") or "on_scan",
                         pc.get("status", 1), pc.get("created_at"), pc.get("updated_at")
                     ))
                 else:
-                    peer_cur.execute("""
+                    peer_cur.execute(f"""
                     INSERT INTO project_configuration (
-                        ProjectConfigId, ProjectId, TemplateId, BarcodeId, ProjectPaperId,
+                        ProjectConfigId, ProjectId, TemplateId, {peer_uc_col}, ProjectPaperId,
                         input_folder, output_folder, status, created_at, updated_at
                     )
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON DUPLICATE KEY UPDATE
-                    ProjectId = VALUES(ProjectId), TemplateId = VALUES(TemplateId), BarcodeId = VALUES(BarcodeId),
+                    ProjectId = VALUES(ProjectId), TemplateId = VALUES(TemplateId), {peer_uc_col} = VALUES({peer_uc_col}),
                     ProjectPaperId = COALESCE(VALUES(ProjectPaperId), ProjectPaperId),
                     input_folder = VALUES(input_folder), output_folder = VALUES(output_folder),
                     status = VALUES(status), updated_at = VALUES(updated_at)
                     """, (
-                        target_peer_cid, pid, pc.get("TemplateId"), pc.get("BarcodeId"),
+                        target_peer_cid, pid, pc.get("TemplateId"), loc_uc_val,
                         pc.get("ProjectPaperId"), pc.get("input_folder", ""), pc.get("output_folder", ""),
                         pc.get("status", 1), pc.get("created_at"), pc.get("updated_at")
                     ))
@@ -1459,6 +1534,7 @@ class DatabaseSyncService:
                 if existing_peer and _ts_val(pc) <= _ts_val(existing_peer):
                     continue
                 target_peer_cid = existing_peer["ProjectConfigId"] if existing_peer else cid
+                loc_uc_val = pc.get("UniqueCodeId") if pc.get("UniqueCodeId") is not None else pc.get("BarcodeId")
                 # Resolve PaperId and SubjectId for legacy peer schema if missing
                 paper_id = pc.get("PaperId")
                 sub_id = pc.get("SubjectId")
@@ -1476,20 +1552,20 @@ class DatabaseSyncService:
                     if row_p:
                         paper_code = row_p.get("PaperCode")
 
-                peer_cur.execute("""
+                peer_cur.execute(f"""
                 INSERT INTO project_configuration (
-                    ProjectConfigId, ProjectId, SubjectId, TemplateId, BarcodeId, PaperId, PaperCode,
+                    ProjectConfigId, ProjectId, SubjectId, TemplateId, {peer_uc_col}, PaperId, PaperCode,
                     input_folder, output_folder, enable_ocr_validation, enable_manual_correction,
                     status, created_at, updated_at
                 )
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 1, 1, %s, %s, %s)
                 ON DUPLICATE KEY UPDATE
-                ProjectId = VALUES(ProjectId), TemplateId = VALUES(TemplateId), BarcodeId = VALUES(BarcodeId),
+                ProjectId = VALUES(ProjectId), TemplateId = VALUES(TemplateId), {peer_uc_col} = VALUES({peer_uc_col}),
                 PaperId = VALUES(PaperId), PaperCode = VALUES(PaperCode),
                 input_folder = VALUES(input_folder), output_folder = VALUES(output_folder),
                 status = VALUES(status), updated_at = VALUES(updated_at)
                 """, (
-                    target_peer_cid, pid, sub_id or 1, pc.get("TemplateId"), pc.get("BarcodeId"),
+                    target_peer_cid, pid, sub_id or 1, pc.get("TemplateId"), loc_uc_val,
                     paper_id or 1, paper_code or "", pc.get("input_folder", ""), pc.get("output_folder", ""),
                     pc.get("status", 1), pc.get("created_at"), pc.get("updated_at")
                 ))
@@ -1677,13 +1753,16 @@ class DatabaseSyncService:
     def _sync_pdf_records(self, loc_cur, peer_cur) -> Tuple[int, int]:
         pulled, pushed = 0, 0
         scripts_tbl = self._resolve_server_scripts_table(peer_cur)
-        self._ensure_non_unique_barcode_index(loc_cur, "pdf_records", "generated_barcode")
+        loc_pdf_cols = self._get_column_names(loc_cur, "pdf_records") if hasattr(self, "_get_column_names") else set()
+        loc_gen_col = "generated_barcode" if ("generated_barcode" in loc_pdf_cols and "generated_unique_code" not in loc_pdf_cols) else "generated_unique_code"
+        loc_inbuilt_col = "inbuilt_barcode" if ("inbuilt_barcode" in loc_pdf_cols and "inbuilt_unique_code" not in loc_pdf_cols) else "inbuilt_unique_code"
+        self._ensure_non_unique_barcode_index(loc_cur, "pdf_records", loc_gen_col)
         self._ensure_non_unique_barcode_index(peer_cur, scripts_tbl, "GeneratedBarcode")
 
         # -------------------------------------------------------------
         # 1. Pull missing or updated records from peer Scripts table into local pdf_records
-        #    Match strictly by server Scripts.Id (pdf_id) or exact (barcode + clean_url)
-        #    so multiple PDFs with the same barcode remain distinct entries and unsynced local rows aren't clobbered.
+        #    Match strictly by exact (unique code + clean_url)
+        #    so multiple PDFs with the same unique code remain distinct entries and unsynced local rows aren't clobbered.
         # -------------------------------------------------------------
         try:
             peer_cur.execute(f"SELECT * FROM `{scripts_tbl}` ORDER BY Id ASC")
@@ -1698,35 +1777,31 @@ class DatabaseSyncService:
                 status = "pending" if (not raw_status or raw_status.upper() == "VALID") else raw_status
                 total_pages = sc.get("TotalPages") or 0
                 created_at = sc.get("CreatedAt") or datetime.datetime.now()
-                pdf_id = sc.get("Id")
 
                 row_match = None
-                if pdf_id is not None:
-                    loc_cur.execute("SELECT id, sync_status, status FROM pdf_records WHERE pdf_id = %s LIMIT 1", (str(pdf_id),))
-                    row_match = loc_cur.fetchone()
-                if not row_match and gen_bc and clean_url:
+                if gen_bc and clean_url:
                     loc_cur.execute(
-                        "SELECT id, sync_status, status FROM pdf_records WHERE generated_barcode = %s AND pdf_location = %s AND (pdf_id IS NULL OR pdf_id = '') LIMIT 1",
+                        f"SELECT id, sync_status, status FROM pdf_records WHERE {loc_gen_col} = %s AND pdf_location = %s LIMIT 1",
                         (gen_bc, clean_url),
                     )
                     row_match = loc_cur.fetchone()
                 if not row_match and inbuilt_bc and not gen_bc and clean_url:
                     loc_cur.execute(
-                        "SELECT id, sync_status, status FROM pdf_records WHERE inbuilt_barcode = %s AND pdf_location = %s AND (pdf_id IS NULL OR pdf_id = '') LIMIT 1",
+                        f"SELECT id, sync_status, status FROM pdf_records WHERE {loc_inbuilt_col} = %s AND pdf_location = %s LIMIT 1",
                         (inbuilt_bc, clean_url),
                     )
                     row_match = loc_cur.fetchone()
 
                 if not row_match:
-                    loc_cur.execute("""
+                    loc_cur.execute(f"""
                     INSERT INTO pdf_records (
-                        project_id, projectpaperid, pdf_name, pdf_location, generated_barcode,
-                        inbuilt_barcode, total_pages, status, created_at, pdf_id, sync_status, synced_at
+                        project_id, projectpaperid, pdf_name, pdf_location, {loc_gen_col},
+                        {loc_inbuilt_col}, total_pages, status, created_at, sync_status, synced_at
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, NOW())
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 1, NOW())
                     """, (
                         proj_id, ppid, pdf_name, clean_url, gen_bc,
-                        inbuilt_bc, total_pages, status, created_at, str(pdf_id) if pdf_id is not None else None
+                        inbuilt_bc, total_pages, status, created_at
                     ))
                     if loc_cur.rowcount > 0:
                         pulled += 1
@@ -1743,11 +1818,10 @@ class DatabaseSyncService:
                         projectpaperid = COALESCE(%s, projectpaperid),
                         pdf_location = COALESCE(NULLIF(%s, ''), pdf_location),
                         status = COALESCE(%s, status, 'pending'),
-                        pdf_id = COALESCE(%s, pdf_id),
                         sync_status = 1,
                         synced_at = NOW()
                     WHERE id = %s
-                    """, (proj_id, ppid, clean_url, status, str(pdf_id) if pdf_id is not None else None, row_match["id"]))
+                    """, (proj_id, ppid, clean_url, status, row_match["id"]))
         except Exception as ex_sc_pull:
             logger.warning(f"Error pulling from Scripts table: {ex_sc_pull}")
 
@@ -1760,7 +1834,7 @@ class DatabaseSyncService:
             if peer_cur.fetchone():
                 peer_cur.execute("SELECT * FROM `pdf_records`")
                 for pr in peer_cur.fetchall():
-                    bc = (pr.get("generated_barcode") or "").strip()
+                    bc = (pr.get("generated_unique_code") or pr.get("generated_barcode") or "").strip()
                     pr_loc = pr.get("pdf_location", "") or ""
                     if not bc:
                         continue
@@ -1769,10 +1843,11 @@ class DatabaseSyncService:
                         (bc, pr_loc),
                     )
                     if not peer_cur.fetchone():
+                        pr_inbuilt = pr.get("inbuilt_unique_code") if "inbuilt_unique_code" in pr else pr.get("inbuilt_barcode")
                         self._insert_script_row(
                             peer_cur,
                             scripts_tbl,
-                            inbuilt_barcode=pr.get("inbuilt_barcode"),
+                            inbuilt_barcode=pr_inbuilt,
                             generated_barcode=bc,
                             project_paper_id=pr.get("projectpaperid") or pr.get("paper_id") or 1,
                             project_id=pr.get("project_id", 1),
@@ -1797,7 +1872,7 @@ class DatabaseSyncService:
         ]
 
         for r in unsynced_local:
-            gen_bc = (r.get("generated_barcode") or "").strip()
+            gen_bc = (r.get("generated_unique_code") or r.get("generated_barcode") or "").strip()
             if not gen_bc:
                 continue
 
@@ -1806,10 +1881,11 @@ class DatabaseSyncService:
 
             # Push strictly as a new INSERT into Scripts table in peer database (e.g. osm)
             try:
+                r_inbuilt = r.get("inbuilt_unique_code") if "inbuilt_unique_code" in r else r.get("inbuilt_barcode")
                 new_script_id = self._insert_script_row(
                     peer_cur,
                     scripts_tbl,
-                    inbuilt_barcode=r.get("inbuilt_barcode"),
+                    inbuilt_barcode=r_inbuilt,
                     generated_barcode=gen_bc,
                     project_paper_id=r.get("projectpaperid") or r.get("paper_id") or 1,
                     project_id=r.get("project_id", 1),
@@ -1824,8 +1900,8 @@ class DatabaseSyncService:
 
             if rec_pushed:
                 loc_cur.execute(
-                    "UPDATE pdf_records SET sync_status = 1, synced_at = NOW(), sync_error = NULL, pdf_id = COALESCE(%s, pdf_id) WHERE id = %s",
-                    (str(new_script_id) if new_script_id else None, r["id"]),
+                    "UPDATE pdf_records SET sync_status = 1, synced_at = NOW(), sync_error = NULL WHERE id = %s",
+                    (r["id"],),
                 )
                 pushed += 1
 
@@ -1945,14 +2021,14 @@ class DatabaseSyncService:
         """Returns comprehensive status of current database and peer connection."""
         online, msg = self.is_mysql_available()
         peer_online, peer_msg = self.is_peer_available()
-        counts = self.db.get_table_counts() if online else {}
-        cfg = get_db_config()
+        counts = self._ensure_db_handle().get_table_counts() if (online and self.db is not None) else {}
+        cfg = self._get_effective_config()
 
         return {
             "mysql_online": online,
             "mysql_host": self.mysql_config.get("host", ""),
             "mysql_port": self.mysql_config.get("port", 3306),
-            "mysql_database": self.mysql_config.get("database", "osm_desktop"),
+            "mysql_database": self.mysql_config.get("database", ""),
             "mysql_user": self.mysql_config.get("user", ""),
             "peer_online": peer_online,
             "peer_database": self.peer_database_name,

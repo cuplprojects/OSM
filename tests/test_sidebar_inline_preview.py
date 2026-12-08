@@ -201,15 +201,67 @@ class TestSidebarInlinePreview(unittest.TestCase):
         rect0 = self.win.sidebar_page_list.visualItemRect(item0)
         with patch.object(QMenu, "exec", fake_menu_exec):
             self.win._on_sidebar_context_menu(rect0.center())
-        self.assertIn("Discard Page 1", captured_menus[-1])
+        self.assertIn("Delete Image (Page 1)", captured_menus[-1])
+        self.assertIn("Replace Image (Live Preview) — Page 1", captured_menus[-1])
         self.assertIn("Discard && Rescan Page 1", captured_menus[-1])
 
         # Open Page 2 preview & right-click preview -> actions target Page 2 only
         self.win._show_sidebar_page_inline(1)
         with patch.object(QMenu, "exec", fake_menu_exec):
             self.win._on_inline_preview_context_menu(self.win.inline_page_viewer.rect().center())
-        self.assertIn("Discard Page 2", captured_menus[-1])
+        self.assertIn("Delete Image (Page 2)", captured_menus[-1])
+        self.assertIn("Replace Image (Live Preview) — Page 2", captured_menus[-1])
         self.assertIn("Discard && Rescan Page 2", captured_menus[-1])
+
+    def test_inline_preview_live_camera_feed_and_replace_in_place(self):
+        img1 = np.full((500, 380, 3), 240, dtype=np.uint8)
+        cv2.putText(img1, "ORIG 1", (60, 240), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (10, 10, 10), 2)
+        repl = np.full((500, 380, 3), 215, dtype=np.uint8)
+        cv2.putText(repl, "NEW 1", (60, 240), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (10, 10, 10), 2)
+        repl_path = os.path.join(self.tmpdir.name, "repl.jpg")
+        cv2.imwrite(repl_path, repl)
+
+        p1 = self.win.doc_manager.add_scanned_image(img1)[0]
+        self.win.refresh_sidebar_pages(select_last=True, incremental=False)
+        self.win.has_active_camera = lambda: True
+        self.win.last_frame_time = 123.0
+        self.win.last_frame_raw = repl.copy()
+
+        # Click image -> shows single Current Page Image only (Live Camera Feed hidden until Retake clicked)
+        self.win._on_sidebar_page_clicked(self.win.sidebar_page_list.item(0))
+        self.assertFalse(self.win._inline_retake_active)
+        self.assertTrue(self.win.inline_box_live.isHidden())
+        self.assertFalse(self.win.btn_inline_start_retake.isHidden())
+        self.assertTrue(self.win.btn_inline_recapture.isHidden())
+        self.assertFalse(self.win._inline_live_cam_timer.isActive())
+
+        # Click Retake -> reveals Live Camera Feed + capture/replace options
+        self.win._enter_inline_retake_mode()
+        self.assertTrue(self.win._inline_retake_active)
+        self.assertFalse(self.win.inline_box_live.isHidden())
+        self.assertTrue(self.win.btn_inline_start_retake.isHidden())
+        self.assertFalse(self.win.btn_inline_recapture.isHidden())
+        self.assertEqual(self.win.inline_preview_stack.currentIndex(), 0)
+        self.assertEqual(self.win.lbl_inline_live_hdr.text(), "LIVE CAMERA FEED")
+        self.assertFalse(self.win.inline_live_camera._is_camera_offline)
+        self.assertFalse(self.win.btn_inline_replace.isEnabled())
+
+        # Stage capture -> switches right pane to preview & enables Replace Page
+        self.win._display_inline_staged_preview(repl_path)
+        self.assertEqual(self.win.inline_preview_stack.currentIndex(), 1)
+        self.assertEqual(self.win.lbl_inline_live_hdr.text(), "NEWLY CAPTURED PAGE (PREVIEW)")
+        self.assertTrue(self.win.btn_inline_replace.isEnabled())
+
+        # Replace Page -> updates page in-place & returns to single-page preview
+        self.win._on_inline_replace_clicked()
+        self.assertEqual(len(self.win.doc_manager.pages), 1)
+        self.assertEqual(self.win.doc_manager.pages[0].processed_path, repl_path)
+        self.assertFalse(self.win._inline_retake_active)
+        self.assertTrue(self.win.inline_box_live.isHidden())
+        self.assertIsNot(self.win.doc_manager.pages[0].raw_path, None)
+
+        self.win._close_inline_page_preview()
+        self.assertFalse(self.win._inline_live_cam_timer.isActive())
 
 
 if __name__ == "__main__":

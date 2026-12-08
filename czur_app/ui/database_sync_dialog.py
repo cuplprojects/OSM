@@ -226,9 +226,9 @@ class DatabaseSyncWidget(QWidget):
         l1.setSpacing(3)
         self.lbl_c1_t = QLabel("ACTIVE ⇄ PEER DATABASE")
         self.lbl_c1_t.setObjectName("cardHeaderLabel")
-        self.lbl_active_db_name = QLabel("osm_desktop ⇄ osm")
+        self.lbl_active_db_name = QLabel("-")
         self.lbl_active_db_name.setObjectName("cardValuePrimary")
-        self.lbl_active_db_host = QLabel("192.168.1.27:3306")
+        self.lbl_active_db_host = QLabel("-")
         self.lbl_active_db_host.setObjectName("cardValueSub")
         l1.addWidget(self.lbl_c1_t)
         l1.addWidget(self.lbl_active_db_name)
@@ -408,16 +408,16 @@ class DatabaseSyncWidget(QWidget):
 
         self.ic_text = QLabel(
             "<b>Desktop Database, Peer Sync &amp; Output Drive Configuration:</b> Run the desktop app against a "
-            "<b>Local Desktop DB (127.0.0.1 / localhost)</b> or a <b>Network MySQL Server</b>, configure the "
-            "<b>Remote Peer Sync Server</b> independently, and set the global <b>Output Drive</b> (e.g. "
-            "<code>//192.168.1.16/dev/OSM</code>) for generated booklet PDFs."
+            "<b>Local Desktop DB</b> or a <b>Network MySQL Server</b>, configure the "
+            "<b>Remote Peer Sync Server</b> independently, and set the global <b>Output Drive</b> "
+            "for generated booklet PDFs (persisted in <code>database_configurations</code>)."
         )
         self.ic_text.setWordWrap(True)
         self.ic_text.setObjectName("dbInfoText")
         ic_layout.addWidget(self.ic_text, 1)
         layout.addWidget(self.info_card)
 
-        curr_cfg = get_db_config()
+        curr_cfg = self._load_effective_db_config("active")
 
         # Connection Form Card (Active Desktop Database)
         self.grp_form = QGroupBox("Desktop Application Database (Active Working DB)")
@@ -458,11 +458,11 @@ class DatabaseSyncWidget(QWidget):
         row_mode.addWidget(lbl_mode)
         row_mode.addWidget(self.combo_db_mode, 1)
 
-        self.btn_preset_local = QPushButton("Use Local Desktop DB (127.0.0.1)")
+        self.btn_preset_local = QPushButton("Use Local Desktop DB")
         self.btn_preset_local.setObjectName("btnSecondary")
         self.btn_preset_local.setFixedHeight(32)
         self.btn_preset_local.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_preset_local.setToolTip("Fill localhost MySQL settings (127.0.0.1:3306 / osm_desktop) while preserving remote Peer Sync target")
+        self.btn_preset_local.setToolTip("Load saved local desktop preset from database_configurations")
         self.btn_preset_local.clicked.connect(self._apply_local_db_preset)
         row_mode.addWidget(self.btn_preset_local)
 
@@ -470,7 +470,7 @@ class DatabaseSyncWidget(QWidget):
         self.btn_preset_server.setObjectName("btnSecondary")
         self.btn_preset_server.setFixedHeight(32)
         self.btn_preset_server.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_preset_server.setToolTip("Populate active DB fields from Peer / Network Server settings")
+        self.btn_preset_server.setToolTip("Load saved server preset or Peer Sync target settings from database_configurations")
         self.btn_preset_server.clicked.connect(self._apply_server_db_preset)
         row_mode.addWidget(self.btn_preset_server)
         grp_layout.addLayout(row_mode)
@@ -481,19 +481,20 @@ class DatabaseSyncWidget(QWidget):
         row_params.setSpacing(10)
 
         # 1. Server Host / IP (expands)
-        self.txt_host = QLineEdit(str(curr_cfg.get("host", "192.168.1.27")))
+        self.txt_host = QLineEdit(str(curr_cfg.get("host") or ""))
         self.txt_host.setFixedHeight(34)
         self.txt_host.setMinimumWidth(95)
         self.txt_host.setPlaceholderText("Host / IP")
         row_params.addLayout(_field_col("Server Host / IP:", self.txt_host), 22)
 
-        # 2. Port (compact fixed width for 4-5 digit number)
+        # 2. Port (wide enough for 4-5 digit port + up/down arrows)
         self.spin_port = QSpinBox()
         self.spin_port.setRange(1, 65535)
         self.spin_port.setValue(int(curr_cfg.get("port", 3306)))
         self.spin_port.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.spin_port.setFixedHeight(34)
-        self.spin_port.setFixedWidth(70)
+        self.spin_port.setMinimumWidth(105)
+        self.spin_port.setFixedWidth(105)
         row_params.addLayout(_field_col("Port:", self.spin_port), 0)
 
         # 3. Username (expands)
@@ -529,8 +530,9 @@ class DatabaseSyncWidget(QWidget):
         self.combo_database.setFixedHeight(34)
         self.combo_database.setEditable(True)
         self.combo_database.setMinimumWidth(115)
-        curr_db = str(curr_cfg.get("database", "osm_desktop"))
-        self.combo_database.addItem(curr_db)
+        curr_db = str(curr_cfg.get("database") or "")
+        if curr_db:
+            self.combo_database.addItem(curr_db)
         self.combo_database.setCurrentText(curr_db)
         self.combo_database.setToolTip("Target database schema name")
         row_params.addLayout(_field_col("Target Database:", self.combo_database), 24)
@@ -540,10 +542,11 @@ class DatabaseSyncWidget(QWidget):
         self.combo_sync_peer_form.setFixedHeight(34)
         self.combo_sync_peer_form.setEditable(True)
         self.combo_sync_peer_form.setMinimumWidth(85)
-        curr_peer = str(curr_cfg.get("sync_target_database", "osm"))
-        self.combo_sync_peer_form.addItem(curr_peer)
+        curr_peer = str(curr_cfg.get("sync_target_database") or "")
+        if curr_peer:
+            self.combo_sync_peer_form.addItem(curr_peer)
         self.combo_sync_peer_form.setCurrentText(curr_peer)
-        self.combo_sync_peer_form.setToolTip("Target peer database for duplex synchronization (e.g. osm)")
+        self.combo_sync_peer_form.setToolTip("Target peer database for duplex synchronization")
         row_params.addLayout(_field_col("Peer Sync DB:", self.combo_sync_peer_form), 17)
 
         grp_layout.addLayout(row_params)
@@ -606,7 +609,8 @@ class DatabaseSyncWidget(QWidget):
         self.spin_sync_port.setValue(peer_port_val)
         self.spin_sync_port.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.spin_sync_port.setFixedHeight(34)
-        self.spin_sync_port.setFixedWidth(70)
+        self.spin_sync_port.setMinimumWidth(105)
+        self.spin_sync_port.setFixedWidth(105)
         row_peer.addLayout(_field_col("Port:", self.spin_sync_port), 0)
 
         self.txt_sync_user = QLineEdit(peer_user_val)
@@ -633,6 +637,30 @@ class DatabaseSyncWidget(QWidget):
         sync_pw_box.addWidget(self.txt_sync_password, 1)
         sync_pw_box.addWidget(self.btn_toggle_sync_pw, 0)
         row_peer.addLayout(_field_col("Password:", sync_pw_box, is_layout=True), 16)
+
+        self.combo_sync_database = QComboBox()
+        self.combo_sync_database.setFixedHeight(34)
+        self.combo_sync_database.setEditable(True)
+        self.combo_sync_database.setMinimumWidth(115)
+        if curr_peer:
+            self.combo_sync_database.addItem(curr_peer)
+        self.combo_sync_database.setCurrentText(curr_peer)
+        self.combo_sync_database.setToolTip("Target database name on the peer sync MySQL server")
+        row_peer.addLayout(_field_col("Database Name:", self.combo_sync_database), 18)
+
+        # Keep Peer Sync DB field in active card and Database Name in Peer Sync card synchronized
+        def _sync_peer_combo_from_card1(text: str):
+            self.combo_sync_database.blockSignals(True)
+            self.combo_sync_database.setCurrentText(text)
+            self.combo_sync_database.blockSignals(False)
+
+        def _sync_peer_combo_from_card2(text: str):
+            self.combo_sync_peer_form.blockSignals(True)
+            self.combo_sync_peer_form.setCurrentText(text)
+            self.combo_sync_peer_form.blockSignals(False)
+
+        self.combo_sync_peer_form.currentTextChanged.connect(_sync_peer_combo_from_card1)
+        self.combo_sync_database.currentTextChanged.connect(_sync_peer_combo_from_card2)
 
         self.btn_test_peer = QPushButton("Test Peer")
         self.btn_test_peer.setObjectName("btnSecondary")
@@ -662,34 +690,57 @@ class DatabaseSyncWidget(QWidget):
         row_storage.setContentsMargins(0, 0, 0, 0)
         row_storage.setSpacing(8)
 
-        self.txt_output_drive = QLineEdit(get_output_drive())
+        self.txt_output_drive = QLineEdit(str(curr_cfg.get("output_drive") or get_output_drive() or ""))
         self.txt_output_drive.setFixedHeight(34)
-        self.txt_output_drive.setPlaceholderText("//192.168.1.16/dev/OSM or D:/OSM")
+        self.txt_output_drive.setPlaceholderText("Enter shared drive or local root path (e.g. //server/share/OSM or D:/OSM)")
         self.txt_output_drive.setToolTip("Base drive or network share root used for saving scanned booklet PDFs ({Output Drive}/{ProjectId}/{PaperId}/copies)")
         row_storage.addLayout(_field_col("Output Drive / Root Path:", self.txt_output_drive), 1)
+        storage_layout.addLayout(row_storage)
+
+        row_storage_btns = QHBoxLayout()
+        row_storage_btns.setContentsMargins(0, 0, 0, 0)
+        row_storage_btns.setSpacing(8)
 
         self.btn_browse_output_drive = QPushButton("Browse...")
         self.btn_browse_output_drive.setObjectName("btnSecondary")
         self.btn_browse_output_drive.setFixedHeight(34)
         self.btn_browse_output_drive.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_browse_output_drive.clicked.connect(self._browse_output_drive)
-        row_storage.addWidget(self.btn_browse_output_drive)
+        row_storage_btns.addWidget(self.btn_browse_output_drive)
 
         self.btn_test_output_drive = QPushButton("Test Drive")
         self.btn_test_output_drive.setObjectName("btnSecondary")
         self.btn_test_output_drive.setFixedHeight(34)
         self.btn_test_output_drive.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_test_output_drive.clicked.connect(self._test_output_drive)
-        row_storage.addWidget(self.btn_test_output_drive)
+        row_storage_btns.addWidget(self.btn_test_output_drive)
 
         self.btn_save_output_drive = QPushButton("Save Output Drive")
-        self.btn_save_output_drive.setObjectName("btnApplyConnection")
+        self.btn_save_output_drive.setObjectName("btnSaveOutputDrive")
         self.btn_save_output_drive.setFixedHeight(34)
         self.btn_save_output_drive.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_save_output_drive.setStyleSheet("""
+            QPushButton#btnSaveOutputDrive {
+                background-color: #0f766e;
+                color: #ffffff;
+                font-weight: 700;
+                font-size: 12.5px;
+                padding: 6px 18px;
+                border-radius: 6px;
+                border: none;
+            }
+            QPushButton#btnSaveOutputDrive:hover {
+                background-color: #0d655e;
+            }
+            QPushButton#btnSaveOutputDrive:pressed {
+                background-color: #065f46;
+            }
+        """)
         self.btn_save_output_drive.clicked.connect(self._save_output_drive_config)
-        row_storage.addWidget(self.btn_save_output_drive)
+        row_storage_btns.addWidget(self.btn_save_output_drive)
+        row_storage_btns.addStretch()
 
-        storage_layout.addLayout(row_storage)
+        storage_layout.addLayout(row_storage_btns)
         layout.addWidget(self.grp_storage)
 
         # Connection Feedback Banner
@@ -900,7 +951,8 @@ class DatabaseSyncWidget(QWidget):
             }}
 
             QPushButton#btnDiscover, #btnDiscover,
-            QPushButton#btnApplyConnection, #btnApplyConnection {{
+            QPushButton#btnApplyConnection, #btnApplyConnection,
+            QPushButton#btnSaveOutputDrive, #btnSaveOutputDrive {{
                 background-color: #0f766e;
                 color: #ffffff;
                 font-weight: 700;
@@ -910,11 +962,13 @@ class DatabaseSyncWidget(QWidget):
                 border: none;
             }}
             QPushButton#btnDiscover:hover, #btnDiscover:hover,
-            QPushButton#btnApplyConnection:hover, #btnApplyConnection:hover {{
+            QPushButton#btnApplyConnection:hover, #btnApplyConnection:hover,
+            QPushButton#btnSaveOutputDrive:hover, #btnSaveOutputDrive:hover {{
                 background-color: #0d655e;
             }}
             QPushButton#btnDiscover:pressed, #btnDiscover:pressed,
-            QPushButton#btnApplyConnection:pressed, #btnApplyConnection:pressed {{
+            QPushButton#btnApplyConnection:pressed, #btnApplyConnection:pressed,
+            QPushButton#btnSaveOutputDrive:pressed, #btnSaveOutputDrive:pressed {{
                 background-color: #065f46;
             }}
 
@@ -993,7 +1047,7 @@ class DatabaseSyncWidget(QWidget):
                 color: {text_primary};
                 background: transparent;
             }}
-            QLineEdit, QComboBox {{
+            QLineEdit, QComboBox, QSpinBox {{
                 background-color: {bg_card_inner};
                 color: {text_primary};
                 border: 1.5px solid {border_input};
@@ -1001,7 +1055,10 @@ class DatabaseSyncWidget(QWidget):
                 padding: 4px 8px;
                 font-size: 12px;
             }}
-            QLineEdit:focus, QComboBox:focus {{
+            QSpinBox {{
+                padding: 4px 22px 4px 8px;
+            }}
+            QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{
                 border-color: {border_focus};
             }}
             QComboBox QAbstractItemView {{
@@ -1299,7 +1356,7 @@ class DatabaseSyncWidget(QWidget):
             ("Layouts & OCR Models", "template_configuration"),
             ("Subject Master", "subjects"),
             ("Question Papers & Codes", "papers"),
-            ("Barcode Verification Rules", "barcode_configuration"),
+            ("Unique Code Rules", "barcode_configuration"),
             ("Projects Directory", "projects"),
             ("Project Configurations", "project_configuration"),
             ("Roles & Security Permissions", "roles"),
@@ -1318,7 +1375,7 @@ class DatabaseSyncWidget(QWidget):
 
         self.table_stats.setRowCount(len(table_meta))
         for row, (desc, tbl) in enumerate(table_meta):
-            loc_cnt = counts.get(tbl, 0)
+            loc_cnt = counts.get("unique_code_configurations", counts.get(tbl, 0)) if tbl == "barcode_configuration" else counts.get(tbl, 0)
             peer_cnt = (peer_counts or {}).get(tbl, loc_cnt)
 
             if loc_cnt == peer_cnt:
@@ -1466,8 +1523,24 @@ class DatabaseSyncWidget(QWidget):
             else:
                 self.lbl_feedback.setStyleSheet("background-color: #fef2f2; color: #b91c1c; padding: 10px; border-radius: 6px; font-weight: 700; border: 1px solid #fca5a5;")
 
+    def _load_effective_db_config(self, config_name: str = "active") -> Dict[str, Any]:
+        """Loads stored config from database_configurations table when available, falling back to DB_CONFIG."""
+        db_row = None
+        try:
+            db = getattr(getattr(self, "sync_service", None), "db", None)
+            getter = getattr(db, "get_database_configuration", None) if db else None
+            if callable(getter):
+                res = getter(config_name)
+                if isinstance(res, dict) and res:
+                    db_row = res
+        except Exception:
+            db_row = None
+        if db_row:
+            return db_row
+        return get_db_config() if config_name == "active" else {}
+
     def _apply_local_db_preset(self):
-        """Populates active DB fields for a local desktop MySQL instance while preserving remote Peer Sync server."""
+        """Populates active DB fields from saved local_preset in database_configurations while preserving Peer Sync."""
         curr_host = self.txt_host.text().strip()
         if curr_host and curr_host not in ("127.0.0.1", "localhost", "::1") and not self.txt_sync_host.text().strip():
             self.txt_sync_host.setText(curr_host)
@@ -1478,35 +1551,67 @@ class DatabaseSyncWidget(QWidget):
         idx = self.combo_db_mode.findData("local")
         if idx >= 0:
             self.combo_db_mode.setCurrentIndex(idx)
-        self.txt_host.setText("127.0.0.1")
-        self.spin_port.setValue(3306)
-        if not self.txt_user.text().strip():
-            self.txt_user.setText("root")
-        if not self.combo_database.currentText().strip() or self.combo_database.currentText().strip() == "osm":
-            self.combo_database.setCurrentText("osm_desktop")
+
+        local_cfg = self._load_effective_db_config("local_preset")
+        if isinstance(local_cfg, dict) and local_cfg:
+            if local_cfg.get("host"):
+                self.txt_host.setText(str(local_cfg.get("host")))
+            if local_cfg.get("port"):
+                self.spin_port.setValue(int(local_cfg.get("port")))
+            if local_cfg.get("user") is not None:
+                self.txt_user.setText(str(local_cfg.get("user") or ""))
+            if local_cfg.get("password") is not None:
+                self.txt_password.setText(str(local_cfg.get("password") or ""))
+            if local_cfg.get("database"):
+                self.combo_database.setCurrentText(str(local_cfg.get("database")))
+        else:
+            self.txt_host.setText("127.0.0.1")
+            if not self.spin_port.value():
+                self.spin_port.setValue(3306)
+
         self._show_feedback(
-            "Local Desktop DB preset loaded (127.0.0.1:3306 / osm_desktop). Verify local credentials, click 'Test Connection', then 'Save & Switch Database'.",
+            "Local Desktop DB settings loaded. Verify credentials, click 'Test Connection', then 'Save & Switch Database'.",
             success=True,
         )
 
     def _apply_server_db_preset(self):
-        """Populates active DB fields from Peer / Network Server settings."""
+        """Populates active DB fields from server_preset in database_configurations or Peer Sync settings."""
         idx = self.combo_db_mode.findData("server")
         if idx >= 0:
             self.combo_db_mode.setCurrentIndex(idx)
-        srv_host = self.txt_sync_host.text().strip() or str(DEFAULT_DB_CONFIG.get("sync_target_host") or DEFAULT_DB_CONFIG.get("host") or "")
-        srv_port = self.spin_sync_port.value() or int(DEFAULT_DB_CONFIG.get("sync_target_port") or DEFAULT_DB_CONFIG.get("port") or 3306)
-        srv_user = self.txt_sync_user.text().strip() or str(DEFAULT_DB_CONFIG.get("sync_target_user") or DEFAULT_DB_CONFIG.get("user") or "")
-        srv_pw = self.txt_sync_password.text() or str(DEFAULT_DB_CONFIG.get("sync_target_password") or DEFAULT_DB_CONFIG.get("password") or "")
+        srv_cfg = self._load_effective_db_config("server_preset")
+        srv_host = (
+            str(srv_cfg.get("host") or "").strip()
+            or self.txt_sync_host.text().strip()
+            or str(DEFAULT_DB_CONFIG.get("sync_target_host") or DEFAULT_DB_CONFIG.get("host") or "")
+        )
+        srv_port = (
+            int(srv_cfg.get("port") or 0)
+            or self.spin_sync_port.value()
+            or int(DEFAULT_DB_CONFIG.get("sync_target_port") or DEFAULT_DB_CONFIG.get("port") or 3306)
+        )
+        srv_user = (
+            str(srv_cfg.get("user") or "").strip()
+            or self.txt_sync_user.text().strip()
+            or str(DEFAULT_DB_CONFIG.get("sync_target_user") or DEFAULT_DB_CONFIG.get("user") or "")
+        )
+        srv_pw = (
+            srv_cfg.get("password")
+            if srv_cfg.get("password") not in (None, "")
+            else (self.txt_sync_password.text() or str(DEFAULT_DB_CONFIG.get("sync_target_password") or DEFAULT_DB_CONFIG.get("password") or ""))
+        )
+        srv_db = str(srv_cfg.get("database") or "").strip()
         if srv_host:
             self.txt_host.setText(srv_host)
         self.spin_port.setValue(srv_port)
         if srv_user:
             self.txt_user.setText(srv_user)
-        if srv_pw:
-            self.txt_password.setText(srv_pw)
+        if srv_pw is not None:
+            self.txt_password.setText(str(srv_pw))
+        if srv_db:
+            self.combo_database.setCurrentText(srv_db)
         self._show_feedback(
-            f"Server DB preset loaded ({self.txt_host.text().strip()}:{self.spin_port.value()}). Click 'Test Connection' or 'Save & Switch Database'.",
+            f"Server DB settings loaded ({self.txt_host.text().strip()}:{self.spin_port.value()}). Click 'Test Connection' or 'Save & Switch Database'.",
             success=True,
         )
 
@@ -1515,7 +1620,11 @@ class DatabaseSyncWidget(QWidget):
         port = self.spin_sync_port.value()
         user = self.txt_sync_user.text().strip() or self.txt_user.text().strip()
         pw = self.txt_sync_password.text() or self.txt_password.text()
-        peer_db = self.combo_sync_peer_form.currentText().strip()
+        peer_db = (
+            self.combo_sync_database.currentText().strip()
+            if hasattr(self, "combo_sync_database")
+            else ""
+        ) or self.combo_sync_peer_form.currentText().strip()
 
         self.btn_test_peer.setEnabled(False)
         self.btn_test_peer.setText("Testing...")
@@ -1525,13 +1634,20 @@ class DatabaseSyncWidget(QWidget):
             self.btn_test_peer.setEnabled(True)
             self.btn_test_peer.setText("Test Peer")
             if ok and dbs:
-                cur_peer = self.combo_sync_peer_form.currentText()
-                self.combo_sync_peer_form.blockSignals(True)
-                self.combo_sync_peer_form.clear()
-                for d in dbs:
-                    self.combo_sync_peer_form.addItem(d)
-                self.combo_sync_peer_form.setCurrentText(cur_peer)
-                self.combo_sync_peer_form.blockSignals(False)
+                cur_peer = (
+                    self.combo_sync_database.currentText().strip()
+                    if hasattr(self, "combo_sync_database")
+                    else ""
+                ) or self.combo_sync_peer_form.currentText()
+                for combo in (self.combo_sync_peer_form, getattr(self, "combo_sync_database", None)):
+                    if combo is None:
+                        continue
+                    combo.blockSignals(True)
+                    combo.clear()
+                    for d in dbs:
+                        combo.addItem(d)
+                    combo.setCurrentText(cur_peer)
+                    combo.blockSignals(False)
             self._show_feedback(("✓ Peer: " if ok else "[FAIL] Peer: ") + msg, success=ok)
             self._log(("✓ Peer test passed: " if ok else "[FAIL] Peer test failed: ") + msg)
             if ok:
@@ -1546,12 +1662,23 @@ class DatabaseSyncWidget(QWidget):
         port = self.spin_sync_port.value()
         user = self.txt_sync_user.text().strip()
         pw = self.txt_sync_password.text()
-        peer_db = self.combo_sync_peer_form.currentText().strip()
+        peer_db = (
+            self.combo_sync_database.currentText().strip()
+            if hasattr(self, "combo_sync_database")
+            else ""
+        ) or self.combo_sync_peer_form.currentText().strip()
         if not host or not user or not peer_db:
-            QMessageBox.warning(self, "Input Error", "Sync Host, Username, and Peer Sync DB are required.")
+            QMessageBox.warning(self, "Input Error", "Sync Host, Username, and Database Name are required.")
             return
         ok = self.sync_service.set_sync_peer_config(host, port, user, pw, peer_db)
         if ok:
+            try:
+                db = getattr(getattr(self, "sync_service", None), "db", None)
+                saver = getattr(db, "save_database_configuration", None) if db else None
+                if callable(saver):
+                    saver(get_db_config(), config_name="active")
+            except Exception:
+                pass
             self._refresh_status()
             self._show_feedback(f"✓ Peer sync server saved: '{peer_db}' on {host}:{port}", success=True)
             self._log(f"✓ Saved peer sync config: {peer_db}@{host}:{port}")
@@ -1575,12 +1702,13 @@ class DatabaseSyncWidget(QWidget):
         self.txt_output_drive.setText(drive)
         exists = os.path.exists(drive)
         writable = os.access(drive, os.W_OK) if exists else False
+        unsaved_hint = " Click 'Save Output Drive' to apply this path." if drive != get_output_drive() else ""
         if exists and writable:
-            msg = f"Output Drive '{drive}' is reachable and writable."
+            msg = f"Output Drive '{drive}' is reachable and writable.{unsaved_hint}"
             self._show_feedback(f"✓ {msg}", success=True)
             QMessageBox.information(self, "Drive Reachable", msg)
         elif exists:
-            msg = f"Output Drive '{drive}' exists, but write permission could not be verified."
+            msg = f"Output Drive '{drive}' exists, but write permission could not be verified.{unsaved_hint}"
             self._show_feedback(f"⚠ {msg}", success=True)
             QMessageBox.information(self, "Drive Reachable", msg)
         else:
@@ -1595,6 +1723,14 @@ class DatabaseSyncWidget(QWidget):
             return
         self.txt_output_drive.setText(drive)
         if save_output_drive(drive):
+            try:
+                db = getattr(getattr(self, "sync_service", None), "db", None)
+                if db and hasattr(db, "save_database_configuration"):
+                    db.save_database_configuration(get_db_config(), config_name="active")
+                if db and hasattr(db, "update_all_project_output_folders"):
+                    db.update_all_project_output_folders(drive)
+            except Exception:
+                pass
             self._refresh_status()
             self._show_feedback(f"✓ Output Drive configured: {drive}", success=True)
             self._log(f"✓ Saved configurable Output Drive: {drive}")
@@ -1695,7 +1831,11 @@ class DatabaseSyncWidget(QWidget):
 
         if ok:
             # Save selected mode, peer sync server settings, and output drive alongside active DB
-            target_peer = self.combo_sync_peer_form.currentText().strip()
+            target_peer = (
+                self.combo_sync_database.currentText().strip()
+                if hasattr(self, "combo_sync_database")
+                else ""
+            ) or self.combo_sync_peer_form.currentText().strip()
             sync_host = self.txt_sync_host.text().strip()
             sync_port = self.spin_sync_port.value()
             sync_user = self.txt_sync_user.text().strip()
@@ -1710,6 +1850,13 @@ class DatabaseSyncWidget(QWidget):
             if out_drive:
                 cfg_patch["output_drive"] = out_drive
             save_db_config(cfg_patch)
+            if out_drive:
+                try:
+                    db = getattr(getattr(self, "sync_service", None), "db", None)
+                    if db and hasattr(db, "update_all_project_output_folders"):
+                        db.update_all_project_output_folders(out_drive)
+                except Exception:
+                    pass
 
             self._log(f"✓ Database switched to '{target_db}' on {host}:{port}")
             self._refresh_status()
@@ -1743,26 +1890,28 @@ class DatabaseSyncWidget(QWidget):
             QMessageBox.critical(self, "Database Switch Failed", f"Could not switch database:\n\n{msg}")
 
     def _reset_form_to_active(self):
-        curr_cfg = get_db_config()
-        self.txt_host.setText(str(curr_cfg.get("host", "")))
-        self.spin_port.setValue(int(curr_cfg.get("port", 3306)))
-        self.txt_user.setText(str(curr_cfg.get("user", "")))
-        self.txt_password.setText(str(curr_cfg.get("password", "")))
-        curr_db = str(curr_cfg.get("database", "osm_desktop"))
+        curr_cfg = self._load_effective_db_config("active")
+        self.txt_host.setText(str(curr_cfg.get("host") or ""))
+        self.spin_port.setValue(int(curr_cfg.get("port", 3306) or 3306))
+        self.txt_user.setText(str(curr_cfg.get("user") or ""))
+        self.txt_password.setText(str(curr_cfg.get("password") or ""))
+        curr_db = str(curr_cfg.get("database") or "")
         self.combo_database.setCurrentText(curr_db)
-        curr_peer = str(curr_cfg.get("sync_target_database", "osm"))
+        curr_peer = str(curr_cfg.get("sync_target_database") or "")
         self.combo_sync_peer_form.setCurrentText(curr_peer)
+        if hasattr(self, "combo_sync_database"):
+            self.combo_sync_database.setCurrentText(curr_peer)
         if hasattr(self, "combo_db_mode"):
             mode_idx = self.combo_db_mode.findData(infer_db_mode(curr_cfg.get("host", ""), curr_cfg.get("db_mode", "")))
             if mode_idx >= 0:
                 self.combo_db_mode.setCurrentIndex(mode_idx)
         if hasattr(self, "txt_sync_host"):
-            self.txt_sync_host.setText(str(curr_cfg.get("sync_target_host") or curr_cfg.get("host", "")))
+            self.txt_sync_host.setText(str(curr_cfg.get("sync_target_host") or curr_cfg.get("host") or ""))
             self.spin_sync_port.setValue(int(curr_cfg.get("sync_target_port") or curr_cfg.get("port", 3306) or 3306))
-            self.txt_sync_user.setText(str(curr_cfg.get("sync_target_user") or curr_cfg.get("user", "")))
-            self.txt_sync_password.setText(str(curr_cfg.get("sync_target_password") or curr_cfg.get("password", "")))
+            self.txt_sync_user.setText(str(curr_cfg.get("sync_target_user") or curr_cfg.get("user") or ""))
+            self.txt_sync_password.setText(str(curr_cfg.get("sync_target_password") or curr_cfg.get("password") or ""))
         if hasattr(self, "txt_output_drive"):
-            self.txt_output_drive.setText(get_output_drive())
+            self.txt_output_drive.setText(str(curr_cfg.get("output_drive") or get_output_drive() or ""))
         self.lbl_feedback.setVisible(False)
 
 

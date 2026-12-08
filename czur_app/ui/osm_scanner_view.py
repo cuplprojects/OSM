@@ -51,7 +51,7 @@ except ImportError:
     QPdfView = None
 
 from database.connection import get_db_connection
-from database.db_config import get_output_drive, normalize_output_drive
+from database.db_config import get_output_drive, has_explicit_output_drive, normalize_output_drive
 from services.file_loader import FileLoader
 from services.barcode_reader import BarcodeReader
 from services.page_number_validator import PageNumberValidator
@@ -64,7 +64,7 @@ from ..theme import (
     CHEVRON_DOWN_LIGHT, CHEVRON_DOWN_LIGHT_HOVER, CHEVRON_DOWN_LIGHT_DISABLED
 )
 from .visual_template_editor import VisualTemplateEditorDialog
-from .barcode_config_dialog import BarcodeConfigDialog
+from .barcode_config_dialog import BarcodeConfigDialog, BlankZeroSpinBox
 from services.table_service import TableService
 from .table_pagination import TablePaginationWidget, PaginatedTableContainer
 from .web_page_header import WebPageHeaderWidget, WebSubTabToolbar
@@ -1187,13 +1187,16 @@ class ProjectDialog(QDialog):
             QMessageBox.warning(self, "Validation", "Project Name is required.")
             return
         db = get_db_connection()
-        if self.project_data and self.project_data.get("ProjectId"):
-            p_id = self.project_data["ProjectId"]
-            db.update_project(p_id, name, desc, is_active=self.chk_active.isChecked())
-            self.created_project_id = p_id
-        else:
-            self.created_project_id = db.save_project(name, desc, is_active=self.chk_active.isChecked())
-        self.accept()
+        try:
+            if self.project_data and self.project_data.get("ProjectId"):
+                p_id = self.project_data["ProjectId"]
+                db.update_project(p_id, name, desc, is_active=self.chk_active.isChecked())
+                self.created_project_id = p_id
+            else:
+                self.created_project_id = db.save_project(name, desc, is_active=self.chk_active.isChecked())
+            self.accept()
+        except ValueError as ve:
+            QMessageBox.warning(self, "Project Locked", str(ve))
 
 
 class OSMCollapsibleSection(QWidget):
@@ -1519,10 +1522,10 @@ class OSMScannerView(QWidget):
         })
         self.service_templates.data_changed.connect(self._render_templates_table)
 
-        # 2. Barcodes Master
+        # 2. Unique Codes Master
         self.service_barcodes = TableService(parent=self)
         self.service_barcodes.set_column_mappings({
-            0: "BarcodeId", 1: "BarcodeText", 2: "BarcodeType", 3: "Prefix", 4: "Position", 5: "Status"
+            0: "BarcodeId", 1: "BarcodeText", 2: "CustomFormat", 3: "Position", 4: "Status"
         })
         self.service_barcodes.data_changed.connect(self._render_barcodes_table)
 
@@ -1571,7 +1574,7 @@ class OSMScannerView(QWidget):
         )
         self.service_projects.set_column_mappings({
             0: "ProjectId", 1: "ProjectName", 2: "PaperCode", 3: "template_name",
-            4: "BarcodeText", 5: "output_folder", 6: "Status"
+            4: "BarcodeText", 5: "Status"
         })
         self.service_projects.data_changed.connect(self._render_projects_table)
 
@@ -1596,7 +1599,7 @@ class OSMScannerView(QWidget):
             parent=self
         )
         self.service_records.set_column_mappings({
-            0: "id", 1: "pdf_name", 2: "generated_barcode", 3: "inbuilt_barcode",
+            0: "id", 1: "pdf_name", 2: "generated_unique_code", 3: "inbuilt_unique_code",
             4: "bundle_no", 5: "user_id", 6: "total_pages", 7: "sync_status"
         })
         self.service_records.set_filter_options({
@@ -1684,13 +1687,14 @@ class OSMScannerView(QWidget):
         self.btn_nav_records.clicked.connect(lambda: self.switch_to_page(self.tab_records))
         self.sec_ops.addWidget(self.btn_nav_records)
 
-        self.btn_nav_triangulation = QPushButton("  Triangulation Audit")
-        self.btn_nav_triangulation.setIcon(get_svg_icon(SVG_SHIELD_CHECK, "#0f766e", 16))
-        self.btn_nav_triangulation.setObjectName("osmNavBtn")
-        self.btn_nav_triangulation.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
-        self.btn_nav_triangulation.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_nav_triangulation.clicked.connect(lambda: self.switch_to_page(self.tab_triangulation))
-        self.sec_ops.addWidget(self.btn_nav_triangulation)
+        # Hidden/commented out for now: Triangulation Audit navigation button
+        # self.btn_nav_triangulation = QPushButton("  Triangulation Audit")
+        # self.btn_nav_triangulation.setIcon(get_svg_icon(SVG_SHIELD_CHECK, "#0f766e", 16))
+        # self.btn_nav_triangulation.setObjectName("osmNavBtn")
+        # self.btn_nav_triangulation.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
+        # self.btn_nav_triangulation.setCursor(Qt.CursorShape.PointingHandCursor)
+        # self.btn_nav_triangulation.clicked.connect(lambda: self.switch_to_page(self.tab_triangulation))
+        # self.sec_ops.addWidget(self.btn_nav_triangulation)
 
         self.btn_nav_receive_copies = QPushButton("  Receive Copies && Bundles")
         self.btn_nav_receive_copies.setIcon(get_svg_icon(SVG_BOOKLET, "#0f766e", 16))
@@ -1715,7 +1719,7 @@ class OSMScannerView(QWidget):
         self.btn_nav_papers.clicked.connect(lambda: self.switch_to_page(self.tab_papers))
         self.sec_masters.addWidget(self.btn_nav_papers)
 
-        self.btn_nav_bc = QPushButton("  Barcodes Master")
+        self.btn_nav_bc = QPushButton("  Unique Codes Master")
         self.btn_nav_bc.setIcon(get_svg_icon(SVG_BARCODE, "#0f766e", 16))
         self.btn_nav_bc.setObjectName("osmNavBtn")
         self.btn_nav_bc.setStyleSheet(OSM_NAV_BTN_INACTIVE_STYLE)
@@ -1817,10 +1821,11 @@ class OSMScannerView(QWidget):
         self._setup_records_tab()
         self.stack_pages.addWidget(self.tab_records)
 
-        # Page 5: Missing Booklet Triangulation Audit
-        self.tab_triangulation = QWidget()
-        self._setup_triangulation_tab()
-        self.stack_pages.addWidget(self.tab_triangulation)
+        # Page 5: Missing Booklet Triangulation Audit (commented out for now)
+        # self.tab_triangulation = QWidget()
+        # self._setup_triangulation_tab()
+        # self.stack_pages.addWidget(self.tab_triangulation)
+        self.tab_triangulation = None
 
         # Page 6: Receive Copies & Auto-Bundle Creation
         self.tab_receive_copies = QWidget()
@@ -1854,7 +1859,7 @@ class OSMScannerView(QWidget):
         self._nav_btn_map = {
             self.btn_nav_config: self.tab_config,
             self.btn_nav_records: self.tab_records,
-            self.btn_nav_triangulation: self.tab_triangulation,
+            # self.btn_nav_triangulation: self.tab_triangulation,
             self.btn_nav_receive_copies: self.tab_receive_copies,
             self.btn_nav_papers: self.tab_papers,
             self.btn_nav_bc: self.tab_bc,
@@ -1864,7 +1869,7 @@ class OSMScannerView(QWidget):
         self._nav_btn_icons = {
             self.btn_nav_config: SVG_DASHBOARD,
             self.btn_nav_records: SVG_AUDIT,
-            self.btn_nav_triangulation: SVG_SHIELD_CHECK,
+            # self.btn_nav_triangulation: SVG_SHIELD_CHECK,
             self.btn_nav_receive_copies: SVG_BOOKLET,
             self.btn_nav_papers: SVG_FILE_CODE,
             self.btn_nav_bc: SVG_BARCODE,
@@ -1930,6 +1935,9 @@ class OSMScannerView(QWidget):
                 self.stack_pages.addWidget(db_sync_widget)
             if hasattr(self, "_nav_btn_map") and hasattr(self, "btn_nav_db_sync"):
                 self._nav_btn_map[self.btn_nav_db_sync] = db_sync_widget
+            if hasattr(db_sync_widget, "output_drive_changed") and not getattr(db_sync_widget, "_osm_output_drive_wired", False):
+                db_sync_widget.output_drive_changed.connect(lambda _drv: self.refresh_output_drive_from_config())
+                db_sync_widget._osm_output_drive_wired = True
 
         if profile_widget:
             self.tab_profile = profile_widget
@@ -1980,9 +1988,9 @@ class OSMScannerView(QWidget):
         if page_widget == getattr(self, "tab_records", None):
             return auth_manager.has_any_permission("VIEW_REPORTS", "EXPORT_REPORTS", "READ_SCRIPT")
 
-        # Triangulation Audit
-        if page_widget == getattr(self, "tab_triangulation", None):
-            return auth_manager.has_any_permission("VIEW_REPORTS", "EXPORT_REPORTS", "READ_SCRIPT", "READ_PROJECT", "CREATE_PROJECT", "UPDATE_PROJECT")
+        # Triangulation Audit (commented out for now)
+        # if page_widget == getattr(self, "tab_triangulation", None):
+        #     return auth_manager.has_any_permission("VIEW_REPORTS", "EXPORT_REPORTS", "READ_SCRIPT", "READ_PROJECT", "CREATE_PROJECT", "UPDATE_PROJECT")
 
         # Receive Copies & Auto-Bundle Creation
         if page_widget == getattr(self, "tab_receive_copies", None):
@@ -2101,8 +2109,8 @@ class OSMScannerView(QWidget):
         elif hasattr(self, "tab_papers") and widget == self.tab_papers:
             if hasattr(self, "service_papers"):
                 self.service_papers.refresh()
-        elif hasattr(self, "tab_triangulation") and widget == self.tab_triangulation:
-            self._refresh_triangulation_data()
+        # elif getattr(self, "tab_triangulation", None) is not None and widget == self.tab_triangulation:
+        #     self._refresh_triangulation_data()
         elif hasattr(self, "tab_receive_copies") and widget == self.tab_receive_copies:
             self._refresh_receive_copies_page()
 
@@ -2354,19 +2362,19 @@ class OSMScannerView(QWidget):
 
         # Projects Overview Table with Web-style Pagination & Sorting
         self.table_projects = QTableWidget()
-        self.table_projects.setColumnCount(8)
+        self.table_projects.setColumnCount(7)
         self.table_projects.setHorizontalHeaderLabels([
-            "S.No.", "Project Name", "Paper Code", "Template", "Barcode Stamp Rule", "Output Directory", "Status", "Actions"
+            "S.No.", "Project Name", "Paper Code", "Template", "Unique Code Rule", "Status", "Actions"
         ])
         self.table_projects.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table_projects.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
         self.table_projects.setColumnWidth(0, 65)
         self.table_projects.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.table_projects.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.table_projects.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.Interactive)
-        self.table_projects.setColumnWidth(6, 110)
-        self.table_projects.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.Fixed)
-        self.table_projects.setColumnWidth(7, 95)
+        self.table_projects.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Interactive)
+        self.table_projects.setColumnWidth(5, 110)
+        self.table_projects.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.Fixed)
+        self.table_projects.setColumnWidth(6, 95)
         self.table_projects.verticalHeader().setVisible(False)
         self.table_projects.setAlternatingRowColors(True)
         self.table_projects.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -2451,17 +2459,17 @@ class OSMScannerView(QWidget):
         card_settings_layout.setContentsMargins(16, 20, 16, 16)
         card_settings_layout.setSpacing(14)
 
-        # Barcode Dropdown + Incorporator Setup (Requirement 2 & 3)
+        # Unique Code Dropdown + Setup
         bc_row = QHBoxLayout()
         self.combo_barcode = QComboBox()
         self.combo_barcode.setMinimumWidth(340)
-        self.btn_add_barcode = QPushButton("Setup Barcode Rule")
+        self.btn_add_barcode = QPushButton("Setup Unique Code Rule")
         self.btn_add_barcode.setObjectName("accentButton")
         self.btn_add_barcode.clicked.connect(self._open_barcode_editor_dialog)
         bc_row.addWidget(self.combo_barcode)
         bc_row.addWidget(self.btn_add_barcode)
         bc_row.addStretch()
-        card_settings_layout.addRow("Barcode Stamp Rule (2):*", bc_row)
+        card_settings_layout.addRow("Unique Code Rule (2):*", bc_row)
 
 
         # Paper Code Dropdown (Requirement 3)
@@ -2517,28 +2525,17 @@ class OSMScannerView(QWidget):
         self.spin_config_brightness.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.spin_config_brightness.setFixedSize(76, 32)
 
-        # Input Folder (Requirement 3)
-        in_row = QHBoxLayout()
+        # Input Folder, Output Folder & Scan Save Location kept as internal backing state (not shown in Project Configuration UI)
         default_in = os.path.join(os.path.expanduser("~"), "Documents", "CzurDoc", "sources").replace("\\", "/")
         self.txt_config_input_folder = QLineEdit(default_in)
         self.btn_browse_config_in = QPushButton("Browse")
         self.btn_browse_config_in.clicked.connect(lambda: self._browse_folder(self.txt_config_input_folder))
-        in_row.addWidget(self.txt_config_input_folder)
-        in_row.addWidget(self.btn_browse_config_in)
-        card_settings_layout.addRow("Input Folder (3):*", in_row)
 
-        # Output Folder (Requirement 3 & 4)
-        out_row = QHBoxLayout()
         default_out = f"{self._get_configured_output_drive()}/1/1/copies"
         self.txt_config_output_folder = QLineEdit(default_out)
         self.btn_browse_config_out = QPushButton("Browse")
         self.btn_browse_config_out.clicked.connect(lambda: self._browse_folder(self.txt_config_output_folder))
-        out_row.addWidget(self.txt_config_output_folder)
-        out_row.addWidget(self.btn_browse_config_out)
-        card_settings_layout.addRow("Output Folder (3, 4):*", out_row)
 
-        # Scan Save Location (Raw & Processed Scans Workspace)
-        scan_save_row = QHBoxLayout()
         default_scan_ws = getattr(self.doc_manager, "workspace_dir", "") if hasattr(self, "doc_manager") and self.doc_manager else ""
         self.txt_config_scan_save_folder = QLineEdit(default_scan_ws)
         self.txt_config_scan_save_folder.setReadOnly(True)
@@ -2551,11 +2548,6 @@ class OSMScannerView(QWidget):
         self.btn_open_scan_save_folder = QPushButton("Open")
         self.btn_open_scan_save_folder.setToolTip("Open scan save folder in File Explorer")
         self.btn_open_scan_save_folder.clicked.connect(self._open_scan_save_folder)
-
-        scan_save_row.addWidget(self.txt_config_scan_save_folder)
-        scan_save_row.addWidget(self.btn_change_scan_save_folder)
-        scan_save_row.addWidget(self.btn_open_scan_save_folder)
-        card_settings_layout.addRow("Scan Save Location:*", scan_save_row)
 
         # Sequence OCR, manual correction, page layout & banner kept as internal backing state (not shown in Project Configuration UI)
         self.combo_ocr_system = QComboBox()
@@ -2585,11 +2577,6 @@ class OSMScannerView(QWidget):
         self.chk_auto_split_facing.setChecked(True)
         self.chk_first_spread_cover = QCheckBox("First Opening: Inside Cover on Left (No #) + Page 1 on Right")
         self.chk_first_spread_cover.setChecked(True)
-
-        # Required fields hint
-        lbl_required = QLabel("* Required fields")
-        lbl_required.setObjectName("subtleLabel")
-        card_settings_layout.addRow("", lbl_required)
 
         layout.addWidget(card_settings)
 
@@ -2627,21 +2614,13 @@ class OSMScannerView(QWidget):
         self.btn_save_config.setObjectName("infoButton")
         self.btn_save_config.clicked.connect(self._save_project_configuration)
 
-        self.btn_start_project_scan = QPushButton("Start Scanning (PDF On-The-Go)")
-        self.btn_start_project_scan.setObjectName("primaryButton")
-        self.btn_start_project_scan.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_start_project_scan.setToolTip("Save configuration and start scanning immediately, creating PDF on the go")
-        self.btn_start_project_scan.clicked.connect(self._on_start_scanning_from_config)
-
-        self.btn_gen_pdf_direct = QPushButton("Create PDF & Save in Output Folder")
-        self.btn_gen_pdf_direct.setObjectName("accentButton")
-        self.btn_gen_pdf_direct.clicked.connect(self._generate_pdf_direct)
+        # Hidden backing widget kept for DirectPDFWorker compatibility; removed from Project Configuration UI
+        self.btn_gen_pdf_direct = QPushButton("Create PDF & Save in Output Folder", container)
+        self.btn_gen_pdf_direct.setVisible(False)
 
         btn_bar.addWidget(btn_back_bottom)
         btn_bar.addStretch()
         btn_bar.addWidget(self.btn_save_config)
-        btn_bar.addWidget(self.btn_start_project_scan)
-        btn_bar.addWidget(self.btn_gen_pdf_direct)
         layout.addLayout(btn_bar)
 
         layout.addStretch()
@@ -3108,8 +3087,9 @@ class OSMScannerView(QWidget):
         self.btn_compile_live.setObjectName("primaryButton")
         self.btn_compile_live.setFixedHeight(32)
         self.btn_compile_live.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_compile_live.setToolTip("Finalize, stamp barcode and save the current booklet PDF")
+        self.btn_compile_live.setToolTip("Finalize, stamp Unique Code and save the current booklet PDF")
         self.btn_compile_live.clicked.connect(self._compile_live_booklet)
+        self.btn_compile_live.setEnabled(False)
         ic_layout.addWidget(self.btn_compile_live)
 
         self.btn_clear_live = QPushButton("Reset Booklet")
@@ -3173,7 +3153,7 @@ class OSMScannerView(QWidget):
         search_row.setSpacing(8)
 
         self.txt_search_records = QLineEdit()
-        self.txt_search_records.setPlaceholderText("Search by Generated Barcode, PDF Name, or Inbuilt Barcode...")
+        self.txt_search_records.setPlaceholderText("Search by Unique Code, PDF Name, or Inbuilt Code...")
         self.txt_search_records.setMinimumWidth(220)
         self.txt_search_records.setMaximumWidth(360)
         self.txt_search_records.setFixedHeight(34)
@@ -3203,14 +3183,6 @@ class OSMScannerView(QWidget):
         btn_sync.clicked.connect(self._open_sync_dialog)
         search_row.addWidget(btn_sync)
 
-        btn_open = QPushButton("Preview PDF")
-        btn_open.setIcon(get_svg_icon(SVG_AUDIT, "#ffffff", 14))
-        btn_open.setObjectName("primaryButton")
-        btn_open.setFixedHeight(34)
-        btn_open.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_open.clicked.connect(lambda: self._open_selected_pdf(from_double_click=False))
-        search_row.addWidget(btn_open)
-
         layout.addWidget(search_widget)
 
         # Windows Explorer-style Horizontal Split: Table (Left) + Inline PDF Preview Pane (Right Half)
@@ -3235,17 +3207,17 @@ class OSMScannerView(QWidget):
         left_layout.setSpacing(0)
 
         self.table_records = QTableWidget()
-        self.table_records.setColumnCount(8)
+        self.table_records.setColumnCount(7)
         self.table_records.setHorizontalHeaderLabels([
-            "S.No.", "PDF Name", "Generated Barcode", "Inbuilt Barcode",
-            "Bundle No", "User ID", "Pages", "Server Sync"
+            "S.No.", "PDF Name", "Unique Code", "Inbuilt Barcode",
+            "Bundle No", "Pages", "Server Sync"
         ])
         self.table_records.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table_records.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         self.table_records.setColumnWidth(0, 48)
         self.table_records.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
         self.table_records.setColumnWidth(3, 110)
-        for col_idx in (4, 5, 6, 7):
+        for col_idx in (4, 5, 6):
             self.table_records.horizontalHeader().setSectionResizeMode(col_idx, QHeaderView.ResizeMode.ResizeToContents)
         self.table_records.verticalHeader().setVisible(False)
         self.table_records.setAlternatingRowColors(True)
@@ -3422,7 +3394,7 @@ class OSMScannerView(QWidget):
         bc_layout.setContentsMargins(14, 14, 14, 14)
         bc_layout.setSpacing(10)
 
-        top_bar_bc = self._create_page_top_bar("Masters / <b>Barcode Rules & Specifications</b>")
+        top_bar_bc = self._create_page_top_bar("Masters / <b>Unique Code Rules & Specifications</b>")
         bc_layout.addWidget(top_bar_bc)
 
         bc_toolbar_widget = QWidget()
@@ -3432,7 +3404,7 @@ class OSMScannerView(QWidget):
         bc_toolbar.setSpacing(10)
 
         self.txt_search_barcodes = QLineEdit()
-        self.txt_search_barcodes.setPlaceholderText("Filter barcode rules...")
+        self.txt_search_barcodes.setPlaceholderText("Filter unique code rules...")
         self.txt_search_barcodes.setFixedWidth(340)
         self.txt_search_barcodes.setFixedHeight(34)
         self.txt_search_barcodes.setStyleSheet("""
@@ -3453,7 +3425,7 @@ class OSMScannerView(QWidget):
 
         bc_toolbar.addStretch(1)
 
-        btn_new_bc = QPushButton("Setup Barcode Rule")
+        btn_new_bc = QPushButton("Setup Unique Code Rule")
         btn_new_bc.setIcon(get_svg_icon(SVG_PLUS, "#ffffff", 14))
         btn_new_bc.setObjectName("primaryButton")
         btn_new_bc.setFixedHeight(34)
@@ -3465,15 +3437,15 @@ class OSMScannerView(QWidget):
         bc_layout.addSpacing(10)
 
         self.table_barcodes = QTableWidget()
-        self.table_barcodes.setColumnCount(6)
+        self.table_barcodes.setColumnCount(5)
         self.table_barcodes.setHorizontalHeaderLabels([
-            "S.No.", "Barcode Identifier", "Symbology", "Format / Structure", "Stamp Position", "Status"
+            "S.No.", "Unique Code Rule Name", "Format / Structure", "First-Page Position", "Status"
         ])
         self.table_barcodes.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table_barcodes.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
         self.table_barcodes.setColumnWidth(0, 65)
-        self.table_barcodes.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Interactive)
-        self.table_barcodes.setColumnWidth(5, 110)
+        self.table_barcodes.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Interactive)
+        self.table_barcodes.setColumnWidth(4, 110)
         self.table_barcodes.verticalHeader().setVisible(False)
         self.table_barcodes.setAlternatingRowColors(True)
         self.table_barcodes.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -3933,11 +3905,9 @@ class OSMScannerView(QWidget):
         # KPI Cards Row
         kpi_row = QHBoxLayout()
         kpi_row.setSpacing(12)
-        self.card_rc_receipts = self._create_tri_metric_card("RC_Receipts", "0", "#0f766e", "Receipts Logged")
         self.card_rc_copies = self._create_tri_metric_card("RC_Copies", "0", "#2563eb", "Copies Received")
         self.card_rc_bundles = self._create_tri_metric_card("RC_Bundles", "0", "#7c3aed", "Bundles Created")
         self.card_rc_pending = self._create_tri_metric_card("RC_Pending", "0", "#d97706", "Pending Bundles")
-        kpi_row.addWidget(self.card_rc_receipts)
         kpi_row.addWidget(self.card_rc_copies)
         kpi_row.addWidget(self.card_rc_bundles)
         kpi_row.addWidget(self.card_rc_pending)
@@ -3980,9 +3950,9 @@ class OSMScannerView(QWidget):
         grid.addWidget(self.combo_rc_paper, 0, 3)
 
         grid.addWidget(QLabel("<b>Copies Received:*</b>"), 0, 4)
-        self.spin_rc_copies = QSpinBox()
-        self.spin_rc_copies.setRange(1, 1000000)
-        self.spin_rc_copies.setValue(230)
+        self.spin_rc_copies = BlankZeroSpinBox()
+        self.spin_rc_copies.setRange(0, 1000000)
+        self.spin_rc_copies.setValue(0)
         self.spin_rc_copies.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.spin_rc_copies.setMinimumWidth(120)
         self.spin_rc_copies.setFixedHeight(34)
@@ -3990,29 +3960,17 @@ class OSMScannerView(QWidget):
         self.spin_rc_copies.valueChanged.connect(self._update_rc_split_preview)
         grid.addWidget(self.spin_rc_copies, 0, 5)
 
-        self.chk_rc_create_bundles = QCheckBox("Create Bundles Automatically")
-        self.chk_rc_create_bundles.setChecked(True)
-        self.chk_rc_create_bundles.setStyleSheet("font-weight: 700; color: #0f172a;")
-        self.chk_rc_create_bundles.toggled.connect(self._on_rc_create_bundles_toggled)
-        grid.addWidget(self.chk_rc_create_bundles, 1, 0, 1, 2)
-
-        grid.addWidget(QLabel("<b>Bundle Quantity:*</b>"), 1, 2)
-        self.spin_rc_bundle_qty = QSpinBox()
-        self.spin_rc_bundle_qty.setRange(1, 100000)
-        self.spin_rc_bundle_qty.setValue(50)
+        grid.addWidget(QLabel("<b>Bundle Quantity:*</b>"), 1, 0)
+        self.spin_rc_bundle_qty = BlankZeroSpinBox()
+        self.spin_rc_bundle_qty.setRange(0, 100000)
+        self.spin_rc_bundle_qty.setValue(0)
         self.spin_rc_bundle_qty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.spin_rc_bundle_qty.setMinimumWidth(120)
         self.spin_rc_bundle_qty.setFixedHeight(34)
         self.spin_rc_bundle_qty.setStyleSheet(spin_style)
         self.spin_rc_bundle_qty.setToolTip("Number of copies per bundle (remainder forms the final bundle)")
         self.spin_rc_bundle_qty.valueChanged.connect(self._update_rc_split_preview)
-        grid.addWidget(self.spin_rc_bundle_qty, 1, 3)
-
-        grid.addWidget(QLabel("<b>Remarks / Ref:</b>"), 1, 4)
-        self.txt_rc_remarks = QLineEdit()
-        self.txt_rc_remarks.setMinimumHeight(34)
-        self.txt_rc_remarks.setPlaceholderText("Optional challan / parcel note...")
-        grid.addWidget(self.txt_rc_remarks, 1, 5)
+        grid.addWidget(self.spin_rc_bundle_qty, 1, 1)
 
         grid.setColumnStretch(1, 2)
         grid.setColumnStretch(3, 2)
@@ -4059,7 +4017,7 @@ class OSMScannerView(QWidget):
         rec_toolbar = QHBoxLayout()
         rec_toolbar.setSpacing(8)
         self.txt_rc_search = QLineEdit()
-        self.txt_rc_search.setPlaceholderText("Filter by Paper Code, Project, or Remarks...")
+        self.txt_rc_search.setPlaceholderText("Filter by Paper Code or Project...")
         self.txt_rc_search.setFixedHeight(32)
         self.txt_rc_search.textChanged.connect(lambda: self._refresh_rc_receipts_table())
         rec_toolbar.addWidget(self.txt_rc_search, 1)
@@ -4067,13 +4025,13 @@ class OSMScannerView(QWidget):
         self.combo_rc_filter_project = QComboBox()
         self.combo_rc_filter_project.setFixedHeight(32)
         self.combo_rc_filter_project.setMinimumWidth(160)
-        self.combo_rc_filter_project.currentIndexChanged.connect(lambda: self._refresh_rc_receipts_table())
+        self.combo_rc_filter_project.currentIndexChanged.connect(self._on_rc_filter_project_changed)
         rec_toolbar.addWidget(self.combo_rc_filter_project)
         rec_layout.addLayout(rec_toolbar)
 
-        self.table_rc_receipts = QTableWidget(0, 8)
+        self.table_rc_receipts = QTableWidget(0, 7)
         self.table_rc_receipts.setHorizontalHeaderLabels([
-            "ID", "Project", "Paper Code", "Copies", "Bundle Qty", "Bundles", "Remarks / Date", "Actions"
+            "S.No.", "Project", "Paper Code", "Copies", "Bundle Qty", "Bundles", "Date"
         ])
         rc_rec_hdr = self.table_rc_receipts.horizontalHeader()
         rc_rec_hdr.setMinimumSectionSize(50)
@@ -4096,17 +4054,48 @@ class OSMScannerView(QWidget):
         bun_layout.setContentsMargins(10, 14, 10, 10)
         bun_layout.setSpacing(8)
 
-        bun_toolbar = QHBoxLayout()
+        bun_toolbar = QVBoxLayout()
+        bun_toolbar.setSpacing(6)
         self.lbl_rc_bundles_title = QLabel("Showing all created bundles")
         self.lbl_rc_bundles_title.setStyleSheet("color: #475569; font-weight: 600; font-size: 12px;")
-        bun_toolbar.addWidget(self.lbl_rc_bundles_title, 1)
+        bun_toolbar.addWidget(self.lbl_rc_bundles_title)
+
+        bun_btn_row = QHBoxLayout()
+        bun_btn_row.setSpacing(6)
+        self.btn_rc_export_pdf = QPushButton("Download PDF")
+        self.btn_rc_export_pdf.setFixedHeight(28)
+        self.btn_rc_export_pdf.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_rc_export_pdf.setToolTip("Download displayed / selected project bundle list as PDF")
+        self.btn_rc_export_pdf.setStyleSheet(
+            "QPushButton { background-color: #f0fdfa; color: #0f766e; border: 1px solid #99f6e4; "
+            "border-radius: 5px; font-weight: 700; font-size: 11.5px; padding: 0 10px; }"
+            "QPushButton:hover { background-color: #ccfbf1; }"
+        )
+        self.btn_rc_export_pdf.clicked.connect(self._export_bundles_to_pdf)
+        bun_btn_row.addWidget(self.btn_rc_export_pdf)
+
+        self.btn_rc_export_excel = QPushButton("Download Excel")
+        self.btn_rc_export_excel.setFixedHeight(28)
+        self.btn_rc_export_excel.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_rc_export_excel.setToolTip("Download displayed / selected project bundle list as Excel (.xlsx)")
+        self.btn_rc_export_excel.setStyleSheet(
+            "QPushButton { background-color: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; "
+            "border-radius: 5px; font-weight: 700; font-size: 11.5px; padding: 0 10px; }"
+            "QPushButton:hover { background-color: #d1fae5; }"
+        )
+        self.btn_rc_export_excel.clicked.connect(self._export_bundles_to_excel)
+        bun_btn_row.addWidget(self.btn_rc_export_excel)
+
+        bun_btn_row.addStretch(1)
 
         self.btn_rc_show_all_bundles = QPushButton("Show All Bundles")
         self.btn_rc_show_all_bundles.setFixedHeight(28)
         self.btn_rc_show_all_bundles.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_rc_show_all_bundles.clicked.connect(lambda: self._refresh_rc_bundles_table(receipt_id=None))
-        bun_toolbar.addWidget(self.btn_rc_show_all_bundles)
+        bun_btn_row.addWidget(self.btn_rc_show_all_bundles)
+        bun_toolbar.addLayout(bun_btn_row)
         bun_layout.addLayout(bun_toolbar)
+        self._current_rc_bundles: List[Dict[str, Any]] = []
 
         self.table_rc_bundles = QTableWidget(0, 5)
         self.table_rc_bundles.setHorizontalHeaderLabels([
@@ -4131,11 +4120,6 @@ class OSMScannerView(QWidget):
         self._rc_selected_receipt_id: Optional[int] = None
         self._update_rc_split_preview()
 
-    def _on_rc_create_bundles_toggled(self, checked: bool):
-        self.spin_rc_bundle_qty.setEnabled(checked)
-        self.btn_rc_save.setText("  Receive Copies && Create Bundles" if checked else "  Receive Copies (No Bundles)")
-        self._update_rc_split_preview()
-
     def _on_rc_project_changed(self):
         if not hasattr(self, "combo_rc_project") or not hasattr(self, "combo_rc_paper"):
             return
@@ -4151,6 +4135,7 @@ class OSMScannerView(QWidget):
 
         self.combo_rc_paper.blockSignals(True)
         self.combo_rc_paper.clear()
+        self.combo_rc_paper.addItem("-- Select Paper Code --", None)
         for pp in papers:
             if not isinstance(pp, dict):
                 continue
@@ -4167,22 +4152,43 @@ class OSMScannerView(QWidget):
                     "paper_name": name,
                 },
             )
-        if self.combo_rc_paper.count() == 0 and self.combo_rc_project.count() > 0:
-            self.combo_rc_paper.addItem("(No Paper Codes mapped to this project)", None)
+        if proj_id and self.combo_rc_paper.count() == 1:
+            self.combo_rc_paper.setItemText(0, "(No Paper Codes mapped to this project)")
         self.combo_rc_paper.blockSignals(False)
         self._update_rc_split_preview()
 
     def _update_rc_split_preview(self):
         if not hasattr(self, "lbl_rc_split_preview"):
             return
+        ok_style = (
+            "background-color: #f0fdf4; color: #0f766e; border: 1px solid #99f6e4; "
+            "border-radius: 6px; padding: 8px 12px; font-weight: 700; font-size: 12px;"
+        )
+        warn_style = (
+            "background-color: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; "
+            "border-radius: 6px; padding: 8px 12px; font-weight: 700; font-size: 12px;"
+        )
         total = self.spin_rc_copies.value()
-        if not self.chk_rc_create_bundles.isChecked():
+        if total <= 0:
+            self.lbl_rc_split_preview.setStyleSheet(ok_style)
             self.lbl_rc_split_preview.setText(
-                f"Stock Only: {total} copies will be logged without auto-creating bundles (you can generate bundles later)."
+                "Select Project, Paper Code, Copies Received, and Bundle Quantity to create bundles."
             )
             return
 
-        qty = max(1, self.spin_rc_bundle_qty.value())
+        qty = self.spin_rc_bundle_qty.value()
+        if qty <= 0:
+            self.lbl_rc_split_preview.setStyleSheet(ok_style)
+            self.lbl_rc_split_preview.setText(
+                f"Enter Bundle Quantity (copies per bundle) to split {total} copies."
+            )
+            return
+        if total < qty:
+            self.lbl_rc_split_preview.setStyleSheet(warn_style)
+            self.lbl_rc_split_preview.setText(
+                f"Invalid: Copies Received ({total}) must be greater than or equal to Bundle Quantity ({qty})."
+            )
+            return
         full_count, remainder = divmod(total, qty)
         total_bundles = full_count + (1 if remainder > 0 else 0)
         parts = []
@@ -4191,9 +4197,22 @@ class OSMScannerView(QWidget):
         if remainder > 0:
             parts.append(f"1 bundle x {remainder} copies")
         breakdown = " + ".join(parts)
+        self.lbl_rc_split_preview.setStyleSheet(ok_style)
         self.lbl_rc_split_preview.setText(
             f"Bundle Plan: {breakdown} = {total_bundles} total bundle(s) ({total} copies)"
         )
+
+    def _reset_receive_copies_form(self):
+        if hasattr(self, "combo_rc_project"):
+            self.combo_rc_project.blockSignals(True)
+            self.combo_rc_project.setCurrentIndex(0)
+            self.combo_rc_project.blockSignals(False)
+            self._on_rc_project_changed()
+        if hasattr(self, "spin_rc_copies"):
+            self.spin_rc_copies.setValue(0)
+        if hasattr(self, "spin_rc_bundle_qty"):
+            self.spin_rc_bundle_qty.setValue(0)
+        self._update_rc_split_preview()
 
     def _save_receive_copies(self):
         proj_id = self.combo_rc_project.currentData()
@@ -4206,9 +4225,22 @@ class OSMScannerView(QWidget):
             return
 
         copies = self.spin_rc_copies.value()
-        create_bundles = self.chk_rc_create_bundles.isChecked()
-        bundle_qty = self.spin_rc_bundle_qty.value() if create_bundles else None
-        remarks = self.txt_rc_remarks.text().strip()
+        if copies <= 0:
+            QMessageBox.warning(self, "Validation", "Please enter Copies Received (greater than 0).")
+            return
+        create_bundles = True
+        bundle_qty = self.spin_rc_bundle_qty.value()
+        if not bundle_qty or bundle_qty <= 0:
+            QMessageBox.warning(self, "Validation", "Please enter Bundle Quantity (greater than 0).")
+            return
+        if copies < bundle_qty:
+            QMessageBox.warning(
+                self,
+                "Validation",
+                "Copies Received must be greater than or equal to Bundle Quantity.",
+            )
+            self.spin_rc_copies.setFocus()
+            return
         user_id = self._get_active_user_id()
 
         try:
@@ -4222,22 +4254,27 @@ class OSMScannerView(QWidget):
                 paper_id=pp_data.get("paper_id"),
                 paper_name=pp_data.get("paper_name", ""),
                 user_id=user_id,
-                remarks=remarks,
+                remarks="",
             )
-            self.txt_rc_remarks.clear()
             self._rc_selected_receipt_id = result["receipt_id"]
             self._refresh_receive_copies_page(selected_receipt_id=result["receipt_id"])
+            self._reset_receive_copies_form()
+            added_note = (
+                f"Added {copies} copies (Updated total: {result['copies_received']})"
+                if result.get("merged")
+                else f"Recorded {copies} copies"
+            )
             if create_bundles:
                 QMessageBox.information(
                     self,
                     "Copies Received & Bundles Created",
-                    f"Recorded {copies} copies for {pp_data['paper_code']} and auto-created {result['bundle_count']} bundle(s)."
+                    f"{added_note} for {pp_data['paper_code']} and auto-created {result['bundle_count']} bundle(s)."
                 )
             else:
                 QMessageBox.information(
                     self,
                     "Copies Received",
-                    f"Recorded {copies} copies for {pp_data['paper_code']} (Receipt ID: {result['receipt_id']})."
+                    f"{added_note} for {pp_data['paper_code']}."
                 )
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to save received copies: {e}")
@@ -4253,16 +4290,13 @@ class OSMScannerView(QWidget):
         except Exception:
             projects = []
 
-        prev_proj = self.combo_rc_project.currentData() or self._get_current_project_id()
         self.combo_rc_project.blockSignals(True)
         self.combo_rc_project.clear()
+        self.combo_rc_project.addItem("-- Select Project --", None)
         for p in projects:
             if isinstance(p, dict) and p.get("ProjectName"):
                 self.combo_rc_project.addItem(str(p["ProjectName"]), p.get("ProjectId"))
-        if prev_proj is not None:
-            idx = self.combo_rc_project.findData(prev_proj)
-            if idx >= 0:
-                self.combo_rc_project.setCurrentIndex(idx)
+        self.combo_rc_project.setCurrentIndex(0)
         self.combo_rc_project.blockSignals(False)
         self._on_rc_project_changed()
 
@@ -4284,13 +4318,11 @@ class OSMScannerView(QWidget):
         self._refresh_rc_bundles_table(receipt_id=target_rid)
 
     def _update_rc_kpis(self, receipts: List[Dict[str, Any]], all_bundles: List[Dict[str, Any]]):
-        total_receipts = len(receipts)
         total_copies = sum(int(r.get("copies_received") or 0) for r in receipts)
         total_bundles = len(all_bundles)
         pending_bundles = sum(1 for b in all_bundles if str(b.get("status") or "PENDING").upper() == "PENDING")
 
         for card, key, val in [
-            (getattr(self, "card_rc_receipts", None), "val_rc_receipts", str(total_receipts)),
             (getattr(self, "card_rc_copies", None), "val_rc_copies", f"{total_copies:,}"),
             (getattr(self, "card_rc_bundles", None), "val_rc_bundles", str(total_bundles)),
             (getattr(self, "card_rc_pending", None), "val_rc_pending", str(pending_bundles)),
@@ -4314,9 +4346,10 @@ class OSMScannerView(QWidget):
         for row_idx, r in enumerate(receipts):
             self.table_rc_receipts.insertRow(row_idx)
             rid = int(r["id"])
-            item_id = QTableWidgetItem(str(rid))
-            item_id.setData(Qt.ItemDataRole.UserRole, rid)
-            self.table_rc_receipts.setItem(row_idx, 0, item_id)
+            item_sno = QTableWidgetItem(str(row_idx + 1))
+            item_sno.setData(Qt.ItemDataRole.UserRole, rid)
+            item_sno.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.table_rc_receipts.setItem(row_idx, 0, item_sno)
             proj_label = str(r.get("ProjectName") or f"Project #{r.get('project_id')}")
             item_proj = QTableWidgetItem(proj_label)
             item_proj.setToolTip(proj_label)
@@ -4338,38 +4371,9 @@ class OSMScannerView(QWidget):
                 self.table_rc_receipts.setItem(row_idx, col_num, it_n)
 
             rec_time = str(r.get("received_at") or "")[:16]
-            rem = str(r.get("remarks") or "").strip()
-            rem_text = f"{rem} | {rec_time}" if rem else rec_time
-            item_rem = QTableWidgetItem(rem_text)
-            item_rem.setToolTip(rem_text)
+            item_rem = QTableWidgetItem(rec_time)
+            item_rem.setToolTip(rec_time)
             self.table_rc_receipts.setItem(row_idx, 6, item_rem)
-
-            act_widget = QWidget()
-            act_layout = QHBoxLayout(act_widget)
-            act_layout.setContentsMargins(4, 2, 4, 2)
-            act_layout.setSpacing(6)
-
-            if int(r.get("bundles_created") or 0) == 0:
-                btn_gen = QPushButton("Make Bundles")
-                btn_gen.setFixedHeight(26)
-                btn_gen.setStyleSheet(
-                    "QPushButton { background-color: #0f766e; color: white; border: none; border-radius: 4px; "
-                    "padding: 2px 8px; font-size: 11px; font-weight: 700; }"
-                )
-                btn_gen.setCursor(Qt.CursorShape.PointingHandCursor)
-                btn_gen.clicked.connect(lambda _c=False, rec_id=rid, copies=int(r.get("copies_received") or 0): self._create_bundles_for_existing_receipt(rec_id, copies))
-                act_layout.addWidget(btn_gen)
-
-            btn_del = QPushButton()
-            btn_del.setIcon(get_svg_icon(SVG_TRASH, "#e11d48", 14))
-            btn_del.setFixedSize(26, 26)
-            btn_del.setToolTip("Delete Receipt & Associated Bundles")
-            btn_del.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_del.setStyleSheet("QPushButton { border: 1px solid #fecdd3; border-radius: 4px; background: #fff1f2; }")
-            btn_del.clicked.connect(lambda _c=False, rec_id=rid: self._delete_copy_receipt(rec_id))
-            act_layout.addWidget(btn_del)
-            act_layout.addStretch()
-            self.table_rc_receipts.setCellWidget(row_idx, 7, act_widget)
         self.table_rc_receipts.blockSignals(False)
 
     def _on_rc_receipt_selected(self):
@@ -4383,16 +4387,24 @@ class OSMScannerView(QWidget):
             self._rc_selected_receipt_id = int(rid)
             self._refresh_rc_bundles_table(receipt_id=int(rid))
 
+    def _on_rc_filter_project_changed(self):
+        self._refresh_rc_receipts_table()
+        self._refresh_rc_bundles_table(receipt_id=None)
+
     def _refresh_rc_bundles_table(self, receipt_id: Optional[int] = None):
         if not hasattr(self, "table_rc_bundles"):
             return
         self._rc_selected_receipt_id = receipt_id
         proj_filter = self.combo_rc_filter_project.currentData() if (receipt_id is None and hasattr(self, "combo_rc_filter_project")) else None
-        bundles = self.db.get_copy_bundles(receipt_id=receipt_id, project_id=proj_filter)
+        bundles = self.db.get_copy_bundles(receipt_id=receipt_id, project_id=proj_filter) or []
+        self._current_rc_bundles = list(bundles)
 
         if hasattr(self, "lbl_rc_bundles_title"):
             if receipt_id is not None:
                 self.lbl_rc_bundles_title.setText(f"Showing {len(bundles)} bundle(s) for Receipt #{receipt_id}")
+            elif proj_filter is not None and hasattr(self, "combo_rc_filter_project"):
+                proj_nm = self.combo_rc_filter_project.currentText().strip()
+                self.lbl_rc_bundles_title.setText(f"Showing {len(bundles)} bundle(s) for {proj_nm}")
             else:
                 self.lbl_rc_bundles_title.setText(f"Showing all {len(bundles)} created bundle(s)")
 
@@ -4418,14 +4430,249 @@ class OSMScannerView(QWidget):
             item_st.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table_rc_bundles.setItem(row_idx, 4, item_st)
 
+    def _get_exportable_bundle_list(self) -> Tuple[List[Dict[str, Any]], str, str]:
+        """Returns (bundles, scope_title, filename_slug) for the currently selected project or receipt."""
+        rec_id = getattr(self, "_rc_selected_receipt_id", None)
+        proj_filter = (
+            self.combo_rc_filter_project.currentData()
+            if (rec_id is None and hasattr(self, "combo_rc_filter_project"))
+            else None
+        )
+        bundles = getattr(self, "_current_rc_bundles", None)
+        if not isinstance(bundles, list):
+            bundles = self.db.get_copy_bundles(receipt_id=rec_id, project_id=proj_filter) or []
+
+        if rec_id is not None:
+            proj_part = str(bundles[0].get("ProjectName") or f"Receipt_{rec_id}") if bundles else f"Receipt_{rec_id}"
+            pc_part = str(bundles[0].get("paper_code") or "") if bundles else ""
+            scope_title = f"Receipt #{rec_id} — {proj_part}" + (f" ({pc_part})" if pc_part else "")
+            slug = re.sub(r"[^A-Za-z0-9_-]+", "_", f"{proj_part}_{pc_part}_Receipt_{rec_id}").strip("_")
+        elif proj_filter is not None and hasattr(self, "combo_rc_filter_project"):
+            proj_nm = self.combo_rc_filter_project.currentText().strip() or f"Project_{proj_filter}"
+            scope_title = f"Project: {proj_nm}"
+            slug = re.sub(r"[^A-Za-z0-9_-]+", "_", proj_nm).strip("_")
+        else:
+            scope_title = "All Projects"
+            slug = "All_Projects"
+
+        return list(bundles), scope_title, (slug or "Bundles")
+
+    @staticmethod
+    def _write_bundles_excel(out_path: str, bundles: List[Dict[str, Any]], scope_label: str) -> None:
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+        from openpyxl.utils import get_column_letter
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Bundle List"
+
+        thin = Side(border_style="thin", color="CBD5E1")
+        border = Border(left=thin, right=thin, top=thin, bottom=thin)
+        hdr_fill = PatternFill(start_color="0F766E", end_color="0F766E", fill_type="solid")
+        alt_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+        tot_fill = PatternFill(start_color="F0FDFA", end_color="F0FDFA", fill_type="solid")
+
+        ws.merge_cells("A1:G1")
+        ws["A1"] = f"OSM Scanner Studio — Bundle List ({scope_label})"
+        ws["A1"].font = Font(name="Segoe UI", size=13, bold=True, color="0F172A")
+        ws["A1"].alignment = Alignment(horizontal="left", vertical="center")
+        ws.row_dimensions[1].height = 24
+
+        total_copies = sum(int(b.get("copies_count") or 0) for b in bundles)
+        ws.merge_cells("A2:G2")
+        ws["A2"] = (
+            f"Generated: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}  |  "
+            f"Total Bundles: {len(bundles)}  |  Total Copies: {total_copies}"
+        )
+        ws["A2"].font = Font(name="Segoe UI", size=10, color="475569")
+        ws.row_dimensions[2].height = 18
+
+        headers = ["S.No.", "Bundle No", "Project", "Paper Code", "Copies", "Status", "Created Date"]
+        header_row = 4
+        ws.row_dimensions[header_row].height = 22
+        for col_idx, h in enumerate(headers, start=1):
+            c = ws.cell(row=header_row, column=col_idx, value=h)
+            c.font = Font(name="Segoe UI", size=10, bold=True, color="FFFFFF")
+            c.fill = hdr_fill
+            c.alignment = Alignment(horizontal="center", vertical="center")
+            c.border = border
+
+        for idx, b in enumerate(bundles, start=1):
+            r_num = header_row + idx
+            proj_lbl = str(b.get("ProjectName") or f"Project #{b.get('project_id') or ''}")
+            created_str = str(b.get("created_at") or "")[:19]
+            row_vals = [
+                idx,
+                str(b.get("bundle_no") or ""),
+                proj_lbl,
+                str(b.get("paper_code") or ""),
+                int(b.get("copies_count") or 0),
+                str(b.get("status") or "PENDING"),
+                created_str,
+            ]
+            for col_idx, val in enumerate(row_vals, start=1):
+                c = ws.cell(row=r_num, column=col_idx, value=val)
+                c.font = Font(name="Segoe UI", size=10, color="0F172A")
+                c.border = border
+                if idx % 2 == 0:
+                    c.fill = alt_fill
+                horiz = "left" if col_idx in (3, 4) else "center"
+                c.alignment = Alignment(horizontal=horiz, vertical="center")
+
+        tot_row = header_row + len(bundles) + 1
+        ws.cell(row=tot_row, column=1, value="").border = border
+        ws.cell(row=tot_row, column=2, value="TOTAL").font = Font(name="Segoe UI", size=10, bold=True)
+        ws.cell(row=tot_row, column=2).alignment = Alignment(horizontal="center")
+        ws.cell(row=tot_row, column=3, value=f"{len(bundles)} Bundle(s)").font = Font(name="Segoe UI", size=10, bold=True)
+        ws.cell(row=tot_row, column=4, value="").border = border
+        ws.cell(row=tot_row, column=5, value=total_copies).font = Font(name="Segoe UI", size=10, bold=True)
+        ws.cell(row=tot_row, column=5).alignment = Alignment(horizontal="center")
+        for col_idx in range(1, 8):
+            cell_t = ws.cell(row=tot_row, column=col_idx)
+            cell_t.fill = tot_fill
+            cell_t.border = border
+
+        ws.freeze_panes = "A5"
+        col_widths = [8, 14, 28, 16, 12, 14, 22]
+        for col_idx, width in enumerate(col_widths, start=1):
+            ws.column_dimensions[get_column_letter(col_idx)].width = width
+
+        wb.save(out_path)
+
+    @staticmethod
+    def _write_bundles_pdf(out_path: str, bundles: List[Dict[str, Any]], scope_label: str) -> None:
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import getSampleStyleSheet
+        from reportlab.lib.units import mm
+        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+        doc = SimpleDocTemplate(
+            out_path,
+            pagesize=A4,
+            leftMargin=14 * mm,
+            rightMargin=14 * mm,
+            topMargin=14 * mm,
+            bottomMargin=14 * mm,
+            title=f"Bundle List - {scope_label}",
+        )
+        styles = getSampleStyleSheet()
+        total_copies = sum(int(b.get("copies_count") or 0) for b in bundles)
+
+        story = [
+            Paragraph(f"<b>OSM Scanner Studio — Bundle List</b> ({scope_label})", styles["Heading2"]),
+            Paragraph(
+                f"Generated: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')} &nbsp;|&nbsp; "
+                f"Total Bundles: <b>{len(bundles)}</b> &nbsp;|&nbsp; Total Copies: <b>{total_copies}</b>",
+                styles["Normal"],
+            ),
+            Spacer(1, 8),
+        ]
+
+        data = [["S.No.", "Bundle No", "Project", "Paper Code", "Copies", "Status", "Created Date"]]
+        for idx, b in enumerate(bundles, start=1):
+            proj_lbl = str(b.get("ProjectName") or f"Project #{b.get('project_id') or ''}")
+            data.append([
+                str(idx),
+                str(b.get("bundle_no") or ""),
+                proj_lbl,
+                str(b.get("paper_code") or ""),
+                str(b.get("copies_count") or 0),
+                str(b.get("status") or "PENDING"),
+                str(b.get("created_at") or "")[:19],
+            ])
+        data.append(["", "TOTAL", f"{len(bundles)} Bundle(s)", "", str(total_copies), "", ""])
+
+        col_widths = [14 * mm, 24 * mm, 46 * mm, 26 * mm, 18 * mm, 24 * mm, 30 * mm]
+        tbl = Table(data, colWidths=col_widths, repeatRows=1)
+        tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0f766e")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, 0), 9),
+            ("FONTSIZE", (0, 1), (-1, -1), 8.5),
+            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+            ("ALIGN", (2, 1), (3, -2), "LEFT"),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, colors.HexColor("#f8fafc")]),
+            ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#f0fdfa")),
+            ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ]))
+        story.append(tbl)
+        doc.build(story)
+
+    def _export_bundles_to_excel(self):
+        bundles, scope_title, slug = self._get_exportable_bundle_list()
+        if not bundles:
+            QMessageBox.warning(self, "No Bundles", "No bundles available to export for the current selection.")
+            return
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        default_name = f"Bundle_List_{slug}_{ts}.xlsx"
+        out_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Download Bundle List (Excel)",
+            default_name,
+            "Excel Workbook (*.xlsx)",
+        )
+        if not out_path:
+            return
+        if not out_path.lower().endswith(".xlsx"):
+            out_path += ".xlsx"
+        try:
+            self._write_bundles_excel(out_path, bundles, scope_title)
+            QMessageBox.information(
+                self,
+                "Excel Downloaded",
+                f"Exported {len(bundles)} bundle(s) ({scope_title}) to:\n{out_path}",
+            )
+        except Exception as e:
+            QMessageBox.critical(self, "Export Error", f"Failed to export Excel file:\n{e}")
+
+    def _export_bundles_to_pdf(self):
+        bundles, scope_title, slug = self._get_exportable_bundle_list()
+        if not bundles:
+            QMessageBox.warning(self, "No Bundles", "No bundles available to export for the current selection.")
+            return
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        default_name = f"Bundle_List_{slug}_{ts}.pdf"
+        out_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Download Bundle List (PDF)",
+            default_name,
+            "PDF Document (*.pdf)",
+        )
+        if not out_path:
+            return
+        if not out_path.lower().endswith(".pdf"):
+            out_path += ".pdf"
+        try:
+            self._write_bundles_pdf(out_path, bundles, scope_title)
+            QMessageBox.information(
+                self,
+                "PDF Downloaded",
+                f"Exported {len(bundles)} bundle(s) ({scope_title}) to:\n{out_path}",
+            )
+        except Exception as e:
+            QMessageBox.critical(self, "Export Error", f"Failed to export PDF file:\n{e}")
+
     def _create_bundles_for_existing_receipt(self, receipt_id: int, total_copies: int):
+        if int(total_copies) < 1:
+            QMessageBox.warning(
+                self,
+                "Validation",
+                "Copies Received must be at least 1.",
+            )
+            return
         qty, ok = QInputDialog.getInt(
             self,
             "Auto-Create Bundles",
-            f"Enter bundle quantity for Receipt #{receipt_id} ({total_copies} copies):",
-            value=min(50, max(1, total_copies)),
+            f"Enter bundle quantity for Receipt #{receipt_id} ({total_copies} copies, <= {total_copies}):",
+            value=min(50, max(1, int(total_copies))),
             min=1,
-            max=max(1, total_copies),
+            max=max(1, int(total_copies)),
         )
         if not ok:
             return
@@ -4443,24 +4690,6 @@ class OSMScannerView(QWidget):
             )
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to create bundles: {e}")
-
-    def _delete_copy_receipt(self, receipt_id: int):
-        resp = QMessageBox.question(
-            self,
-            "Confirm Delete",
-            f"Delete Copy Receipt #{receipt_id} and all its auto-created bundles?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if resp != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            self.db.delete_copy_receipt(receipt_id)
-            if self._rc_selected_receipt_id == receipt_id:
-                self._rc_selected_receipt_id = None
-            self._refresh_receive_copies_page()
-        except Exception as e:
-            QMessageBox.critical(self, "Error", f"Failed to delete receipt: {e}")
 
     def _setup_qp_tab(self):
         """Sets up Master Question Papers & Model Marking Schemes page."""
@@ -5025,6 +5254,8 @@ class OSMScannerView(QWidget):
 
     def _refresh_triangulation_data(self):
         """Calculates triangulation metrics and refreshes Missing Booklets and Master Roster tables."""
+        if not hasattr(self, "card_tri_registered"):
+            return
         proj_id_raw = self.combo_project_select.currentData()
         proj_id = int(proj_id_raw) if proj_id_raw else None
 
@@ -5479,13 +5710,13 @@ class OSMScannerView(QWidget):
             self.combo_page_count_selector.blockSignals(False)
             self._is_syncing_page_count = False
 
-        # 4. Barcodes
+        # 4. Unique Codes
         barcodes = self.db.get_barcodes()
         self.combo_barcode.blockSignals(True)
         self.combo_barcode.clear()
         for b in barcodes:
             pos = b.get("Position", "TOP_RIGHT")
-            display_text = f"{b['BarcodeText']} ({b['BarcodeType']}, Stamp: {pos})"
+            display_text = f"{b['BarcodeText']} (First Page: {pos})"
             self.combo_barcode.addItem(display_text, b["BarcodeId"])
         if prev_bc_id is not None:
             bc_idx = self.combo_barcode.findData(prev_bc_id)
@@ -5661,11 +5892,10 @@ class OSMScannerView(QWidget):
             item_sno.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table_barcodes.setItem(row, 0, item_sno)
             self.table_barcodes.setItem(row, 1, QTableWidgetItem(str(b.get("BarcodeText", ""))))
-            self.table_barcodes.setItem(row, 2, QTableWidgetItem(str(b.get("BarcodeType", ""))))
-            fmt_disp = str(b.get("CustomFormat") or "{PAPER_CODE}-{BUNDLE_NO}-{SERIAL}-P{PAGE:02d}")
-            self.table_barcodes.setItem(row, 3, QTableWidgetItem(fmt_disp))
-            self.table_barcodes.setItem(row, 4, QTableWidgetItem(str(pos)))
-            self.table_barcodes.setItem(row, 5, QTableWidgetItem("Active" if b.get("Status") else "Inactive"))
+            fmt_disp = str(b.get("CustomFormat") or "{PAPER_CODE}{BUNDLE_NO}{SERIAL}")
+            self.table_barcodes.setItem(row, 2, QTableWidgetItem(fmt_disp))
+            self.table_barcodes.setItem(row, 3, QTableWidgetItem(str(pos)))
+            self.table_barcodes.setItem(row, 4, QTableWidgetItem("Active" if b.get("Status") else "Inactive"))
 
     def _on_header_project_changed(self, project_id: int):
         """Called when project is changed from WebPageHeader dropdown on Paper Codes page."""
@@ -5959,22 +6189,7 @@ class OSMScannerView(QWidget):
             bc_text = str(p.get("BarcodeText") or "EXAM_STD")
             self.table_projects.setItem(row, 4, QTableWidgetItem(bc_text))
 
-            # Col 5: Output Directory
-            curr_pp = p.get("ProjectPaperId") or p.get("PaperId") or 1
-            default_base = self._get_configured_output_drive()
-            default_p_out = f"{default_base}/{p_id}/{curr_pp}/copies"
-            raw_out = self._normalize_output_folder(p.get("output_folder") or "")
-            if not raw_out or "server/osm" in raw_out.lower():
-                out_folder = default_p_out
-            elif raw_out.lower().startswith("osm/") and default_base.lower() != "osm":
-                out_folder = f"{default_base}/{raw_out[4:]}"
-            else:
-                out_folder = raw_out
-            item_out = QTableWidgetItem(out_folder)
-            item_out.setToolTip(out_folder)
-            self.table_projects.setItem(row, 5, item_out)
-
-            # Col 6: Status (Interactive Toggle Badge - Compact Sleek Pill)
+            # Col 5: Status (Interactive Toggle Badge - Compact Sleek Pill)
             is_active = bool(p.get("IsActive", p.get("Status", 1)))
             btn_status = QPushButton("ACTIVE" if is_active else "INACTIVE")
             btn_status.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -6025,9 +6240,9 @@ class OSMScannerView(QWidget):
             sc_layout.setContentsMargins(0, 0, 0, 0)
             sc_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
             sc_layout.addWidget(btn_status)
-            self.table_projects.setCellWidget(row, 6, status_container)
+            self.table_projects.setCellWidget(row, 5, status_container)
 
-            # Col 7: Actions (Edit & Configure Icon-only Buttons with Hover Tooltips)
+            # Col 6: Actions (Edit & Configure Icon-only Buttons with Hover Tooltips)
             action_widget = QWidget()
             action_widget.setStyleSheet("background: transparent;")
             action_layout = QHBoxLayout(action_widget)
@@ -6035,30 +6250,7 @@ class OSMScannerView(QWidget):
             action_layout.setSpacing(6)
             action_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-            # 1. Edit Button (Green pill matching Role Management)
-            btn_edit = QPushButton()
-            btn_edit.setIcon(get_svg_icon(SVG_EDIT, "#059669", 14))
-            btn_edit.setIconSize(QSize(14, 14))
-            btn_edit.setFixedSize(28, 28)
-            btn_edit.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_edit.setToolTip("Edit Project")
-            btn_edit.setStyleSheet("""
-                QPushButton {
-                    border: 1px solid #bbf7d0;
-                    background-color: #f0fdf4;
-                    border-radius: 6px;
-                    margin: 0px;
-                    padding: 0px;
-                }
-                QPushButton:hover {
-                    background-color: #dcfce7;
-                    border-color: #22c55e;
-                }
-            """)
-            btn_edit.clicked.connect(lambda _, pr=p: self._open_edit_project_dialog(pr))
-            action_layout.addWidget(btn_edit)
-
-            # 2. Configure Button (Blue pill)
+            # Configure Button (Blue pill)
             btn_cfg = QPushButton()
             btn_cfg.setIcon(get_svg_icon(SVG_SETTINGS, "#2563eb", 14))
             btn_cfg.setIconSize(QSize(14, 14))
@@ -6081,7 +6273,7 @@ class OSMScannerView(QWidget):
             btn_cfg.clicked.connect(lambda _, target_id=p_id: self.open_project_configuration(target_id))
             action_layout.addWidget(btn_cfg)
 
-            self.table_projects.setCellWidget(row, 7, action_widget)
+            self.table_projects.setCellWidget(row, 6, action_widget)
 
         if hasattr(self, "container_projects"):
             self.container_projects._adjust_table_height()
@@ -6199,6 +6391,10 @@ class OSMScannerView(QWidget):
             self.txt_batch_output_folder.setText(new_path)
         self._update_live_config_banner()
 
+    def _effective_output_base(self) -> str:
+        """Always returns the configurable Output Drive / Storage Root from Database & Storage settings."""
+        return self._get_configured_output_drive()
+
     @classmethod
     def _resolve_pdf_output_dir(cls, out_dir: str, proj_id: Any, p_paper_id: Any) -> str:
         """Resolves final directory where booklet PDFs are saved without stripping UNC or drive prefixes."""
@@ -6234,10 +6430,21 @@ class OSMScannerView(QWidget):
         return f"{base}/{p_id}/{pp_id}/copies"
 
     def _on_paper_code_selection_changed(self, idx: int):
-        """Updates Output Folder field when selected Paper Code changes."""
+        """Updates Output Folder and resets Bundle No when selected Paper Code changes."""
         curr_p_id = self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else 1
         curr_paper_id = self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else 1
-        new_path = self._compute_default_output_folder(project_id=curr_p_id, paper_id=curr_paper_id)
+        new_ctx = (str(curr_p_id or ""), str(curr_paper_id or ""))
+        prev_ctx = getattr(self, "_last_bundle_context", None)
+        if prev_ctx is not None and prev_ctx != new_ctx and not getattr(self, "_loading_masters", False):
+            if hasattr(self, "txt_live_bundle_no") and not getattr(self, "_live_session_active", False):
+                self.txt_live_bundle_no.clear()
+        self._last_bundle_context = new_ctx
+
+        new_path = self._compute_default_output_folder(
+            project_id=curr_p_id,
+            paper_id=curr_paper_id,
+            current_text=self._get_configured_output_drive(),
+        )
         if hasattr(self, "txt_config_output_folder"):
             self.txt_config_output_folder.setText(new_path)
         if hasattr(self, "txt_batch_output_folder"):
@@ -6312,6 +6519,7 @@ class OSMScannerView(QWidget):
                 self.combo_paper_code.blockSignals(True)
                 self.combo_paper_code.setCurrentIndex(idx)
                 self.combo_paper_code.blockSignals(False)
+        self._last_bundle_context = (str(curr_p_id or ""), str((self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else "") or ""))
 
         # Synchronize Live Screen Paper Code Selector
         if hasattr(self, "combo_live_paper"):
@@ -6336,17 +6544,13 @@ class OSMScannerView(QWidget):
             if hasattr(self, "txt_batch_input_folder"):
                 self.txt_batch_input_folder.setText(str(cfg["input_folder"]))
 
-        saved_out = self._normalize_output_folder(cfg.get("output_folder") or "")
         curr_paper_id = self.combo_paper_code.currentData() or 1
         configured_drive = self._get_configured_output_drive()
-        if not saved_out or "server/osm" in saved_out.lower():
-            resolved_out = self._compute_default_output_folder(project_id=curr_p_id, paper_id=curr_paper_id, current_text=configured_drive)
-        elif saved_out.lower() == "osm" or saved_out.lower().startswith("osm/"):
-            resolved_out = self._compute_default_output_folder(project_id=curr_p_id, paper_id=curr_paper_id, current_text=configured_drive)
-        elif not saved_out.lower().endswith("/copies"):
-            resolved_out = self._compute_default_output_folder(project_id=curr_p_id, paper_id=curr_paper_id, current_text=saved_out)
-        else:
-            resolved_out = saved_out
+        resolved_out = self._compute_default_output_folder(
+            project_id=curr_p_id,
+            paper_id=curr_paper_id,
+            current_text=configured_drive,
+        )
 
         if hasattr(self, "txt_config_output_folder"):
             self.txt_config_output_folder.setText(str(resolved_out))
@@ -6638,9 +6842,8 @@ class OSMScannerView(QWidget):
                     win = p
                     break
                 p = p.parent()
-        if win and hasattr(win, "combo_scan_mode"):
-            target_mode = "book" if is_facing else "single"
-            idx_m = win.combo_scan_mode.findData(target_mode)
+        if win and hasattr(win, "combo_scan_mode") and is_facing:
+            idx_m = win.combo_scan_mode.findData("book")
             if idx_m >= 0 and win.combo_scan_mode.currentIndex() != idx_m:
                 win.combo_scan_mode.blockSignals(True)
                 win.combo_scan_mode.setCurrentIndex(idx_m)
@@ -6717,6 +6920,23 @@ class OSMScannerView(QWidget):
 
     def _save_project_configuration(self):
         curr_p_id = self.combo_project_select.currentData() or 1
+        started_fn = getattr(self.db, "has_project_work_started", None) if hasattr(self, "db") else None
+        if callable(started_fn):
+            try:
+                res = started_fn(curr_p_id)
+                if isinstance(res, tuple) and len(res) >= 1 and res[0] is True:
+                    reason = str(res[1] or "Work has already started on this project.")
+                    QMessageBox.warning(
+                        self,
+                        "Project Locked",
+                        f"Cannot edit configuration for this project:\n\n{reason}\n\n"
+                        "Project editing is not allowed once any work has started.",
+                    )
+                    if hasattr(self, "_load_saved_project_configuration"):
+                        self._load_saved_project_configuration()
+                    return
+            except Exception:
+                pass
         tpl_id = self.combo_template.currentData()
         bc_id = self.combo_barcode.currentData()
         proj_paper_id = self.combo_paper_code.currentData()
@@ -6945,21 +7165,47 @@ class OSMScannerView(QWidget):
             QMessageBox.information(self, "Deleted", f"Deleted {len(checked)} selected template(s).")
 
     def _open_barcode_editor_dialog(self, barcode_data: Optional[Dict[str, Any]] = None):
-        if not isinstance(barcode_data, dict):
-            bc_id = self.combo_barcode.currentData()
-            barcode_data = None
-            if bc_id:
-                for b in self.db.get_barcodes():
-                    if b["BarcodeId"] == bc_id:
-                        barcode_data = b
-                        break
-        curr_proj_id = self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else None
-        curr_paper_id = self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else None
+        edit_data = barcode_data if isinstance(barcode_data, dict) else None
+        init_proj_id = None
+        init_paper_id = None
+        if edit_data:
+            init_proj_id = (
+                edit_data.get("ProjectId")
+                if edit_data.get("ProjectId") is not None
+                else edit_data.get("project_id")
+            )
+            init_paper_id = (
+                edit_data.get("ProjectPaperId")
+                if edit_data.get("ProjectPaperId") is not None
+                else edit_data.get("project_paper_id")
+            )
+            if (init_proj_id is None or init_paper_id is None) and edit_data.get("BarcodeId"):
+                try:
+                    target_bc_id = int(edit_data.get("BarcodeId"))
+                    for b_row in self.db.get_barcodes() or []:
+                        if b_row.get("BarcodeId") is not None and int(b_row.get("BarcodeId")) == target_bc_id:
+                            if init_proj_id is None:
+                                init_proj_id = b_row.get("ProjectId")
+                            if init_paper_id is None:
+                                init_paper_id = b_row.get("ProjectPaperId")
+                            break
+                except Exception:
+                    pass
+                if init_proj_id is None or init_paper_id is None:
+                    try:
+                        cfg = self.db.get_project_configuration()
+                        if isinstance(cfg, dict) and cfg.get("UniqueCodeId") == edit_data.get("BarcodeId"):
+                            if init_proj_id is None:
+                                init_proj_id = cfg.get("ProjectId")
+                            if init_paper_id is None:
+                                init_paper_id = cfg.get("ProjectPaperId")
+                    except Exception:
+                        pass
         dlg = BarcodeConfigDialog(
-            barcode_data=barcode_data,
+            barcode_data=edit_data,
             parent=self,
-            project_id=curr_proj_id,
-            paper_id=curr_paper_id,
+            project_id=init_proj_id,
+            paper_id=init_paper_id,
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._load_masters_data()
@@ -7036,7 +7282,25 @@ class OSMScannerView(QWidget):
                     self._load_saved_project_configuration()
 
     def _open_edit_project_dialog(self, project_data: Dict[str, Any]):
-        """Opens ProjectDialog pre-populated with project details for editing."""
+        """Opens ProjectDialog pre-populated with project details for editing (unless work has started)."""
+        p_id = project_data.get("ProjectId") if isinstance(project_data, dict) else None
+        if p_id and hasattr(self, "db"):
+            started_fn = getattr(self.db, "has_project_work_started", None)
+            if callable(started_fn):
+                try:
+                    res = started_fn(p_id)
+                    if isinstance(res, tuple) and len(res) >= 1 and res[0] is True:
+                        proj_name = str(project_data.get("ProjectName") or f"Project #{p_id}")
+                        reason = str(res[1] or "Work has already started on this project.")
+                        QMessageBox.warning(
+                            self,
+                            "Project Locked",
+                            f"Cannot edit project '{proj_name}':\n\n{reason}\n\n"
+                            "Project editing is not allowed once any work has started.",
+                        )
+                        return
+                except Exception:
+                    pass
         dlg = ProjectDialog(project_data=project_data, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             p_id = project_data.get("ProjectId") if project_data else None
@@ -7145,7 +7409,7 @@ class OSMScannerView(QWidget):
         Displays modern loader dialog and inline progress loader while processing.
         """
         in_dir = self.txt_config_input_folder.text().strip()
-        out_dir = self.txt_config_output_folder.text().strip()
+        out_dir = self._effective_output_base()
         proj_id = str(self.combo_project_select.currentData() or "1")
         proj_name = self.combo_project_select.currentText() or proj_id
 
@@ -7638,7 +7902,7 @@ class OSMScannerView(QWidget):
         return True
 
     def _validate_bundle_number(self, bundle_val: str) -> Optional[str]:
-        """Checks if bundle_val is already used for a different projectpaperid in the same project."""
+        """Checks that bundle_val is generated for the selected Project & Paper Code and still has remaining copy capacity."""
         clean_b = str(bundle_val or "").strip()
         if not clean_b or not hasattr(self, "db"):
             return None
@@ -7646,7 +7910,19 @@ class OSMScannerView(QWidget):
         pp_id_raw = self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else None
         if proj_id is None or pp_id_raw is None:
             return None
+        clean_pc = self._get_active_paper_code() if hasattr(self, "_get_active_paper_code") else ""
         try:
+            scan_fn = getattr(self.db, "validate_bundle_for_scanning", None)
+            if callable(scan_fn):
+                res = scan_fn(clean_b, proj_id, pp_id_raw, paper_code=clean_pc)
+                if isinstance(res, tuple) and len(res) >= 1:
+                    err = res[0]
+                    if isinstance(err, str) and err.strip():
+                        return err.strip()
+                    return None
+                if isinstance(res, str) and res.strip():
+                    return res.strip()
+
             validator_fn = getattr(self.db, "validate_bundle_number_for_project_paper", None)
             if callable(validator_fn):
                 res = validator_fn(clean_b, proj_id, pp_id_raw)
@@ -7725,7 +8001,7 @@ class OSMScannerView(QWidget):
             return
 
         # Determine output PDF path for this session
-        out_dir = self.txt_config_output_folder.text().strip()
+        out_dir = self._effective_output_base()
         proj_id = str(self.combo_project_select.currentData() or "1")
         proj_name = self.combo_project_select.currentText() or proj_id
         paper_id_raw = self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else None
@@ -7789,8 +8065,8 @@ class OSMScannerView(QWidget):
         self.lbl_live_pdf_status.setText("⏳ Waiting for first scan to start PDF creation...")
         self.lbl_live_pdf_path.setText(self._live_session_pdf_path)
 
-        # Enable finalize button now that session is active
-        self.btn_compile_live.setEnabled(True)
+        # Disable finalize button until at least one page is scanned
+        self.btn_compile_live.setEnabled(bool(self.live_booklet_images))
         if hasattr(self, "lbl_live_proj"):
             self.lbl_live_proj.setVisible(False)
         if hasattr(self, "combo_live_project"):
@@ -8020,6 +8296,10 @@ class OSMScannerView(QWidget):
 
         if hasattr(self, "btn_correct_page_live"):
             self.btn_correct_page_live.setEnabled(True)
+        if hasattr(self, "_sync_compile_button_state"):
+            self._sync_compile_button_state()
+        elif hasattr(self, "btn_compile_live"):
+            self.btn_compile_live.setEnabled(bool(self.live_booklet_images))
         tpl = self._get_active_template_config()
         total_exp = int(tpl.get("total_pages", 32))
         skip_count = int(tpl.get("skip_pages", 1))
@@ -8231,6 +8511,7 @@ class OSMScannerView(QWidget):
             if not hasattr(self, "_live_page_data"):
                 self._live_page_data = {}
             self._live_page_data[scan_idx] = data
+            self._sync_compile_button_state()
             if batch_id and batch_total > 1:
                 data["batch_id"] = batch_id
                 self._record_live_batch_completion(batch_id, data)
@@ -8286,6 +8567,7 @@ class OSMScannerView(QWidget):
             if not hasattr(self, "_live_page_data"):
                 self._live_page_data = {}
             self._live_page_data[scan_idx] = data
+            self._sync_compile_button_state()
             if batch_id and batch_total > 1:
                 data["batch_id"] = batch_id
                 self._record_live_batch_completion(batch_id, data)
@@ -8359,10 +8641,15 @@ class OSMScannerView(QWidget):
             merged["is_seq_valid"] = False
             merged["seq_error_type"] = "DUPLICATE"
             dup_groups = len({d.get("dup_group_id") for d in all_dups if d.get("dup_group_id") is not None})
+            pair_notes = []
+            for d in all_dups:
+                if d.get("is_duplicate") and d.get("duplicate_of_scan_idx") is not None:
+                    pair_notes.append(f"Scan #{d['scan_idx']} = Scan #{d['duplicate_of_scan_idx']}")
+            pair_suffix = f" [{', '.join(pair_notes[:4])}]" if pair_notes else ""
             merged["status"] = (
-                f"✖ Duplicate Scans Detected across {dup_groups} Page(s) ({len(all_dups)} Occurrences)"
+                f"✖ Duplicate Scans Detected across {dup_groups} Page(s) ({len(all_dups)} Occurrences){pair_suffix}"
                 if dup_groups > 1 else
-                f"✖ Duplicate Scan Detected ({len(all_dups)} Matching Images)"
+                f"✖ Duplicate Scan Detected ({len(all_dups)} Matching Images){pair_suffix}"
             )
             merged["duplicate_images"] = all_dups
             merged["suppress_popup"] = batch_suppress
@@ -8397,11 +8684,11 @@ class OSMScannerView(QWidget):
                     })
                 if len(spread_items) >= 2:
                     merged["spread_batch_items"] = spread_items
-            if merged.get("seq_error_type") == "JUMP":
+            if merged.get("seq_error_type") in ("JUMP", "MISMATCH", "OUT_OF_RANGE"):
                 merged["force_popup"] = not batch_suppress
                 # Update banner text cleanly if both detected pages in spread are known
                 det_pair = [r.get("det_page") for r in results if r.get("det_page") is not None]
-                if len(det_pair) >= 2 and len(det_pair) == len(results):
+                if merged.get("seq_error_type") == "JUMP" and len(det_pair) >= 2 and len(det_pair) == len(results):
                     exp_first = merged.get("exp_page")
                     det_min, det_max = min(det_pair), max(det_pair)
                     if exp_first is not None and det_min > exp_first:
@@ -8412,7 +8699,13 @@ class OSMScannerView(QWidget):
                             self.live_sequence_errors = []
                         if not any(e.get("scan_idx") == merged.get("scan_idx") for e in self.live_sequence_errors):
                             self.live_sequence_errors.append(merged)
+        if merged.get("is_seq_valid", True) and hasattr(self, "live_sequence_errors"):
+            resolved_idxs = {int(r.get("scan_idx", 0)) for r in results}
+            self.live_sequence_errors = [
+                e for e in self.live_sequence_errors if e.get("scan_idx") not in resolved_idxs
+            ]
 
+        self._sync_compile_button_state()
         self.live_session_page_analyzed.emit(merged)
         win = self.window()
         has_mw_handler = bool(win and hasattr(win, "_on_osm_page_analyzed"))
@@ -8424,7 +8717,7 @@ class OSMScannerView(QWidget):
             and not getattr(self, "_suppress_dialogs", False)
             and (
                 merged.get("seq_error_type") == "DUPLICATE"
-                or (merged.get("seq_error_type") == "JUMP" and manual_corr_on)
+                or (merged.get("seq_error_type") in ("JUMP", "MISMATCH", "OUT_OF_RANGE") and manual_corr_on)
                 or getattr(self, "auto_popup_sequence_alert", False)
                 or (hasattr(self, "chk_auto_popup_alert") and self.chk_auto_popup_alert.isChecked())
             )
@@ -8613,17 +8906,21 @@ class OSMScannerView(QWidget):
                     active_dlg.refresh_duplicate_images(data.get("duplicate_images"))
                 except Exception:
                     pass
-            # Show correction popup immediately for duplicates, skipped pages (JUMP), or when auto-popup is enabled
+            # Show correction popup immediately for duplicates, skipped pages (JUMP), mismatches, or when auto-popup is enabled
             manual_corr_on = hasattr(self, "chk_enable_manual_correction") and self.chk_enable_manual_correction.isChecked()
             should_popup = (
                 seq_error_type == "DUPLICATE"
-                or (seq_error_type == "JUMP" and manual_corr_on)
+                or (seq_error_type in ("JUMP", "MISMATCH", "OUT_OF_RANGE") and manual_corr_on)
                 or getattr(self, "auto_popup_sequence_alert", False)
                 or (hasattr(self, "chk_auto_popup_alert") and self.chk_auto_popup_alert.isChecked())
             )
             if not batch_id and should_popup and not getattr(self, "_suppress_dialogs", False):
                 QTimer.singleShot(150, lambda d=data: self.show_sequence_correction_dialog(d))
         else:
+            if hasattr(self, "live_sequence_errors"):
+                self.live_sequence_errors = [
+                    e for e in self.live_sequence_errors if e.get("scan_idx") != scan_idx
+                ]
             self.lbl_live_status.setText(
                 f"<span style='color: #22c55e;'>[OK] Page {scan_idx} Verified:</span> {status}"
             )
@@ -8650,6 +8947,8 @@ class OSMScannerView(QWidget):
             self._live_page_data = {}
         self._live_page_data[scan_idx] = data
 
+        self._sync_compile_button_state()
+
         # Notify MainWindow and other listeners of sequence analysis result (coalescing batches)
         if batch_id and batch_id in getattr(self, "_pending_live_batches", {}):
             data["batch_id"] = batch_id
@@ -8658,10 +8957,17 @@ class OSMScannerView(QWidget):
             self.live_session_page_analyzed.emit(data)
 
         if scan_idx >= total_exp and getattr(self, "_live_session_active", False):
-            # Auto-notify that all pages are in; prompt completion dialog
-            self.lbl_live_status.setText(f"[OK] <b>All {total_exp} pages scanned!</b> Prompting verification...")
-            if not getattr(self, "_suppress_dialogs", False):
-                QTimer.singleShot(600, self._show_booklet_ocr_completion_dialog)
+            unresolved_now = OSMScannerView._get_unresolved_pdf_creation_errors(
+                self, include_visual_duplicates=False
+            )
+            if unresolved_now:
+                self.lbl_live_status.setText(
+                    f"<span style='color: #ef4444; font-weight: bold;'>[!] All {total_exp} pages scanned — resolve {len(unresolved_now)} error(s) before finalizing PDF.</span>"
+                )
+            elif not getattr(self, "_suppress_dialogs", False):
+                # Prompt completion dialog only when booklet is complete with zero unresolved errors
+                self.lbl_live_status.setText(f"[OK] <b>All {total_exp} pages scanned!</b> Prompting verification...")
+                QTimer.singleShot(600, self._maybe_prompt_booklet_completion_when_clean)
             else:
                 self.lbl_live_status.setText(f"✅ <b>All {total_exp} pages verified OK!</b> Auto-finalizing booklet PDF...")
                 QTimer.singleShot(600, lambda: self._compile_live_booklet(auto_finalize=True))
@@ -8741,14 +9047,14 @@ class OSMScannerView(QWidget):
                 self.lbl_live_status.setText(
                     f"<span style='color: #ef4444; font-weight: bold;'>[!] Booklet Complete — {err_count} Sequence Warning(s) Detected!</span>"
                 )
-                if not getattr(self, "_suppress_dialogs", False):
-                    QTimer.singleShot(400, self._show_booklet_ocr_completion_dialog)
+                self._sync_compile_button_state()
             else:
                 self.lbl_live_status.setText(
                     f"<span style='color: #22c55e; font-weight: bold;'>[OK] Booklet Complete — All {len(self.live_booklet_images)} Pages Sequence Verified OK!</span>"
                 )
+                self._sync_compile_button_state()
                 if not getattr(self, "_suppress_dialogs", False):
-                    QTimer.singleShot(400, self._show_booklet_ocr_completion_dialog)
+                    QTimer.singleShot(400, self._maybe_prompt_booklet_completion_when_clean)
                 elif auto_finalize:
                     QTimer.singleShot(600, lambda: self._compile_live_booklet(auto_finalize=True))
 
@@ -9038,6 +9344,27 @@ class OSMScannerView(QWidget):
                 )
                 if dup_images:
                     data["duplicate_images"] = dup_images
+            elif not dup_images and data.get("seq_error_type") in ("UNDETECTED", "MISMATCH", "JUMP", "OUT_OF_RANGE"):
+                fallback_dups = self._collect_duplicate_images_for_live_scan(
+                    row=row,
+                    det_page=data.get("det_page"),
+                    is_visual=True,
+                    current_path=data.get("image_path", ""),
+                )
+                cur_s_idx = int(data.get("scan_idx", row + 1))
+                if len(fallback_dups) >= 2 and any(
+                    d.get("scan_idx") == cur_s_idx or d.get("is_current") for d in fallback_dups
+                ):
+                    dup_images = fallback_dups
+                    data["duplicate_images"] = dup_images
+                    data["seq_error_type"] = "DUPLICATE"
+                    pair_notes = [
+                        f"Scan #{d['scan_idx']} = Scan #{d['duplicate_of_scan_idx']}"
+                        for d in dup_images
+                        if d.get("is_duplicate") and d.get("duplicate_of_scan_idx") is not None
+                    ]
+                    if pair_notes:
+                        data["status"] = f"✖ Duplicate Scan Detected [{', '.join(pair_notes[:4])}]"
 
             spread_items = data.get("spread_batch_items")
             if not dup_images and not spread_items and data.get("seq_error_type") in ("JUMP", "MISMATCH", "OUT_OF_RANGE", "UNDETECTED"):
@@ -9106,6 +9433,7 @@ class OSMScannerView(QWidget):
         finally:
             self._active_seq_correction_dialog = None
             self._correction_dialog_active = False
+            self._sync_compile_button_state()
             handled_curr_paths = {
                 os.path.normcase(os.path.abspath(d["image_path"]))
                 for d in ((data.get("duplicate_images") or []) if data.get("duplicate_images") else (data.get("spread_batch_items") or []))
@@ -9176,6 +9504,7 @@ class OSMScannerView(QWidget):
         }
         if hasattr(self, "_live_page_data"):
             self._live_page_data[scan_idx] = data_update
+        self._sync_compile_button_state()
         self.live_session_page_analyzed.emit(data_update)
 
     def split_and_apply_two_pages(self, scan_idx: int, left_page: int, right_page: int):
@@ -9303,6 +9632,7 @@ class OSMScannerView(QWidget):
             }
             if hasattr(self, "_live_page_data"):
                 self._live_page_data[scan_idx] = data_update
+            self._sync_compile_button_state()
             self.live_session_page_analyzed.emit(data_update)
 
         except Exception as e:
@@ -9349,6 +9679,7 @@ class OSMScannerView(QWidget):
         }
         if hasattr(self, "_live_page_data"):
             self._live_page_data[scan_idx] = data_update
+        self._sync_compile_button_state()
         self.live_session_page_analyzed.emit(data_update)
 
     def replace_booklet_page(self, page_idx: int, new_image_path: str) -> dict:
@@ -9430,6 +9761,7 @@ class OSMScannerView(QWidget):
         seq_res["scan_idx"] = page_idx
         seq_res["image_path"] = new_image_path
         self._live_page_data[page_idx] = seq_res
+        self._sync_compile_button_state()
 
         # 6. Rebuild draft PDF asynchronously with replaced page
         session_path = getattr(self, "_live_session_pdf_path", None)
@@ -9510,7 +9842,12 @@ class OSMScannerView(QWidget):
                 if c_idx >= 0:
                     dlg.combo_page_select.setCurrentIndex(c_idx)
 
-            dlg.page_corrected.connect(self.replace_booklet_page)
+            if hasattr(dlg, "page_corrected"):
+                dlg.page_corrected.connect(self.replace_booklet_page)
+            elif hasattr(dlg, "page_replaced"):
+                dlg.page_replaced.connect(self.replace_booklet_page)
+            if hasattr(dlg, "page_deleted"):
+                dlg.page_deleted.connect(lambda scan_idx: self.discard_page(scan_idx, sync_doc_manager=True))
             res = dlg.exec()
             if res == QDialog.DialogCode.Accepted:
                 # Operator confirmed final booklet from the correction workflow -> finalize!
@@ -9534,15 +9871,34 @@ class OSMScannerView(QWidget):
 
         self._completion_dialog_active = True
         try:
-            from czur_app.ui.booklet_completion_dialog import PostScanningCorrectionDialog
+            from czur_app.ui.booklet_completion_dialog import (
+                BookletCompletionDialog,
+                PostScanningCorrectionDialog,
+            )
 
             tpl = self._get_active_template_config()
             bc_cfg = self._get_active_barcode_config()
             scanned = len(self.live_booklet_images)
+            total_exp = int(tpl.get("total_pages", scanned) or scanned)
             cand_bc = getattr(self, "live_candidate_barcode", "") or f"BOOKLET_{scanned}P"
             proj_name = self.combo_project_select.currentText() if hasattr(self, "combo_project_select") else ""
             paper_name = self.combo_paper_code.currentText() if hasattr(self, "combo_paper_code") else ""
             mw = getattr(self, "main_window", None) or (self.parent() if callable(getattr(self, "parent", None)) else None) or self.window()
+
+            comp_dlg = BookletCompletionDialog(
+                booklet_id=cand_bc,
+                total_pages=total_exp,
+                scanned_pages=scanned,
+                sequence_errors=getattr(self, "live_sequence_errors", []),
+                project_name=proj_name,
+                paper_name=paper_name,
+                parent=self.window() or self,
+            )
+            if comp_dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            if comp_dlg.chosen_action == "CONFIRM":
+                self._compile_live_booklet(auto_finalize=True)
+                return
 
             dlg = PostScanningCorrectionDialog(
                 live_booklet_images=self.live_booklet_images,
@@ -9557,6 +9913,8 @@ class OSMScannerView(QWidget):
                 parent=self.window() or self
             )
             dlg.page_replaced.connect(self.replace_booklet_page)
+            if hasattr(dlg, "page_deleted"):
+                dlg.page_deleted.connect(lambda scan_idx: self.discard_page(scan_idx, sync_doc_manager=True))
             res = dlg.exec()
             if res == QDialog.DialogCode.Accepted:
                 if dlg.chosen_action == "CONFIRM":
@@ -9565,6 +9923,7 @@ class OSMScannerView(QWidget):
                     pass
         finally:
             self._completion_dialog_active = False
+            self._sync_compile_button_state()
 
     def discard_page(self, scan_idx: int, sync_doc_manager: bool = True):
         """Only discards the specified scanned page and updates the draft booklet without prompting for rescan."""
@@ -9627,6 +9986,10 @@ class OSMScannerView(QWidget):
             if row < len(self.doc_manager.pages):
                 self.doc_manager.delete_page(row)
 
+        if hasattr(self, "_sync_compile_button_state"):
+            self._sync_compile_button_state()
+        elif hasattr(self, "btn_compile_live"):
+            self.btn_compile_live.setEnabled(bool(self.live_booklet_images))
         tpl = self._get_active_template_config()
         total_exp = int(tpl.get("total_pages", 32))
         cur_count = len(self.live_booklet_images)
@@ -9735,6 +10098,7 @@ class OSMScannerView(QWidget):
             if hasattr(win, "btn_banner_correct"):
                 win.btn_banner_correct.setVisible(False)
             win.status_bar.showMessage(f"Page {scan_idx} warning accepted. Ready for next scan.", 4000)
+        self._sync_compile_button_state()
 
     def _append_page_to_live_pdf(self, image_path: str, row: int, scan_idx: int, sync: bool = False, defer: bool = False, insert_at_idx: Optional[int] = None):
         """
@@ -9865,23 +10229,116 @@ class OSMScannerView(QWidget):
                 )
 
         # If more pages were queued while this compilation was active, trigger the next compilation
+        if hasattr(self, "_sync_compile_button_state"):
+            self._sync_compile_button_state()
         if getattr(self, "_live_pdf_compile_pending", False):
             self._live_pdf_compile_pending = False
             pending_row, pending_idx = getattr(self, "_live_pdf_pending_meta", (row, scan_idx))
             self._spawn_live_pdf_worker(pending_row, pending_idx)
 
-    def _auto_finalize_live_pdf(self):
-        """Called automatically when all expected pages are scanned. Prompts completion & correction dialog."""
-        if not getattr(self, "_live_session_active", False):
+    def _maybe_prompt_booklet_completion_when_clean(self):
+        """Shows Booklet Completed popup only when expected pages are complete and zero unresolved errors remain."""
+        if not getattr(self, "_live_session_active", False) or getattr(self, "_suppress_dialogs", False):
+            return
+        tpl = self._get_active_template_config()
+        total_exp = int(tpl.get("total_pages", 32) or 32)
+        if len(getattr(self, "live_booklet_images", []) or []) < total_exp:
+            return
+        unresolved = OSMScannerView._get_unresolved_pdf_creation_errors(
+            self, include_visual_duplicates=False
+        )
+        if unresolved:
+            self._sync_compile_button_state()
             return
         self._show_booklet_ocr_completion_dialog()
+
+    def _auto_finalize_live_pdf(self):
+        """Called automatically when all expected pages are scanned. Prompts completion dialog only if PDF has no errors."""
+        if not getattr(self, "_live_session_active", False):
+            return
+        self._maybe_prompt_booklet_completion_when_clean()
+
+    def _get_unresolved_pdf_creation_errors(self, include_visual_duplicates: bool = False) -> List[str]:
+        """Returns descriptions of all unresolved sequence, OCR, duplicate, or write errors blocking PDF creation."""
+        errors: List[str] = []
+        seen_scan_idxs = set()
+
+        raw_seq_errs = getattr(self, "live_sequence_errors", None)
+        if isinstance(raw_seq_errs, (list, tuple)):
+            for err in raw_seq_errs:
+                if not isinstance(err, dict):
+                    continue
+                if err.get("is_seq_valid") is True:
+                    continue
+                s_idx = err.get("scan_idx")
+                if s_idx is not None:
+                    seen_scan_idxs.add(s_idx)
+                status_txt = str(err.get("status") or err.get("seq_error_type") or "Sequence error").strip()
+                prefix = f"Page {s_idx}: " if s_idx is not None else ""
+                errors.append(f"{prefix}{status_txt}")
+
+        table = getattr(self, "table_live_pages", None)
+        live_data_map = getattr(self, "_live_page_data", None)
+        if isinstance(table, QTableWidget):
+            error_markers = ("✖", "[!]", "mismatch", "duplicate", "jump", "out of range", "undetected", "missing", "error")
+            valid_markers = ("[ok]", "✔", "accepted (warning overridden)", "verified")
+            for r in range(table.rowCount()):
+                s_idx = r + 1
+                if isinstance(live_data_map, dict):
+                    cached = live_data_map.get(s_idx)
+                    if isinstance(cached, dict) and cached.get("is_seq_valid") is True:
+                        continue
+                st_item = table.item(r, 4)
+                st_txt = st_item.text().strip() if st_item else ""
+                st_low = st_txt.lower()
+                if st_txt and not any(tok in st_low for tok in valid_markers):
+                    if s_idx not in seen_scan_idxs and any(tok in st_low for tok in error_markers):
+                        seen_scan_idxs.add(s_idx)
+                        errors.append(f"Page {s_idx}: {st_txt}")
+
+        if include_visual_duplicates and callable(getattr(self, "_collect_duplicate_images_for_live_scan", None)):
+            try:
+                dups = self._collect_duplicate_images_for_live_scan(row=-1, det_page=None, is_visual=True)
+                if isinstance(dups, list) and len(dups) >= 2:
+                    errors.append(f"Duplicate pages detected ({len(dups)} conflicting page occurrences)")
+            except Exception:
+                pass
+
+        return errors
+
+    def _sync_compile_button_state(self):
+        """Enables Finalize & Save PDF only when pages exist and zero unresolved booklet errors remain."""
+        has_pages = bool(getattr(self, "live_booklet_images", None))
+        unresolved = OSMScannerView._get_unresolved_pdf_creation_errors(self, include_visual_duplicates=False)
+        can_compile = has_pages and (len(unresolved) == 0)
+        btn = getattr(self, "btn_compile_live", None)
+        if btn is not None:
+            btn.setEnabled(can_compile)
+            btn.setCursor(
+                Qt.CursorShape.PointingHandCursor if can_compile else Qt.CursorShape.ForbiddenCursor
+            )
+            if not has_pages:
+                btn.setToolTip("Finalize, stamp Unique Code and save the current booklet PDF")
+            elif unresolved:
+                btn.setToolTip(
+                    f"Cannot create PDF while {len(unresolved)} error(s) remain: "
+                    + "; ".join(unresolved[:3])
+                )
+            else:
+                btn.setToolTip("Finalize, stamp Unique Code and save the current booklet PDF")
+        try:
+            win = self.window()
+            if win is not None and win is not self and hasattr(win, "_update_finalize_button_state"):
+                win._update_finalize_button_state()
+        except Exception:
+            pass
 
     def _compile_live_booklet(self, auto_finalize: bool = False, show_dialog: bool = True):
         """Finalizes the live booklet: stamps barcode, validates, saves final PDF, logs to DB."""
         if not self.live_booklet_images:
             if show_dialog:
                 QMessageBox.warning(self, "No Pages", "No scanned pages in current booklet.")
-            return
+            return False
 
         # Strict duplicate check across ALL pages before any compilation/finalization
         if show_dialog and not getattr(self, "_suppress_dialogs", False):
@@ -9914,6 +10371,27 @@ class OSMScannerView(QWidget):
                 if post_dups and len(post_dups) >= 2:
                     return False
 
+        # Block PDF creation whenever any unresolved error remains in the booklet
+        unresolved_errors = OSMScannerView._get_unresolved_pdf_creation_errors(
+            self, include_visual_duplicates=False
+        )
+        if unresolved_errors:
+            sync_fn = getattr(self, "_sync_compile_button_state", None)
+            if callable(sync_fn):
+                sync_fn()
+            if show_dialog and not getattr(self, "_suppress_dialogs", False):
+                err_lines = "\n• ".join(unresolved_errors[:6])
+                if len(unresolved_errors) > 6:
+                    err_lines += f"\n• ... and {len(unresolved_errors) - 6} more error(s)"
+                QMessageBox.warning(
+                    self,
+                    "Cannot Create PDF — Unresolved Errors",
+                    f"PDF creation is blocked because {len(unresolved_errors)} error(s) remain in this booklet:\n\n"
+                    f"• {err_lines}\n\n"
+                    "Please resolve all page, sequence, duplicate, or write errors before creating the PDF.",
+                )
+            return False
+
         # If manually requested and not auto_finalize, prompt completion & correction dialog first
         if not auto_finalize and show_dialog and not getattr(self, "_suppress_dialogs", False):
             self._show_booklet_ocr_completion_dialog()
@@ -9924,7 +10402,7 @@ class OSMScannerView(QWidget):
             self.verify_completed_booklet_sequence(auto_finalize=auto_finalize)
             return False
 
-        out_dir = self.txt_config_output_folder.text().strip()
+        out_dir = self._effective_output_base()
         proj_id = str(self.combo_project_select.currentData() or "1")
         paper_id_raw = self.combo_paper_code.currentData() if hasattr(self, 'combo_paper_code') else None
         paper_id = str(paper_id_raw or "1")
@@ -10040,27 +10518,7 @@ class OSMScannerView(QWidget):
             else:
                 seq_remarks = "Sequence: Verified OK per template configuration"
 
-            # Cryptographic SHA-256 Hash Binding (Dual-Pass PDF/A integrity)
-            sha256_hash = None
-            try:
-                with open(out_pdf_path, "rb") as f_hash:
-                    sha256_hash = hashlib.sha256(f_hash.read()).hexdigest()
-            except Exception:
-                pass
-
-            # Roster Reconciliation & Glare Telemetry Binding
             barcode_to_match = self.live_candidate_barcode or final_bc
-            cand_info = None
-            roster_matched = 0
-            try:
-                if hasattr(self.db, "lookup_candidate_by_barcode") and barcode_to_match:
-                    cand_info = self.db.lookup_candidate_by_barcode(barcode_to_match, proj_id)
-                    if cand_info:
-                        roster_matched = 1
-            except Exception:
-                pass
-
-            glare_val = getattr(self, "_last_telemetry_glare", None)
             active_user_id = self._get_active_user_id()
 
             rec_id = self.db.insert_pdf_record(
@@ -10075,9 +10533,6 @@ class OSMScannerView(QWidget):
                 paper_id=paper_id_raw,
                 project_paper_id=paper_id_raw,
                 remarks=seq_remarks,
-                sha256_hash=sha256_hash,
-                glare_score=glare_val,
-                roster_matched=roster_matched,
                 bundle_no=active_bundle_no or None,
                 user_id=active_user_id
             )
@@ -10090,6 +10545,12 @@ class OSMScannerView(QWidget):
                     pass
 
             self._refresh_records()
+            if hasattr(self, "_refresh_receive_copies_page"):
+                try:
+                    self._refresh_rc_receipts_table()
+                    self._refresh_rc_bundles_table(receipt_id=getattr(self, "_rc_selected_receipt_id", None))
+                except Exception:
+                    pass
             self.lbl_live_pdf_status.setText(f"PDF finalized and saved: {disp_pdf_path}")
             finalized_pages_count = len(images_to_finalize)
             self.live_session_finalized.emit({
@@ -10097,24 +10558,28 @@ class OSMScannerView(QWidget):
                 "barcode": final_bc,
                 "pages": finalized_pages_count
             })
+            # Check if this bundle has now reached its full generated copy capacity
+            bundle_completed_msg = None
+            if active_bundle_no and hasattr(self.db, "validate_bundle_for_scanning"):
+                try:
+                    chk_res = self.db.validate_bundle_for_scanning(
+                        active_bundle_no, proj_id, paper_id_raw, paper_code=active_paper_code
+                    )
+                    if isinstance(chk_res, tuple) and len(chk_res) >= 1 and isinstance(chk_res[0], str) and chk_res[0].strip():
+                        bundle_completed_msg = chk_res[0].strip()
+                except Exception:
+                    pass
             # Clear gallery, sidebar thumbnails, and live booklet buffer immediately once PDF is created
-            self._reset_live_booklet(keep_session_active=True, sync_doc_manager=True)
+            self._reset_live_booklet(keep_session_active=(bundle_completed_msg is None), sync_doc_manager=True)
+            if bundle_completed_msg and hasattr(self, "txt_live_bundle_no"):
+                self.txt_live_bundle_no.clear()
             if show_dialog and not getattr(self, "_suppress_dialogs", False):
-                hash_disp = f"{sha256_hash[:16]}...{sha256_hash[-8:]}" if sha256_hash else "SHA-256 Generated"
-                roster_disp = f"Matched ({cand_info.get('candidate_name', 'Student')})" if cand_info else "Unregistered / Standalone Script"
                 details_html = (
                     f"<b>File:</b> {disp_pdf_path}<br>"
                     f"<b>Pages:</b> {finalized_pages_count}<br>"
-                    f"<b>Generated Barcode:</b> {final_bc}<br>"
+                    f"<b>Unique Code:</b> {final_bc}<br>"
                     f"<b>Paper Code:</b> {active_paper_code or '-'}<br>"
-                    f"<b>Bundle No:</b> {active_bundle_no or '-'}<br>"
-                    f"<b>Serial No:</b> {active_serial_no}<br>"
-                    f"<b>Scanned By (User ID):</b> {active_user_id if active_user_id is not None else '-'}<br>"
-                    f"<b>SHA-256 Binding:</b> {hash_disp}<br>"
-                    f"<b>Roster Reconciliation:</b> {roster_disp}<br>"
-                    f"<b>Sequence Status:</b> {seq_remarks}<br><br>"
-                    "<span style='color: #64748b;'>The record has been logged to PDF Audit Records &amp; Triangulation Ledger. "
-                    "Gallery cleared and ready for the next booklet.</span>"
+                    f"<b>Bundle No:</b> {active_bundle_no or '-'}"
                 )
                 info_dlg = StyledInfoDialog(
                     title="PDF Created",
@@ -10224,16 +10689,14 @@ class OSMScannerView(QWidget):
             proj_id = str(self.combo_project_select.currentData() or "1")
             paper_id = str((self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else None) or "1")
             p_paper_id = self.db._resolve_project_paper_id(paper_id, project_id=proj_id)
-            out_dir = self.txt_config_output_folder.text().strip()
+            out_dir = self._effective_output_base()
             proj_dir = self._resolve_pdf_output_dir(out_dir, proj_id, p_paper_id)
             self._live_session_pdf_dir = proj_dir
-            ts_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-            self._live_session_pdf_path = os.path.join(proj_dir, f"LIVE_{ts_str}.pdf").replace("\\", "/")
             self.lbl_live_status.setText("<b>Session Active</b> — Ready for next booklet (On-The-Go PDF)")
             self.live_pdf_status_bar.setVisible(True)
             self.lbl_live_pdf_status.setText("Ready for next booklet — scan page 1 to build PDF on the go...")
             self.lbl_live_pdf_path.setText(self._live_session_pdf_path)
-            self.btn_compile_live.setEnabled(True)
+            self._sync_compile_button_state()
             if hasattr(self, "btn_correct_page_live"):
                 self.btn_correct_page_live.setEnabled(True)
             self._update_live_config_banner()
@@ -10247,8 +10710,8 @@ class OSMScannerView(QWidget):
         # Hide PDF status bar
         self.live_pdf_status_bar.setVisible(False)
 
-        # Keep action buttons ready
-        self.btn_compile_live.setEnabled(True)
+        # Keep finalize disabled while no pages exist
+        self._sync_compile_button_state()
         if hasattr(self, "btn_correct_page_live"):
             self.btn_correct_page_live.setEnabled(True)
 
@@ -10297,11 +10760,7 @@ class OSMScannerView(QWidget):
             self.table_records.setItem(row, 2, _make_item(str(r.get("generated_barcode", ""))))
             self.table_records.setItem(row, 3, _make_item(str(r.get("inbuilt_barcode") or "-")))
             self.table_records.setItem(row, 4, _make_item(str(r.get("bundle_no") or "-")))
-            uid_val = r.get("user_id")
-            uid_item = _make_item(str(uid_val) if uid_val is not None and str(uid_val) != "" else "-")
-            uid_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.table_records.setItem(row, 5, uid_item)
-            self.table_records.setItem(row, 6, _make_item(str(r.get("total_pages", ""))))
+            self.table_records.setItem(row, 5, _make_item(str(r.get("total_pages", ""))))
 
             if self.table_records.item(row, 1):
                 self.table_records.item(row, 1).setData(Qt.ItemDataRole.UserRole, r.get("pdf_location", ""))
@@ -10324,7 +10783,7 @@ class OSMScannerView(QWidget):
                 sync_item = _make_item("Pending")
                 sync_item.setForeground(QColor("#f59e0b"))
                 sync_item.setToolTip("Waiting for background sync to server scripts table")
-            self.table_records.setItem(row, 7, sync_item)
+            self.table_records.setItem(row, 6, sync_item)
 
     def _open_sync_dialog(self):
         if getattr(self, "tab_db_sync", None):
@@ -10693,12 +11152,12 @@ class OSMScannerView(QWidget):
 
             self.btn_nav_config.setVisible(can_dash)
             self.btn_nav_records.setVisible(can_rec)
-            if hasattr(self, "btn_nav_triangulation"):
-                self.btn_nav_triangulation.setVisible(can_rec or can_dash)
+            # if hasattr(self, "btn_nav_triangulation"):
+            #     self.btn_nav_triangulation.setVisible(can_rec or can_dash)
             if hasattr(self, "btn_nav_receive_copies"):
                 self.btn_nav_receive_copies.setVisible(can_dash or can_rec or can_gen_pdf)
 
-            has_any_ops = can_dash or can_rec or can_gen_pdf or hasattr(self, "btn_nav_triangulation")
+            has_any_ops = can_dash or can_rec or can_gen_pdf
             self.sec_ops.setVisible(has_any_ops)
             self.sec_masters.setVisible(can_masters)
 
@@ -10741,5 +11200,3 @@ class OSMScannerView(QWidget):
                 fallback = self.get_default_permitted_page()
                 if fallback:
                     self.switch_to_page(fallback)
-
-

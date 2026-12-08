@@ -87,7 +87,8 @@ class TestOutputFolderResolution(unittest.TestCase):
             "ocr_validation_mode": "on_scan",
             "ProjectName": "Mid Exam",
         }
-        with patch.object(self.osm_view.db, "get_project_configuration", return_value=fake_cfg):
+        with patch.object(self.osm_view.db, "get_project_configuration", return_value=fake_cfg), \
+             patch("czur_app.ui.osm_scanner_view.get_output_drive", return_value="//192.168.1.16/dev/OSM"):
             self.osm_view._load_saved_project_configuration()
 
         paper_id = self.osm_view.combo_paper_code.currentData() or 1
@@ -95,6 +96,38 @@ class TestOutputFolderResolution(unittest.TestCase):
             self.osm_view.txt_config_output_folder.text().strip(),
             f"//192.168.1.16/dev/OSM/{proj_id}/{paper_id}/copies",
         )
+
+    def test_explicit_output_drive_overrides_stale_db_output_folder(self):
+        proj_id = self.osm_view.combo_project_select.currentData() or 1
+        fake_cfg = {
+            "ProjectConfigId": 4,
+            "ProjectId": proj_id,
+            "TemplateId": self.osm_view.combo_template.currentData(),
+            "UniqueCodeId": self.osm_view.combo_barcode.currentData(),
+            "ProjectPaperId": 44,
+            "PaperId": 44,
+            "output_folder": "//192.168.1.24/e/hosted apps/OSM/OSM/10/44/copies",
+            "ocr_validation_mode": "on_scan",
+            "ProjectName": "December 2026",
+        }
+        new_drive = "//192.168.1.16/dev/OSM"
+        with patch.object(self.osm_view.db, "get_project_configuration", return_value=fake_cfg), \
+             patch("czur_app.ui.osm_scanner_view.get_output_drive", return_value=new_drive):
+            self.osm_view._load_saved_project_configuration()
+            self.assertEqual(self.osm_view._effective_output_base(), new_drive)
+
+        paper_id = self.osm_view.combo_paper_code.currentData() or 1
+        self.assertEqual(
+            self.osm_view.txt_config_output_folder.text().strip(),
+            f"{new_drive}/{proj_id}/{paper_id}/copies",
+        )
+        # Project Dashboard table must not include an Output Directory column
+        headers = [
+            self.osm_view.table_projects.horizontalHeaderItem(i).text().replace(" ⇅", "").strip()
+            for i in range(self.osm_view.table_projects.columnCount())
+        ]
+        self.assertNotIn("Output Directory", headers)
+        self.assertEqual(headers, ["S.No.", "Project Name", "Paper Code", "Template", "Unique Code Rule", "Status", "Actions"])
 
     def test_live_pdf_saves_inside_custom_folder_even_with_osm_in_path(self):
         custom_osm_root = os.path.join(self.tmpdir.name, "share_mock", "OSM").replace("\\", "/")
@@ -108,27 +141,28 @@ class TestOutputFolderResolution(unittest.TestCase):
 
         self.osm_view.set_ocr_validation_mode("off")
         self.osm_view.txt_live_bundle_no.setText("BND-101")
-        self.osm_view._suppress_dialogs = True
-        self.osm_view._start_live_scan_session()
-        self.osm_view._suppress_dialogs = False
-        self.assertTrue(self.osm_view._live_session_active)
-        self.assertTrue(
-            self.osm_view._live_session_pdf_path.startswith(custom_osm_root + "/"),
-            f"Draft PDF path {self.osm_view._live_session_pdf_path} must stay inside {custom_osm_root}",
-        )
+        with patch("czur_app.ui.osm_scanner_view.get_output_drive", return_value=custom_osm_root):
+            self.osm_view._suppress_dialogs = True
+            self.osm_view._start_live_scan_session()
+            self.osm_view._suppress_dialogs = False
+            self.assertTrue(self.osm_view._live_session_active)
+            self.assertTrue(
+                self.osm_view._live_session_pdf_path.startswith(custom_osm_root + "/"),
+                f"Draft PDF path {self.osm_view._live_session_pdf_path} must stay inside {custom_osm_root}",
+            )
 
-        # Scan pages matching template minimum requirement (mock template validation strictly for fast test)
-        img = np.full((300, 220, 3), 240, dtype=np.uint8)
-        cv2.putText(img, "PAGE 1", (20, 150), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (20, 20, 20), 2)
-        p1 = os.path.join(self.tmpdir.name, "p1.jpg")
-        cv2.imwrite(p1, img)
-        self.osm_view.on_live_scan_page_added(p1)
+            # Scan pages matching template minimum requirement (mock template validation strictly for fast test)
+            img = np.full((300, 220, 3), 240, dtype=np.uint8)
+            cv2.putText(img, "PAGE 1", (20, 150), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (20, 20, 20), 2)
+            p1 = os.path.join(self.tmpdir.name, "p1.jpg")
+            cv2.imwrite(p1, img)
+            self.osm_view.on_live_scan_page_added(p1)
 
-        with patch("utils.pdf_generator.PDFGenerator.validate_template_configuration", return_value=(True, "")), \
-             patch.object(self.osm_view.db, "insert_pdf_record", return_value=999999) as mock_ins, \
-             patch.object(self.osm_view.db, "mark_candidate_scanned", return_value=True):
-            self.osm_view._compile_live_booklet(show_dialog=False)
-        self.assertTrue(mock_ins.called)
+            with patch("utils.pdf_generator.PDFGenerator.validate_template_configuration", return_value=(True, "")), \
+                 patch.object(self.osm_view.db, "insert_pdf_record", return_value=999999) as mock_ins, \
+                 patch.object(self.osm_view.db, "mark_candidate_scanned", return_value=True):
+                self.osm_view._compile_live_booklet(show_dialog=False)
+            self.assertTrue(mock_ins.called)
 
         proj_id = str(self.osm_view.combo_project_select.currentData() or "1")
         paper_id = str(self.osm_view.combo_paper_code.currentData() or "1")

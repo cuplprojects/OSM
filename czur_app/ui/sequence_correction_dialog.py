@@ -559,16 +559,8 @@ class SequenceCorrectionDialog(QDialog):
         desc_lbl.setStyleSheet("font-size: 13px; color: #dc2626; font-weight: 600;")
         desc_lbl.setWordWrap(True)
 
-        exp_str = f"Page {self.expected_page}" if self.expected_page is not None else "Unknown"
-        det_str = f"Page {self.detected_page}" if self.detected_page is not None else "Undetected"
-        conf_str = f" (Confidence: {int(self.confidence * 100)}%)" if self.confidence > 0 else ""
-        raw_str = f" &nbsp;•&nbsp; OCR Text: '<b style=\"color: #0f172a;\">{self.raw_text}</b>'{conf_str}" if self.raw_text else ""
-        detail_lbl = QLabel(f"<span style='color: #64748b;'>Expected:</span> <b style='color: #0f172a;'>{exp_str}</b> &nbsp;•&nbsp; <span style='color: #64748b;'>OCR Detected:</span> <b style='color: #0f172a;'>{det_str}</b>{raw_str}")
-        detail_lbl.setStyleSheet("font-size: 12px; color: #64748b;")
-
         text_layout.addWidget(self.lbl_banner_title)
         text_layout.addWidget(desc_lbl)
-        text_layout.addWidget(detail_lbl)
         banner_layout.addLayout(text_layout, 1)
 
         main_layout.addWidget(banner_frame)
@@ -911,190 +903,7 @@ class SequenceCorrectionDialog(QDialog):
         right_layout.setContentsMargins(0, 0, 2, 0)
         right_layout.setSpacing(8)
 
-        # Nudge button unified styling
-        nudge_btn_style = """
-            QPushButton {
-                background-color: #f8fafc;
-                color: #334155;
-                border: 1px solid #cbd5e1;
-                font-size: 11px;
-                font-weight: 600;
-                padding: 4px 4px;
-                border-radius: 5px;
-            }
-            QPushButton:hover {
-                background-color: #e2e8f0;
-                color: #0f172a;
-                border-color: #94a3b8;
-            }
-            QPushButton:pressed {
-                background-color: #cbd5e1;
-            }
-        """
-
-        # Card 1: Page Number ROI Zoom Preview
-        crop_box = QFrame()
-        crop_box.setObjectName("cropBox")
-        crop_box.setStyleSheet("""
-            QFrame#cropBox {
-                background-color: #ffffff;
-                border: 1px solid #e2e8f0;
-                border-radius: 8px;
-            }
-        """)
-        crop_layout = QVBoxLayout(crop_box)
-        crop_layout.setContentsMargins(10, 8, 10, 8)
-        crop_layout.setSpacing(6)
-
-        lbl_crop_hdr = QLabel("<b>Page Number ROI Close-up:</b>")
-        lbl_crop_hdr.setStyleSheet("font-size: 12px; color: #0f172a; font-weight: 700;")
-        crop_layout.addWidget(lbl_crop_hdr)
-
-        # Single Preview
-        self.single_crop_container = QWidget()
-        s_crop_layout = QVBoxLayout(self.single_crop_container)
-        s_crop_layout.setContentsMargins(0, 0, 0, 0)
-        s_crop_layout.setSpacing(6)
-        self.lbl_crop_preview = QLabel("Loading close-up...")
-        self.lbl_crop_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_crop_preview.setMinimumHeight(105)
-        self.lbl_crop_preview.setStyleSheet("background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; color: #64748b; font-size: 11px;")
-        s_crop_layout.addWidget(self.lbl_crop_preview)
-
-        s_nudge_row = QHBoxLayout()
-        s_nudge_row.setSpacing(4)
-        btn_s_left = QPushButton("◀")
-        btn_s_left.setToolTip("Shift ROI Left (-20px)")
-        btn_s_left.setStyleSheet(nudge_btn_style)
-        btn_s_left.clicked.connect(lambda: self.nudge_single_roi(-20, 0))
-        btn_s_up = QPushButton("▲")
-        btn_s_up.setToolTip("Shift ROI Up (-20px)")
-        btn_s_up.setStyleSheet(nudge_btn_style)
-        btn_s_up.clicked.connect(lambda: self.nudge_single_roi(0, -20))
-        btn_s_down = QPushButton("▼")
-        btn_s_down.setToolTip("Shift ROI Down (+20px)")
-        btn_s_down.setStyleSheet(nudge_btn_style)
-        btn_s_down.clicked.connect(lambda: self.nudge_single_roi(0, 20))
-        btn_s_right = QPushButton("▶")
-        btn_s_right.setToolTip("Shift ROI Right (+20px)")
-        btn_s_right.setStyleSheet(nudge_btn_style)
-        btn_s_right.clicked.connect(lambda: self.nudge_single_roi(20, 0))
-        s_nudge_row.addWidget(btn_s_left)
-        s_nudge_row.addWidget(btn_s_up)
-        s_nudge_row.addWidget(btn_s_down)
-        s_nudge_row.addWidget(btn_s_right)
-        s_crop_layout.addLayout(s_nudge_row)
-
-        crop_layout.addWidget(self.single_crop_container)
-
-        # Dual Spread Previews (Left & Right)
-        self.spread_crops_container = QWidget()
-        spread_crops_layout = QHBoxLayout(self.spread_crops_container)
-        spread_crops_layout.setContentsMargins(0, 0, 0, 0)
-        spread_crops_layout.setSpacing(8)
-
-        # Left crop box
-        l_crop_col = QVBoxLayout()
-        lbl_l_tag = QLabel("<b>Left Page # ROI:</b>")
-        lbl_l_tag.setStyleSheet("font-size: 11px; font-weight: 600; color: #0f766e;")
-        l_crop_col.addWidget(lbl_l_tag)
-        self.lbl_crop_left = QLabel("Left ROI")
-        self.lbl_crop_left.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_crop_left.setMinimumHeight(90)
-        self.lbl_crop_left.setStyleSheet("background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; color: #64748b; font-size: 11px;")
-        l_crop_col.addWidget(self.lbl_crop_left)
-
-        l_nudge_row = QHBoxLayout()
-        l_nudge_row.setSpacing(4)
-        btn_l_left = QPushButton("◀")
-        btn_l_left.setToolTip("Shift Left Page ROI Left (-20px)")
-        btn_l_left.setStyleSheet(nudge_btn_style)
-        btn_l_left.clicked.connect(lambda: self.nudge_left_roi(-20, 0))
-        btn_l_up = QPushButton("▲")
-        btn_l_up.setToolTip("Shift Left Page ROI Up (-20px)")
-        btn_l_up.setStyleSheet(nudge_btn_style)
-        btn_l_up.clicked.connect(lambda: self.nudge_left_roi(0, -20))
-        btn_l_down = QPushButton("▼")
-        btn_l_down.setToolTip("Shift Left Page ROI Down (+20px)")
-        btn_l_down.setStyleSheet(nudge_btn_style)
-        btn_l_down.clicked.connect(lambda: self.nudge_left_roi(0, 20))
-        btn_l_right = QPushButton("▶")
-        btn_l_right.setToolTip("Shift Left Page ROI Right (+20px)")
-        btn_l_right.setStyleSheet(nudge_btn_style)
-        btn_l_right.clicked.connect(lambda: self.nudge_left_roi(20, 0))
-        l_nudge_row.addWidget(btn_l_left)
-        l_nudge_row.addWidget(btn_l_up)
-        l_nudge_row.addWidget(btn_l_down)
-        l_nudge_row.addWidget(btn_l_right)
-        l_crop_col.addLayout(l_nudge_row)
-
-        spread_crops_layout.addLayout(l_crop_col)
-
-        # Right crop box
-        r_crop_col = QVBoxLayout()
-        lbl_r_tag = QLabel("<b>Right Page # ROI:</b>")
-        lbl_r_tag.setStyleSheet("font-size: 11px; font-weight: 600; color: #059669;")
-        r_crop_col.addWidget(lbl_r_tag)
-        self.lbl_crop_right = QLabel("Right ROI")
-        self.lbl_crop_right.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_crop_right.setMinimumHeight(90)
-        self.lbl_crop_right.setStyleSheet("background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; color: #64748b; font-size: 11px;")
-        r_crop_col.addWidget(self.lbl_crop_right)
-
-        r_nudge_row = QHBoxLayout()
-        r_nudge_row.setSpacing(4)
-        btn_r_left = QPushButton("◀")
-        btn_r_left.setToolTip("Shift Right Page ROI Left (-20px)")
-        btn_r_left.setStyleSheet(nudge_btn_style)
-        btn_r_left.clicked.connect(lambda: self.nudge_right_roi(-20, 0))
-        btn_r_up = QPushButton("▲")
-        btn_r_up.setToolTip("Shift Right Page ROI Up (-20px)")
-        btn_r_up.setStyleSheet(nudge_btn_style)
-        btn_r_up.clicked.connect(lambda: self.nudge_right_roi(0, -20))
-        btn_r_down = QPushButton("▼")
-        btn_r_down.setToolTip("Shift Right Page ROI Down (+20px)")
-        btn_r_down.setStyleSheet(nudge_btn_style)
-        btn_r_down.clicked.connect(lambda: self.nudge_right_roi(0, 20))
-        btn_r_right = QPushButton("▶")
-        btn_r_right.setToolTip("Shift Right Page ROI Right (+20px)")
-        btn_r_right.setStyleSheet(nudge_btn_style)
-        btn_r_right.clicked.connect(lambda: self.nudge_right_roi(20, 0))
-        r_nudge_row.addWidget(btn_r_left)
-        r_nudge_row.addWidget(btn_r_up)
-        r_nudge_row.addWidget(btn_r_down)
-        r_nudge_row.addWidget(btn_r_right)
-        r_crop_col.addLayout(r_nudge_row)
-
-        btn_r_align = QPushButton("Reset / Align with Left")
-        btn_r_align.setToolTip("Resets Right Page ROI to match Left Page baseline height and symmetrical margin")
-        btn_r_align.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_r_align.setStyleSheet("""
-            QPushButton {
-                background-color: #f0fdfa;
-                color: #0f766e;
-                font-size: 11px;
-                font-weight: 600;
-                padding: 5px 8px;
-                border-radius: 5px;
-                border: 1px solid #99f6e4;
-            }
-            QPushButton:hover {
-                background-color: #ccfbf1;
-            }
-            QPushButton:pressed {
-                background-color: #99f6e4;
-            }
-        """)
-        btn_r_align.clicked.connect(self.align_right_roi_with_left)
-        r_crop_col.addWidget(btn_r_align)
-
-        spread_crops_layout.addLayout(r_crop_col)
-
-        crop_layout.addWidget(self.spread_crops_container)
-        self.spread_crops_container.setVisible(self.is_spread)
-        self.single_crop_container.setVisible(not self.is_spread)
-
-        right_layout.addWidget(crop_box)
+        # Page Number ROI Close-up panel omitted per streamlined correction sidebar layout
 
         # Standard Spinbox style
         spin_style = f"""
@@ -1495,8 +1304,9 @@ class SequenceCorrectionDialog(QDialog):
         self.is_spread = checked
         self.single_page_container.setVisible(not checked)
         self.spread_page_container.setVisible(checked)
-        self.spread_crops_container.setVisible(checked)
-        self.lbl_crop_preview.setVisible(not checked)
+        if hasattr(self, "spread_crops_container") and hasattr(self, "lbl_crop_preview"):
+            self.spread_crops_container.setVisible(checked)
+            self.lbl_crop_preview.setVisible(not checked)
         self._load_document_image()
 
     def _on_left_page_changed(self, val: int):
@@ -1530,14 +1340,16 @@ class SequenceCorrectionDialog(QDialog):
             self.btn_spread_apply.setText(f"Keep as Spread (Pages {lp} && {rp})")
 
     def _load_document_image(self):
-        """Loads full document image and generates Page Number ROI close-up(s)."""
+        """Loads full document image and updates canvas ROIs."""
         if not self.image_path or not os.path.exists(self.image_path):
-            self.lbl_crop_preview.setText("Image file not found")
+            if hasattr(self, "lbl_crop_preview"):
+                self.lbl_crop_preview.setText("Image file not found")
             return
 
         pix = QPixmap(self.image_path)
         if pix.isNull():
-            self.lbl_crop_preview.setText("Cannot decode image")
+            if hasattr(self, "lbl_crop_preview"):
+                self.lbl_crop_preview.setText("Cannot decode image")
             return
 
         pw, ph = pix.width(), pix.height()
@@ -1778,6 +1590,8 @@ class SequenceCorrectionDialog(QDialog):
 
     def _generate_dual_roi_crops(self, full_pixmap: QPixmap, left_roi: Tuple, right_roi: Tuple):
         """Extracts and scales both Left and Right Page Number ROI crops for visual comparison."""
+        if not hasattr(self, "lbl_crop_left") or not hasattr(self, "lbl_crop_right"):
+            return
         pw, ph = full_pixmap.width(), full_pixmap.height()
         lx, ly, lw, lh = left_roi
         rx, ry, rw, rh = right_roi
@@ -1799,6 +1613,8 @@ class SequenceCorrectionDialog(QDialog):
 
     def _generate_roi_crop(self, full_pixmap: QPixmap, scaled_roi: Optional[Tuple] = None):
         """Extracts and scales the Page Number ROI crop for instant visual check."""
+        if not hasattr(self, "lbl_crop_preview"):
+            return
         pw = full_pixmap.width()
         ph = full_pixmap.height()
 

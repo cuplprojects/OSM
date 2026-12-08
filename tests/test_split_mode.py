@@ -121,6 +121,38 @@ class TestSplitModeAndCrop(unittest.TestCase):
         finally:
             win.close()
 
+    def test_split_on_by_default_and_finalize_disabled_when_empty(self):
+        win = MainWindow()
+        try:
+            # 1. Scan mode Auto Split must be ON by default at startup
+            self.assertTrue(win.btn_split_mode.isChecked())
+            self.assertEqual(win.btn_split_mode.text(), "Split: ON")
+            self.assertEqual(win.combo_scan_mode.currentData(), "book")
+
+            # 2. Finalize Save PDF must be disabled when gallery & live booklet have 0 pages
+            win.osm_view.live_booklet_images.clear()
+            win.doc_manager.pages.clear()
+            win._update_banner_ui_active({"project_name": "P", "total_pages": 4, "pdf_filename": "draft.pdf"})
+            self.assertFalse(win.btn_banner_finalize.isEnabled())
+            self.assertFalse(win.osm_view.btn_compile_live.isEnabled())
+
+            # Clicking while empty must not trigger compilation
+            with patch.object(win.osm_view, "_compile_live_booklet") as mock_comp:
+                win._on_banner_finalize_clicked()
+                mock_comp.assert_not_called()
+
+            # Adding a page enables Finalize Save PDF; clearing disables it again
+            img = _make_wood_background(400, 300)
+            win.doc_manager.add_scanned_image(img, auto_deskew=False, auto_crop=False)
+            win.refresh_sidebar_pages()
+            self.assertTrue(win.btn_banner_finalize.isEnabled())
+
+            win.doc_manager.clear_project()
+            win.refresh_sidebar_pages()
+            self.assertFalse(win.btn_banner_finalize.isEnabled())
+        finally:
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

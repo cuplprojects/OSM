@@ -53,6 +53,29 @@ class TestRecaptureLiveCameraPreview(unittest.TestCase):
             main_window=mw,
         )
         try:
+            dlg.show()
+            self.app.processEvents()
+
+            # 0. On open: no page selected & neither preview panel is shown by default
+            self.assertEqual(dlg.table_pages.currentRow(), -1)
+            self.assertFalse(dlg.right_widget.isVisible())
+            self.assertFalse(dlg._live_cam_timer.isActive())
+
+            # 1. Click a page row -> shows ONLY single Current Page Image + Retake button
+            dlg.table_pages.selectRow(0)
+            self.app.processEvents()
+            self.assertTrue(dlg.right_widget.isVisible())
+            self.assertTrue(dlg.box_current_image.isVisible())
+            self.assertFalse(dlg.box_staged_image.isVisible())
+            self.assertTrue(dlg.btn_start_retake.isVisible())
+            self.assertFalse(dlg.btn_recapture.isVisible())
+            self.assertFalse(dlg._live_cam_timer.isActive())
+
+            # 2. Click Retake Picture -> reveals Live Camera Feed + capture/replace controls
+            dlg.btn_start_retake.click()
+            self.app.processEvents()
+            self.assertTrue(dlg.box_staged_image.isVisible())
+            self.assertTrue(dlg.btn_recapture.isVisible())
             self.assertEqual(dlg.preview_stack.currentIndex(), 0)
             self.assertEqual(dlg.lbl_preview_hdr.text(), "LIVE CAMERA FEED")
             self.assertFalse(dlg.live_camera_preview.show_info_overlay)
@@ -99,6 +122,8 @@ class TestRecaptureLiveCameraPreview(unittest.TestCase):
         )
         try:
             self.assertIs(dlg.main_window, mw)
+            dlg.table_pages.selectRow(0)
+            dlg._enter_live_retake_mode()
             self.assertEqual(dlg.preview_stack.currentIndex(), 0)
             self.assertTrue(dlg.live_camera_preview._is_camera_offline)
             self.assertEqual(dlg.live_camera_preview._offline_message, "No Camera Connected")

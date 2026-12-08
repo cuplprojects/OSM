@@ -88,22 +88,19 @@ class _FakeCursor:
                 self._results = [dict(r) for r in self.state["local_pdf_records"] if r["id"] == rid][:1]
             elif q_low.startswith("select * from pdf_records"):
                 self._results = [dict(r) for r in self.state["local_pdf_records"]]
-            elif q_low.startswith("select id, sync_status, status from pdf_records where pdf_id ="):
-                pid = params[0]
-                self._results = [dict(r) for r in self.state["local_pdf_records"] if str(r.get("pdf_id")) == str(pid)][:1]
-            elif "where generated_barcode = %s and pdf_location = %s" in q_low:
+            elif "where generated_unique_code = %s and pdf_location = %s" in q_low or "where generated_barcode = %s and pdf_location = %s" in q_low:
                 bc, loc = params
                 self._results = [
                     dict(r)
                     for r in self.state["local_pdf_records"]
-                    if r["generated_barcode"] == bc and r["pdf_location"] == loc and not r.get("pdf_id")
+                    if (r.get("generated_unique_code") or r.get("generated_barcode")) == bc and r["pdf_location"] == loc
                 ][:1]
-            elif "where inbuilt_barcode = %s and pdf_location = %s" in q_low:
+            elif "where inbuilt_unique_code = %s and pdf_location = %s" in q_low or "where inbuilt_barcode = %s and pdf_location = %s" in q_low:
                 ibc, loc = params
                 self._results = [
                     dict(r)
                     for r in self.state["local_pdf_records"]
-                    if r.get("inbuilt_barcode") == ibc and r["pdf_location"] == loc and not r.get("pdf_id")
+                    if (r.get("inbuilt_unique_code") or r.get("inbuilt_barcode")) == ibc and r["pdf_location"] == loc
                 ][:1]
             elif q_low.startswith("insert into pdf_records"):
                 next_id = max([r["id"] for r in self.state["local_pdf_records"]], default=0) + 1
@@ -113,23 +110,20 @@ class _FakeCursor:
                     "projectpaperid": params[1],
                     "pdf_name": params[2],
                     "pdf_location": params[3],
-                    "generated_barcode": params[4],
-                    "inbuilt_barcode": params[5],
+                    "generated_unique_code": params[4],
+                    "inbuilt_unique_code": params[5],
                     "total_pages": params[6],
                     "status": params[7],
                     "created_at": params[8],
-                    "pdf_id": params[9],
                     "sync_status": 1,
                 })
                 self.lastrowid = next_id
                 self.rowcount = 1
             elif q_low.startswith("update pdf_records set sync_status = 1"):
-                pdf_id_val, rid = params
+                rid = params[0]
                 for r in self.state["local_pdf_records"]:
                     if r["id"] == rid:
                         r["sync_status"] = 1
-                        if pdf_id_val is not None:
-                            r["pdf_id"] = pdf_id_val
                         self.rowcount = 1
             elif q_low.startswith("show columns from pdf_records"):
                 self._results = [{"Field": "col"}]
@@ -172,7 +166,7 @@ class TestSyncDuplicateBarcode(unittest.TestCase):
         state = {
             "local_indexes": [
                 {"Key_name": "PRIMARY", "Column_name": "id", "Non_unique": 0},
-                {"Key_name": "idx_pdf_generated_barcode", "Column_name": "generated_barcode", "Non_unique": 1},
+                {"Key_name": "idx_pdf_generated_unique_code", "Column_name": "generated_unique_code", "Non_unique": 1},
             ],
             "peer_indexes": [
                 {"Key_name": "PRIMARY", "Column_name": "Id", "Non_unique": 0},
@@ -195,13 +189,12 @@ class TestSyncDuplicateBarcode(unittest.TestCase):
             "local_pdf_records": [
                 {
                     "id": 1,
-                    "pdf_id": "500",
                     "project_id": 1,
                     "projectpaperid": 1,
                     "pdf_name": "EXAM2026-001_first.pdf",
                     "pdf_location": "OSM/1/1/copies/EXAM2026-001_first.pdf",
-                    "generated_barcode": "EXAM2026-001",
-                    "inbuilt_barcode": "IN-1",
+                    "generated_unique_code": "EXAM2026-001",
+                    "inbuilt_unique_code": "IN-1",
                     "total_pages": 4,
                     "status": "pending",
                     "sync_status": 1,
@@ -209,13 +202,12 @@ class TestSyncDuplicateBarcode(unittest.TestCase):
                 },
                 {
                     "id": 2,
-                    "pdf_id": None,
                     "project_id": 1,
                     "projectpaperid": 1,
                     "pdf_name": "EXAM2026-001_second.pdf",
                     "pdf_location": "OSM/1/1/copies/EXAM2026-001_second.pdf",
-                    "generated_barcode": "EXAM2026-001",
-                    "inbuilt_barcode": "IN-1",
+                    "generated_unique_code": "EXAM2026-001",
+                    "inbuilt_unique_code": "IN-1",
                     "total_pages": 6,
                     "status": "pending",
                     "sync_status": 0,
@@ -236,7 +228,6 @@ class TestSyncDuplicateBarcode(unittest.TestCase):
         self.assertEqual(state["peer_scripts"][1]["GeneratedBarcode"], "EXAM2026-001")
         self.assertEqual(state["peer_scripts"][1]["CleanPdfUrl"], "OSM/1/1/copies/EXAM2026-001_second.pdf")
         self.assertEqual(state["local_pdf_records"][1]["sync_status"], 1)
-        self.assertEqual(state["local_pdf_records"][1]["pdf_id"], "501")
 
         # Subsequent sync keeps both entries distinct on both sides and pulls/pushes zero duplicates
         pulled2, pushed2 = svc._sync_pdf_records(loc_cur, peer_cur)
@@ -268,13 +259,12 @@ class TestSyncDuplicateBarcode(unittest.TestCase):
             "local_pdf_records": [
                 {
                     "id": 99,
-                    "pdf_id": None,
                     "project_id": 1,
                     "projectpaperid": 1,
                     "pdf_name": "second.pdf",
                     "pdf_location": "second.pdf",
-                    "generated_barcode": "EXAM-DUP-1",
-                    "inbuilt_barcode": "B1",
+                    "generated_unique_code": "EXAM-DUP-1",
+                    "inbuilt_unique_code": "B1",
                     "total_pages": 2,
                     "status": "pending",
                     "sync_status": 0,
@@ -294,7 +284,6 @@ class TestSyncDuplicateBarcode(unittest.TestCase):
         self.assertEqual(state["peer_scripts"][1]["Id"], 11)
         self.assertEqual(state["peer_scripts"][1]["GeneratedBarcode"], "EXAM-DUP-1")
         self.assertEqual(state["peer_scripts"][1]["CleanPdfUrl"], "second.pdf")
-        self.assertEqual(state["local_pdf_records"][0]["pdf_id"], "11")
         self.assertEqual(state["local_pdf_records"][0]["sync_status"], 1)
 
 

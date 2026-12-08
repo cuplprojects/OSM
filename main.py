@@ -19,10 +19,25 @@ from czur_app.ui.main_window import MainWindow
 from czur_app.ui.login_dialog import LoginDialog
 
 def main():
-    # Setup logging
+    # Setup logging (console + persistent user log file for frozen builds)
+    log_handlers = [logging.StreamHandler()]
+    try:
+        log_dir = os.path.join(
+            os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
+            "OSMScannerStudio",
+            "logs",
+        )
+        os.makedirs(log_dir, exist_ok=True)
+        log_handlers.append(
+            logging.FileHandler(os.path.join(log_dir, "app.log"), encoding="utf-8")
+        )
+    except Exception:
+        pass
     logging.basicConfig(
         level=logging.INFO,
-        format="[%(asctime)s] [%(levelname)s] [%(name)s]: %(message)s"
+        format="[%(asctime)s] [%(levelname)s] [%(name)s]: %(message)s",
+        handlers=log_handlers,
+        force=True,
     )
 
     # Assign explicit Windows AppUserModelID before QApplication so taskbar uses our app icon

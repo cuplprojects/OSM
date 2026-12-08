@@ -402,7 +402,7 @@ class BarcodeReader:
         else:
             pat = str(cfg.get("CustomFormat") or "")
             m_sep = re.search(r"\{(?:PAPER_CODE|BUNDLE_NO)\}([^{A-Za-z0-9]*)\{(?:BUNDLE_NO|SERIAL)\}", pat)
-            sep = m_sep.group(1) if m_sep else "-"
+            sep = m_sep.group(1) if m_sep else ""
         inc_pc = bool(int(cfg.get("IncludePaperCode", 1)) if str(cfg.get("IncludePaperCode", 1)).isdigit() else cfg.get("IncludePaperCode", True))
         inc_bn = bool(int(cfg.get("IncludeBundleNo", 1)) if str(cfg.get("IncludeBundleNo", 1)).isdigit() else cfg.get("IncludeBundleNo", True))
         digits = max(1, min(8, int(cfg.get("SerialDigits") or 3)))

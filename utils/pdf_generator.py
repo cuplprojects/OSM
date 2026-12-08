@@ -9,6 +9,7 @@ import hashlib
 import io
 import logging
 import os
+import re
 import tempfile
 import uuid
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -193,11 +194,11 @@ class PDFGenerator:
         page_num: int,
         total_pages: int,
         stamp_position: str = "TOP_RIGHT",
-        barcode_type: str = "Code 128"
+        barcode_type: str = "UNIQUE_CODE"
     ):
         """
-        Renders a crisp vector Code128 or QR barcode stamp onto the ReportLab PDF canvas
-        with a perfectly fitted, centered, high-contrast background plate.
+        Renders a crisp text-only Unique Code stamp onto the ReportLab PDF canvas
+        with a clean high-contrast background plate (no barcode bars, no page number).
         """
         try:
             from reportlab.lib.colors import black, HexColor
@@ -205,127 +206,48 @@ class PDFGenerator:
             stamp_position = stamp_position.upper().replace("-", "_").replace(" ", "_")
             pdf_canvas.saveState()
 
-            if "QR" in barcode_type and qrcode is not None:
-                qr_size = 36.0
-                font_bold = "Helvetica-Bold"
-                font_reg = "Helvetica"
-                text_line1 = barcode_val
-                text_line2 = f"Page {page_num} of {total_pages}"
-                
-                t1_w = pdf_canvas.stringWidth(text_line1, font_bold, 7.5)
-                t2_w = pdf_canvas.stringWidth(text_line2, font_reg, 6.5)
-                text_w = max(t1_w, t2_w)
-                
-                stamp_w = qr_size + text_w + 24.0
-                stamp_h = qr_size + 14.0
-                margin = 15.0
+            font_name = "Helvetica-Bold"
+            font_size = 11.0
+            code_text = str(barcode_val or "").strip()
+            text_w = pdf_canvas.stringWidth(code_text, font_name, font_size)
 
-                if "TOP_LEFT" in stamp_position:
-                    plate_x = margin
-                    plate_y = page_h - stamp_h - margin
-                elif "BOTTOM_RIGHT" in stamp_position:
-                    plate_x = page_w - stamp_w - margin
-                    plate_y = margin
-                elif "BOTTOM_LEFT" in stamp_position:
-                    plate_x = margin
-                    plate_y = margin
-                elif "TOP_CENTER" in stamp_position:
-                    plate_x = (page_w - stamp_w) / 2.0
-                    plate_y = page_h - stamp_h - margin
-                elif "BOTTOM_CENTER" in stamp_position:
-                    plate_x = (page_w - stamp_w) / 2.0
-                    plate_y = margin
-                else:
-                    plate_x = page_w - stamp_w - margin
-                    plate_y = page_h - stamp_h - margin
+            stamp_w = max(text_w + 22.0, 72.0)
+            stamp_h = font_size + 14.0
+            margin = 15.0
 
-                # Draw crisp background plate
-                pdf_canvas.setFillColorRGB(1.0, 1.0, 1.0, alpha=0.96)
-                pdf_canvas.setStrokeColor(HexColor("#94a3b8"))
-                pdf_canvas.setLineWidth(0.75)
-                pdf_canvas.roundRect(plate_x, plate_y, stamp_w, stamp_h, radius=3, fill=1, stroke=1)
-
-                # Reset fill color to solid black before drawing QR and text
-                pdf_canvas.setFillColor(black)
-                pdf_canvas.setStrokeColor(black)
-
-                # Render QR
-                qr = qrcode.QRCode(box_size=2, border=1)
-                qr.add_data(barcode_val)
-                qr.make(fit=True)
-                qr_img = qr.make_image(fill_color="black", back_color="white")
-                buf = io.BytesIO()
-                qr_img.save(buf, format="PNG")
-                buf.seek(0)
-                pdf_canvas.drawImage(ImageReader(buf), plate_x + 6.0, plate_y + 7.0, width=qr_size, height=qr_size)
-
-                # Render Text
-                pdf_canvas.setFillColor(black)
-                pdf_canvas.setFont(font_bold, 7.5)
-                pdf_canvas.drawString(plate_x + qr_size + 12.0, plate_y + 22.0, text_line1)
-                pdf_canvas.setFont(font_reg, 6.5)
-                pdf_canvas.drawString(plate_x + qr_size + 12.0, plate_y + 10.0, text_line2)
-
+            if "TOP_LEFT" in stamp_position:
+                plate_x = margin
+                plate_y = page_h - stamp_h - margin
+            elif "BOTTOM_RIGHT" in stamp_position:
+                plate_x = page_w - stamp_w - margin
+                plate_y = margin
+            elif "BOTTOM_LEFT" in stamp_position:
+                plate_x = margin
+                plate_y = margin
+            elif "TOP_CENTER" in stamp_position:
+                plate_x = (page_w - stamp_w) / 2.0
+                plate_y = page_h - stamp_h - margin
+            elif "BOTTOM_CENTER" in stamp_position:
+                plate_x = (page_w - stamp_w) / 2.0
+                plate_y = margin
             else:
-                from reportlab.graphics.barcode import code128
-                # Code 128
-                str_len = len(barcode_val)
-                bar_w = 0.65 if str_len > 25 else 0.72
-                bar_h = 20.0
-                font_name = "Helvetica-Bold"
-                font_size = 7.0
-                text_str = f"{barcode_val} | Pg {page_num}/{total_pages}"
+                plate_x = page_w - stamp_w - margin
+                plate_y = page_h - stamp_h - margin
 
-                bc = code128.Code128(barcode_val, barHeight=bar_h, barWidth=bar_w)
-                bc_w = bc.width
-                text_w = pdf_canvas.stringWidth(text_str, font_name, font_size)
+            # Crisp semi-opaque white background badge with subtle border
+            pdf_canvas.setFillColorRGB(1.0, 1.0, 1.0, alpha=0.96)
+            pdf_canvas.setStrokeColor(HexColor("#94a3b8"))
+            pdf_canvas.setLineWidth(0.75)
+            pdf_canvas.roundRect(plate_x, plate_y, stamp_w, stamp_h, radius=3, fill=1, stroke=1)
 
-                stamp_w = max(bc_w, text_w) + 20.0
-                stamp_h = bar_h + font_size + 16.0
-                margin = 15.0
-
-                if "TOP_LEFT" in stamp_position:
-                    plate_x = margin
-                    plate_y = page_h - stamp_h - margin
-                elif "BOTTOM_RIGHT" in stamp_position:
-                    plate_x = page_w - stamp_w - margin
-                    plate_y = margin
-                elif "BOTTOM_LEFT" in stamp_position:
-                    plate_x = margin
-                    plate_y = margin
-                elif "TOP_CENTER" in stamp_position:
-                    plate_x = (page_w - stamp_w) / 2.0
-                    plate_y = page_h - stamp_h - margin
-                elif "BOTTOM_CENTER" in stamp_position:
-                    plate_x = (page_w - stamp_w) / 2.0
-                    plate_y = margin
-                else:
-                    plate_x = page_w - stamp_w - margin
-                    plate_y = page_h - stamp_h - margin
-
-                # Draw crisp semi-opaque white background card
-                pdf_canvas.setFillColorRGB(1.0, 1.0, 1.0, alpha=0.96)
-                pdf_canvas.setStrokeColor(HexColor("#94a3b8"))
-                pdf_canvas.setLineWidth(0.75)
-                pdf_canvas.roundRect(plate_x, plate_y, stamp_w, stamp_h, radius=3, fill=1, stroke=1)
-
-                # Reset fill and stroke colors to solid black before rendering Code 128 barcode bars
-                pdf_canvas.setFillColor(black)
-                pdf_canvas.setStrokeColor(black)
-
-                # Center the barcode in the card
-                bc_x = plate_x + (stamp_w - bc_w) / 2.0
-                bc_y = plate_y + font_size + 8.0
-                bc.drawOn(pdf_canvas, bc_x, bc_y)
-
-                # Draw human-readable text centered at the bottom of the card
-                pdf_canvas.setFillColor(black)
-                pdf_canvas.setFont(font_name, font_size)
-                pdf_canvas.drawCentredString(plate_x + (stamp_w / 2.0), plate_y + 5.0, text_str)
+            # Unique Code text only (no barcode graphic, no page number)
+            pdf_canvas.setFillColor(black)
+            pdf_canvas.setFont(font_name, font_size)
+            pdf_canvas.drawCentredString(plate_x + (stamp_w / 2.0), plate_y + 7.5, code_text)
 
             pdf_canvas.restoreState()
         except Exception as e:
-            logger.warning(f"Could not stamp vector barcode: {e}")
+            logger.warning(f"Could not stamp unique code: {e}")
 
     @classmethod
     def _should_blur_page(cls, template_config: Optional[Dict[str, Any]], page_idx: int) -> Tuple[bool, str]:
@@ -606,8 +528,8 @@ class PDFGenerator:
         eff_brightness_pages = template_config.get("brightness_pages", "ALL") or "ALL"
 
         stamp_pos = barcode_config.get("Position", "TOP_RIGHT")
-        b_type = barcode_config.get("BarcodeType", "Code 128")
-        custom_fmt = barcode_config.get("CustomFormat", "{PAPER_CODE}-{BUNDLE_NO}-{SERIAL}-P{PAGE:02d}")
+        b_type = barcode_config.get("BarcodeType", "UNIQUE_CODE")
+        custom_fmt = barcode_config.get("CustomFormat", "{PAPER_CODE}{BUNDLE_NO}{SERIAL}")
         prefix = barcode_config.get("Prefix", "")
         s_digits = max(1, min(8, int(barcode_config.get("SerialDigits") or 3)))
         serial_str = ""
@@ -690,25 +612,25 @@ class PDFGenerator:
 
                     c.drawImage(draw_source, pos_x, pos_y, width=draw_w, height=draw_h)
 
-                    # Stamp Barcode on every page
-                    if stamp_barcode and barcode_value:
+                    # Stamp Unique Code ONLY on the first page of each copy (no page number)
+                    if stamp_barcode and barcode_value and idx == 0:
                         try:
                             if "{PREFIX}" in custom_fmt or "{BOOKLET_ID}" in custom_fmt:
-                                page_specific_barcode = f"{barcode_value}-P{p_num:02d}"
+                                page_specific_barcode = str(barcode_value)
                             else:
-                                page_specific_barcode = custom_fmt.format(
+                                fmt_no_page = re.sub(r"[-_/]*P?\{PAGE[^}]*\}", "", str(custom_fmt or ""))
+                                page_specific_barcode = fmt_no_page.format(
                                     BARCODE=str(barcode_value),
                                     PAPER_CODE=str(paper_code or ""),
                                     BUNDLE_NO=str(bundle_no or ""),
                                     SERIAL=serial_str or clean_booklet_id,
                                     PREFIX="",
                                     BOOKLET_ID=clean_booklet_id,
-                                    PAGE=p_num
                                 ).strip("-_/")
                         except Exception:
-                            page_specific_barcode = f"{barcode_value}-P{p_num:02d}"
+                            page_specific_barcode = str(barcode_value)
                         if not page_specific_barcode:
-                            page_specific_barcode = f"{barcode_value}-P{p_num:02d}"
+                            page_specific_barcode = str(barcode_value)
 
                         cls._draw_barcode_stamp(
                             c, page_specific_barcode, a4_w, a4_h, p_num, total_p,

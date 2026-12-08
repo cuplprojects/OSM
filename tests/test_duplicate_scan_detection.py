@@ -1058,6 +1058,107 @@ class TestDuplicateScanDetection(unittest.TestCase):
         finally:
             dlg.close()
 
+    def test_camera_shifted_duplicate_spread_with_undetected_and_ocr_misread_shows_all_matched_pages(self):
+        """
+        Regression test for real-world camera-shifted duplicate spread:
+        Spread 1 = Scan #2 (undetected back-cover text) + Scan #3 (Page 1).
+        Spread 2 = Scan #4 (5px camera-shifted back-cover, UNDETECTED) + Scan #5 (5px shifted Page 1 misread as Page 3).
+        Must detect DUPLICATE (not UNDETECTED), link both {2,4} and {3,5}, show all 4 matched pages, and label origin.
+        """
+        from czur_app.ui.sequence_correction_dialog import SequenceCorrectionDialog
+
+        cov = _make_page_image("COVER", seed_offset=40)
+        left_orig = _make_page_image("Please do not write", seed_offset=5)
+        cv2.putText(left_orig, "DO NOT WRITE HERE", (80, 420), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (20, 20, 20), 3)
+        right_orig = _make_page_image("1", seed_offset=10)
+        cv2.putText(right_orig, "VKSU", (70, 80), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (20, 20, 20), 3)
+
+        # Shift by (14, 10) full-res px (~5px in 320x240 fingerprint) + slight exposure offset
+        m_shift = np.float32([[1, 0, 14], [0, 1, 10]])
+        left_shifted = cv2.warpAffine(left_orig, m_shift, (left_orig.shape[1], left_orig.shape[0]), borderValue=(245, 245, 245))
+        left_shifted = np.clip(left_shifted.astype(np.int16) - 6, 0, 255).astype(np.uint8)
+        right_shifted = cv2.warpAffine(right_orig, m_shift, (right_orig.shape[1], right_orig.shape[0]), borderValue=(245, 245, 245))
+
+        osm = OSMScannerView(self.dm)
+        osm._suppress_dialogs = True
+        try:
+            names_imgs = [
+                ("cov.jpg", cov),
+                ("s1_left.jpg", left_orig), ("s1_right.jpg", right_orig),
+                ("s2_left.jpg", left_shifted), ("s2_right.jpg", right_shifted),
+            ]
+            paths = []
+            for fname, im in names_imgs:
+                fp = os.path.join(self.test_dir, fname).replace("\\", "/")
+                cv2.imwrite(fp, im)
+                paths.append(fp)
+
+            osm.live_booklet_images = list(paths)
+            osm.live_detected_pages = [None, None, 1, None, None]
+            osm._live_path_meta = {
+                paths[1]: {"page_side": "left", "spread_stem": "s1"},
+                paths[2]: {"page_side": "right", "spread_stem": "s1"},
+                paths[3]: {"page_side": "left", "spread_stem": "s2"},
+                paths[4]: {"page_side": "right", "spread_stem": "s2"},
+            }
+            osm._live_spread_groups = {
+                paths[1]: [paths[1], paths[2]], paths[2]: [paths[1], paths[2]],
+                paths[3]: [paths[3], paths[4]], paths[4]: [paths[3], paths[4]],
+            }
+            osm._pending_live_batches = {
+                "batch_s2": {"expected": 2, "completed": 0, "results": [], "suppress_popup": False}
+            }
+            osm.table_live_pages.setRowCount(5)
+
+            events = []
+            osm.live_session_page_analyzed.connect(lambda d: events.append(d))
+
+            # Scan #4: camera-shifted back-cover (OCR undetected)
+            osm._on_live_page_analyzed({
+                "row": 3, "scan_idx": 4, "det_page": None, "exp_page": 2,
+                "raw_text": "", "conf": 0.0, "status": "⚠ Page Undetected (Expected Page 2)",
+                "is_seq_valid": False, "seq_error_type": "UNDETECTED",
+                "total_exp": 5, "image_path": paths[3],
+            }, batch_id="batch_s2")
+
+            # Scan #5: camera-shifted Page 1 (OCR misread as Page 3 matching exp_page=3)
+            osm._on_live_page_analyzed({
+                "row": 4, "scan_idx": 5, "det_page": 3, "exp_page": 3,
+                "raw_text": "3", "conf": 0.90, "status": "✔ Page 3 (In Sequence)",
+                "is_seq_valid": True, "seq_error_type": None,
+                "total_exp": 5, "image_path": paths[4],
+            }, batch_id="batch_s2")
+
+            final_evts = [e for e in events if not e.get("batch_pending")]
+            self.assertTrue(final_evts)
+            merged = final_evts[-1]
+            self.assertEqual(merged["seq_error_type"], "DUPLICATE")
+            dup_imgs = merged.get("duplicate_images", [])
+            self.assertEqual([d["scan_idx"] for d in dup_imgs], [2, 4, 3, 5])
+            by_idx = {d["scan_idx"]: d for d in dup_imgs}
+            self.assertEqual(by_idx[4]["duplicate_of_scan_idx"], 2)
+            self.assertEqual(by_idx[5]["duplicate_of_scan_idx"], 3)
+            self.assertIn("Current Duplicate of Scan #2", by_idx[4]["label"])
+
+            dlg = SequenceCorrectionDialog(
+                image_path=merged["image_path"],
+                scan_idx=merged["scan_idx"],
+                total_exp=5,
+                expected_page=2,
+                detected_page=None,
+                status=merged["status"],
+                seq_error_type=merged["seq_error_type"],
+                duplicate_images=dup_imgs,
+            )
+            try:
+                self.assertTrue(dlg.is_duplicate_comparison)
+                self.assertEqual(len(dlg.duplicate_images), 4)
+                self.assertEqual(dlg.get_discard_duplicate_indices(), [5, 4])
+            finally:
+                dlg.close()
+        finally:
+            osm.close()
+
 
 if __name__ == "__main__":
     unittest.main()

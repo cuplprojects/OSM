@@ -87,8 +87,14 @@ class AuthManager:
         except Exception as e:
             self._failed_attempts[clean_key].append(now)
             logger.error(f"Login authentication internal exception: {e}")
+            try:
+                from database.db_config import is_db_configured
+                if not is_db_configured():
+                    return False, "Database is not configured. Click 'Database Settings...' below to set up MySQL.", None
+            except Exception:
+                pass
             # Sanitize error output to prevent leaking database exception text to UI
-            return False, "Authentication service error. Please verify database connectivity.", None
+            return False, "Authentication service error. Please verify database connectivity in Database Settings.", None
 
     def auto_login_default(self) -> Optional[Dict[str, Any]]:
         """

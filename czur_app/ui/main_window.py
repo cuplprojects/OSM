@@ -133,7 +133,7 @@ class SidebarRescanDialog(QDialog):
 
         hdr = QLabel(f"Rescan Page {self.page_num}")
         hdr.setStyleSheet("font-size: 16px; font-weight: 700; color: #0f172a;")
-        sub = QLabel(f"Place Page {self.page_num} under the scanner and press Space (or click Capture), or browse an image from disk.")
+        sub = QLabel(f"Place Page {self.page_num} under the scanner and press Space (or click Capture).")
         sub.setWordWrap(True)
         sub.setStyleSheet("font-size: 12px; color: #64748b;")
         root.addWidget(hdr)
@@ -148,16 +148,6 @@ class SidebarRescanDialog(QDialog):
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(10)
-
-        self.btn_browse = QPushButton("Browse Image...")
-        self.btn_browse.setIcon(get_svg_icon(SVG_FOLDER, "#0f766e", 15))
-        self.btn_browse.setMinimumHeight(36)
-        self.btn_browse.setStyleSheet(
-            "QPushButton { background-color: #ffffff; color: #0f766e; border: 1px solid #0f766e; "
-            "font-weight: 600; padding: 6px 14px; border-radius: 6px; }"
-            "QPushButton:hover { background-color: #f0fdf4; }"
-        )
-        self.btn_browse.clicked.connect(self._on_browse_clicked)
 
         self.btn_cancel = QPushButton("Cancel")
         self.btn_cancel.setMinimumHeight(36)
@@ -178,7 +168,6 @@ class SidebarRescanDialog(QDialog):
         )
         self.btn_capture.clicked.connect(self._on_capture_clicked)
 
-        btn_row.addWidget(self.btn_browse)
         btn_row.addStretch()
         btn_row.addWidget(self.btn_cancel)
         btn_row.addWidget(self.btn_capture)
@@ -202,7 +191,7 @@ class SidebarRescanDialog(QDialog):
 
     def _on_capture_clicked(self):
         if not self.main_window or not hasattr(self.main_window, "capture_frame_for_correction"):
-            QMessageBox.warning(self, "Rescan", "Scanner capture is unavailable. Use 'Browse Image...' instead.")
+            QMessageBox.warning(self, "Rescan", "Scanner capture is unavailable. Please check the scanner connection.")
             return
         proc_path, _raw, err_msg = self.main_window.capture_frame_for_correction(target_page_num=self.page_num)
         if proc_path and os.path.exists(proc_path):
@@ -212,19 +201,8 @@ class SidebarRescanDialog(QDialog):
             QMessageBox.warning(
                 self,
                 "Rescan Failed",
-                f"{err_msg}\n\nConnect a camera or click 'Browse Image...' to select an image file.",
+                f"{err_msg}\n\nPlease connect a camera and try again.",
             )
-
-    def _on_browse_clicked(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            f"Select Replacement Image for Page {self.page_num}",
-            "",
-            "Images (*.jpg *.jpeg *.png *.bmp *.tif *.tiff)",
-        )
-        if path and os.path.exists(path):
-            self.captured_path = path.replace("\\", "/")
-            self.accept()
 
     def closeEvent(self, event):
         if hasattr(self, "_feed_timer") and self._feed_timer.isActive():
@@ -686,16 +664,16 @@ class MainWindow(QMainWindow):
         self.btn_rotate_preview.setVisible(False)
         header_bar.addWidget(self.btn_rotate_preview)
 
-        # Auto Scan Toggle (shown only on camera view, OFF by default)
-        self.btn_trig_auto = QPushButton("Auto Scan: OFF")
-        self.btn_trig_auto.setCheckable(True)
-        self.btn_trig_auto.setChecked(False)
-        self.btn_trig_auto.setFixedHeight(34)
-        self.btn_trig_auto.setToolTip("Toggle Auto Page-Turn Scan (Spacebar & SCAN button work anytime)")
-        self.btn_trig_auto.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_trig_auto.toggled.connect(self._on_auto_turn_toggled)
-        self.btn_trig_auto.setVisible(False)
-        header_bar.addWidget(self.btn_trig_auto)
+        # Auto Scan Toggle (hidden/commented out for now)
+        # self.btn_trig_auto = QPushButton("Auto Scan: OFF")
+        # self.btn_trig_auto.setCheckable(True)
+        # self.btn_trig_auto.setChecked(False)
+        # self.btn_trig_auto.setFixedHeight(34)
+        # self.btn_trig_auto.setToolTip("Toggle Auto Page-Turn Scan (Spacebar & SCAN button work anytime)")
+        # self.btn_trig_auto.setCursor(Qt.CursorShape.PointingHandCursor)
+        # self.btn_trig_auto.toggled.connect(self._on_auto_turn_toggled)
+        # self.btn_trig_auto.setVisible(False)
+        # header_bar.addWidget(self.btn_trig_auto)
 
         self.chk_auto_turn = QCheckBox("Auto Page-Turn Trigger", self)
         self.chk_auto_turn.setChecked(False)
@@ -771,10 +749,11 @@ class MainWindow(QMainWindow):
         sec_mode = CollapsibleSection("Scan Mode", parent=sidebar, is_expanded=False)
         self.sec_scan_mode = sec_mode
         
-        # Underlying hidden QComboBox for backward compatibility & tests
+        # Underlying hidden QComboBox for backward compatibility & tests (Auto Split ON by default)
         self.combo_scan_mode = QComboBox()
         self.combo_scan_mode.addItem("Single Page (Flat)", "single")
         self.combo_scan_mode.addItem("Facing Pages (Book)", "book")
+        self.combo_scan_mode.setCurrentIndex(1)
         self.combo_scan_mode.setVisible(False)
         self.combo_scan_mode.currentIndexChanged.connect(self._on_scan_mode_changed)
 
@@ -783,10 +762,10 @@ class MainWindow(QMainWindow):
         mode_btn_row.setContentsMargins(0, 2, 0, 2)
         mode_btn_row.setSpacing(4)
 
-        self.btn_split_mode = QPushButton("Split: OFF")
+        self.btn_split_mode = QPushButton("Split: ON")
         self.btn_split_mode.setCheckable(True)
-        self.btn_split_mode.setChecked(False)
-        self.btn_split_mode.setIcon(get_svg_icon(SVG_BOOKLET, "#334155", 14))
+        self.btn_split_mode.setChecked(True)
+        self.btn_split_mode.setIcon(get_svg_icon(SVG_BOOKLET, "#ffffff", 14))
         self.btn_split_mode.setToolTip(
             "Center blue guide line is always shown.\n"
             "• Split ON: Divides along the blue line into 2 halves and crops each populated page "
@@ -862,6 +841,34 @@ class MainWindow(QMainWindow):
         self.lbl_sidebar_pages_title.setStyleSheet("color: #0f766e; font-size: 12px; font-weight: bold; background: transparent;")
         header_row.addWidget(self.lbl_sidebar_pages_title)
         header_row.addStretch()
+        self.btn_clear_all_pages = QPushButton("Discard All")
+        self.btn_clear_all_pages.setObjectName("btnClearAllPages")
+        self.btn_clear_all_pages.setFixedHeight(22)
+        self.btn_clear_all_pages.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_clear_all_pages.setToolTip("Discard all scanned images in the gallery and reset the current booklet")
+        self.btn_clear_all_pages.setStyleSheet("""
+            QPushButton#btnClearAllPages {
+                background-color: #fef2f2;
+                color: #dc2626;
+                border: 1px solid #fecaca;
+                border-radius: 5px;
+                padding: 2px 8px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            QPushButton#btnClearAllPages:hover {
+                background-color: #fee2e2;
+                border-color: #f87171;
+            }
+            QPushButton#btnClearAllPages:disabled {
+                background-color: #f8fafc;
+                color: #94a3b8;
+                border-color: #e2e8f0;
+            }
+        """)
+        self.btn_clear_all_pages.setEnabled(False)
+        self.btn_clear_all_pages.clicked.connect(self._on_clear_all_pages_clicked)
+        header_row.addWidget(self.btn_clear_all_pages)
         pages_card_layout.addLayout(header_row)
 
         self.sidebar_page_list = QListWidget()
@@ -1108,6 +1115,7 @@ class MainWindow(QMainWindow):
         self.db_sync_view = DatabaseSyncWidget(parent=self)
         self.db_sync_view.sync_completed.connect(self._on_database_synced)
         self.db_sync_view.connection_changed.connect(self._on_database_synced)
+        self.db_sync_view.output_drive_changed.connect(lambda _drv: self.osm_view.refresh_output_drive_from_config())
 
         self.profile_view = UserProfilePageView(parent=self)
 
@@ -1384,8 +1392,13 @@ class MainWindow(QMainWindow):
             QPushButton#btnBannerFinalize:pressed {
                 background-color: #065f46;
             }
+            QPushButton#btnBannerFinalize:disabled {
+                background-color: #cbd5e1;
+                color: #64748b;
+            }
         """)
-        self.btn_banner_finalize.clicked.connect(lambda: self.osm_view._compile_live_booklet())
+        self.btn_banner_finalize.clicked.connect(self._on_banner_finalize_clicked)
+        self.btn_banner_finalize.setEnabled(False)
         self.btn_banner_finalize.setVisible(False)
         banner_layout.addWidget(self.btn_banner_finalize)
 
@@ -1646,6 +1659,7 @@ class MainWindow(QMainWindow):
             self._update_ocr_toggle_ui(self.osm_view._get_ocr_validation_mode())
         elif hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_ocr_val"):
             self._update_ocr_toggle_ui(self.osm_view.chk_enable_ocr_val.isChecked())
+        self.btn_banner_finalize.setEnabled(False)
         self.btn_banner_finalize.setVisible(False)
         self.btn_banner_correct.setVisible(False)
         self.btn_banner_view_table.setVisible(False)
@@ -1697,6 +1711,7 @@ class MainWindow(QMainWindow):
             self.combo_banner_paper.setEnabled(False)
             self.combo_banner_paper.setVisible(False)
         self.btn_banner_finalize.setVisible(True)
+        self._update_finalize_button_state()
         self.btn_banner_view_table.setVisible(False)
         self.btn_banner_stop_session.setVisible(True)
         if hasattr(self, "osm_view") and hasattr(self.osm_view, "_get_ocr_validation_mode"):
@@ -1704,16 +1719,16 @@ class MainWindow(QMainWindow):
         elif hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_ocr_val"):
             self._update_ocr_toggle_ui(self.osm_view.chk_enable_ocr_val.isChecked())
 
-        # Synchronize combo_scan_mode to match template layout (single vs facing spread)
+        # Ensure facing-spread templates enable Split ON without forcing Split OFF on other templates
         if hasattr(self, "combo_scan_mode") and hasattr(self, "osm_view"):
             tpl = self.osm_view._get_active_template_config() if hasattr(self.osm_view, "_get_active_template_config") else {}
             is_two = (tpl.get("pages_per_image") == 2 or tpl.get("page_layout") == "facing_spread" or tpl.get("auto_split_facing"))
-            target_mode = "book" if is_two else "single"
-            idx_m = self.combo_scan_mode.findData(target_mode)
-            if idx_m >= 0 and self.combo_scan_mode.currentIndex() != idx_m:
-                self.combo_scan_mode.blockSignals(True)
-                self.combo_scan_mode.setCurrentIndex(idx_m)
-                self.combo_scan_mode.blockSignals(False)
+            if is_two:
+                idx_m = self.combo_scan_mode.findData("book")
+                if idx_m >= 0 and self.combo_scan_mode.currentIndex() != idx_m:
+                    self.combo_scan_mode.blockSignals(True)
+                    self.combo_scan_mode.setCurrentIndex(idx_m)
+                    self.combo_scan_mode.blockSignals(False)
             self._update_scan_mode_buttons()
 
     def _on_banner_configure_or_start_project(self):
@@ -1738,6 +1753,54 @@ class MainWindow(QMainWindow):
         if hasattr(self, "osm_view"):
             self.tabs.setCurrentWidget(self.osm_view)
             self.osm_view.switch_to_page(self.osm_view.tab_records)
+
+    def _update_finalize_button_state(self):
+        """Enables Finalize Save PDF only when pages exist and zero unresolved booklet errors remain."""
+        if not hasattr(self, "btn_banner_finalize"):
+            return
+        gallery_cnt = len(getattr(getattr(self, "doc_manager", None), "pages", []) or [])
+        live_cnt = len(getattr(getattr(self, "osm_view", None), "live_booklet_images", []) or [])
+        has_pages = (gallery_cnt > 0) or (live_cnt > 0)
+        unresolved = []
+        err_fn = getattr(getattr(self, "osm_view", None), "_get_unresolved_pdf_creation_errors", None)
+        if callable(err_fn):
+            try:
+                res = err_fn(include_visual_duplicates=False)
+                if isinstance(res, list):
+                    unresolved = res
+            except Exception:
+                unresolved = []
+        can_finalize = has_pages and (len(unresolved) == 0)
+        self.btn_banner_finalize.setEnabled(can_finalize)
+        self.btn_banner_finalize.setCursor(
+            Qt.CursorShape.PointingHandCursor if can_finalize else Qt.CursorShape.ForbiddenCursor
+        )
+        if not has_pages:
+            tip = "No pages in gallery. Scan at least one page to finalize PDF."
+        elif unresolved:
+            tip = (
+                f"Cannot create PDF while {len(unresolved)} error(s) remain: "
+                f"{'; '.join(unresolved[:3])}"
+            )
+        else:
+            tip = "Finalize and save booklet PDF"
+        self.btn_banner_finalize.setToolTip(tip)
+
+    def _on_banner_finalize_clicked(self):
+        self._update_finalize_button_state()
+        if not self.btn_banner_finalize.isEnabled():
+            err_fn = getattr(getattr(self, "osm_view", None), "_get_unresolved_pdf_creation_errors", None)
+            unresolved = err_fn(include_visual_duplicates=False) if callable(err_fn) else []
+            if isinstance(unresolved, list) and unresolved:
+                QMessageBox.warning(
+                    self,
+                    "Cannot Create PDF — Unresolved Errors",
+                    "Please resolve all remaining error(s) before creating the PDF:\n\n• "
+                    + "\n• ".join(unresolved[:5]),
+                )
+            return
+        if hasattr(self, "osm_view"):
+            self.osm_view._compile_live_booklet()
 
     def _on_banner_correct_clicked(self):
         """Opens sequence correction dialog for the active sequence error or booklet correction."""
@@ -1772,6 +1835,7 @@ class MainWindow(QMainWindow):
             f"Page {p_idx} written to PDF  •  {ocr_txt}</span>"
         )
         self.status_bar.showMessage(f"Page {p_idx}/{tot} scanned & written to PDF on the go! {'Checking sequence...' if ocr_on else 'Sequence OCR: OFF'}")
+        self._update_finalize_button_state()
 
     def _on_osm_page_analyzed(self, data: dict):
         scan_idx = data.get("scan_idx", 1)
@@ -1825,6 +1889,7 @@ class MainWindow(QMainWindow):
                 f"<span style='color: #64748b;'><b>PDF On-The-Go:</b> <b style='color: #0f766e;'>{scan_idx} / {tot}</b> pages scanned  •  "
                 f"<span style='color: #0f766e; font-weight: 600;'>Cover Page (Skipped per configuration)</span></span>"
             )
+        self._update_finalize_button_state()
 
     def _on_osm_session_finalized(self, data: dict):
         self._clear_last_scan_fingerprint()
@@ -1849,6 +1914,7 @@ class MainWindow(QMainWindow):
             f"<span style='color: #64748b;'><b>PDF On-The-Go:</b> <b style='color: #0f766e;'>0 / {tot}</b> pages scanned  •  Saved <span style='color: #334155; font-weight: 600;'>{pdf_name}</span>  •  Ready for next booklet</span>"
         )
         self.status_bar.showMessage(f"[OK] Booklet finalized ({pdf_name})! On-The-Go session remains open for next booklet.", 6000)
+        self._update_finalize_button_state()
 
     def _on_devices_updated(self, devices: List[Dict[str, Any]]):
         if devices and not (self.sdk_client.is_video_running or self.sdk_client._cv_running):
@@ -2431,10 +2497,169 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(toolbar)
 
+        # Dual Canvas Splitter: Left = Current Page Image | Right = Live Camera Feed / Staged Replacement Preview
+        self.inline_view_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.inline_view_splitter.setStyleSheet("QSplitter::handle { background-color: #e2e8f0; width: 4px; }")
+
+        box_cur = QFrame()
+        self.inline_box_current = box_cur
+        box_cur.setObjectName("inlineCurrentCard")
+        box_cur.setStyleSheet(
+            "QFrame#inlineCurrentCard { background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; }"
+        )
+        cur_lay = QVBoxLayout(box_cur)
+        cur_lay.setContentsMargins(8, 8, 8, 8)
+        cur_lay.setSpacing(6)
+        cur_hdr = QHBoxLayout()
+        cur_icon = QLabel()
+        cur_icon.setPixmap(get_svg_icon(SVG_AUDIT, "#64748b", 14).pixmap(14, 14))
+        cur_hdr.addWidget(cur_icon)
+        lbl_cur = QLabel("CURRENT PAGE IMAGE")
+        lbl_cur.setStyleSheet("font-size: 11px; font-weight: 700; color: #475569; letter-spacing: 0.5px;")
+        cur_hdr.addWidget(lbl_cur)
+        cur_hdr.addStretch()
+        cur_lay.addLayout(cur_hdr)
+
         self.inline_page_viewer = PageViewerWidget()
         self.inline_page_viewer.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.inline_page_viewer.customContextMenuRequested.connect(self._on_inline_preview_context_menu)
-        layout.addWidget(self.inline_page_viewer, 1)
+        cur_lay.addWidget(self.inline_page_viewer, 1)
+        self.inline_view_splitter.addWidget(box_cur)
+
+        box_live = QFrame()
+        self.inline_box_live = box_live
+        box_live.setObjectName("inlineLiveCard")
+        box_live.setStyleSheet(
+            "QFrame#inlineLiveCard { background-color: #ffffff; border: 1px solid #ccfbf1; border-radius: 8px; }"
+        )
+        live_lay = QVBoxLayout(box_live)
+        live_lay.setContentsMargins(8, 8, 8, 8)
+        live_lay.setSpacing(6)
+        live_hdr = QHBoxLayout()
+        live_icon = QLabel()
+        live_icon.setPixmap(get_svg_icon(SVG_CAMERA, "#0f766e", 14).pixmap(14, 14))
+        live_hdr.addWidget(live_icon)
+        self.lbl_inline_live_hdr = QLabel("LIVE CAMERA FEED")
+        self.lbl_inline_live_hdr.setStyleSheet("font-size: 11px; font-weight: 700; color: #0f766e; letter-spacing: 0.5px;")
+        live_hdr.addWidget(self.lbl_inline_live_hdr)
+        live_hdr.addStretch()
+        live_lay.addLayout(live_hdr)
+
+        self.inline_preview_stack = QStackedWidget()
+        self.inline_preview_stack.setStyleSheet("background: transparent; border: none;")
+
+        self.inline_live_camera = CameraPreviewWidget(self)
+        self.inline_live_camera.setMinimumSize(220, 260)
+        self.inline_live_camera.show_grid = False
+        self.inline_live_camera.show_info_overlay = False
+        self.inline_live_camera.show_detected_bounds = False
+        self.inline_live_camera._block_low_light = False
+        self.inline_live_camera.set_camera_offline(True, "Connecting to live camera...")
+        self.inline_preview_stack.addWidget(self.inline_live_camera)
+
+        self.inline_staged_viewer = PageViewerWidget()
+        self.inline_preview_stack.addWidget(self.inline_staged_viewer)
+        self.inline_preview_stack.setCurrentIndex(0)
+        live_lay.addWidget(self.inline_preview_stack, 1)
+        self.inline_view_splitter.addWidget(box_live)
+        self.inline_view_splitter.setSizes([520, 520])
+        layout.addWidget(self.inline_view_splitter, 1)
+
+        # Bottom Action Bar for Inline Recapture & Replace (mirrors PostScanningCorrectionDialog)
+        inline_action_bar = QFrame()
+        inline_action_bar.setObjectName("inlineActionBar")
+        inline_action_bar.setStyleSheet(
+            "QFrame#inlineActionBar { background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; }"
+        )
+        iab_lay = QHBoxLayout(inline_action_bar)
+        iab_lay.setContentsMargins(10, 6, 10, 6)
+        iab_lay.setSpacing(8)
+
+        self.btn_inline_start_retake = QPushButton("Retake Picture")
+        self.btn_inline_start_retake.setIcon(get_svg_icon(SVG_CAMERA, "#ffffff", 14))
+        self.btn_inline_start_retake.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_inline_start_retake.setToolTip("Open live camera preview to retake and replace this page")
+        self.btn_inline_start_retake.setStyleSheet(
+            "QPushButton { background-color: #0f766e; color: #ffffff; font-weight: 600; font-size: 12px; "
+            "padding: 0 14px; border-radius: 6px; border: none; min-height: 32px; }"
+            "QPushButton:hover { background-color: #0d9488; }"
+            "QPushButton:pressed { background-color: #115e59; }"
+        )
+        self.btn_inline_start_retake.clicked.connect(self._enter_inline_retake_mode)
+        iab_lay.addWidget(self.btn_inline_start_retake)
+
+        self.btn_inline_recapture = QPushButton("Recapture Page from Scanner")
+        self.btn_inline_recapture.setIcon(get_svg_icon(SVG_CAMERA, "#ffffff", 14))
+        self.btn_inline_recapture.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_inline_recapture.setToolTip("Capture live frame from the connected scanner to replace this page")
+        self.btn_inline_recapture.setStyleSheet(
+            "QPushButton { background-color: #0f766e; color: #ffffff; font-weight: 600; font-size: 12px; "
+            "padding: 0 14px; border-radius: 6px; border: none; min-height: 32px; }"
+            "QPushButton:hover { background-color: #0d9488; }"
+            "QPushButton:pressed { background-color: #115e59; }"
+        )
+        self.btn_inline_recapture.clicked.connect(self._on_inline_recapture_clicked)
+        iab_lay.addWidget(self.btn_inline_recapture)
+
+        self.inline_combo_recapture_side = QComboBox()
+        self.inline_combo_recapture_side.addItem("Side: Auto", "auto")
+        self.inline_combo_recapture_side.addItem("Left Half (Book)", "left")
+        self.inline_combo_recapture_side.addItem("Right Half (Book)", "right")
+        self.inline_combo_recapture_side.addItem("Flat (Single Page)", "flat")
+        self.inline_combo_recapture_side.currentIndexChanged.connect(lambda _i: self._update_inline_live_camera_overlay())
+        self.inline_combo_recapture_side.setStyleSheet(
+            "QComboBox { background-color: #ffffff; color: #334155; border: 1px solid #cbd5e1; "
+            "border-radius: 6px; padding: 4px 10px; font-size: 11.5px; font-weight: 600; min-height: 24px; }"
+        )
+        iab_lay.addWidget(self.inline_combo_recapture_side)
+
+        iab_lay.addStretch(1)
+
+        self.btn_inline_retake = QPushButton("Retake")
+        self.btn_inline_retake.setIcon(get_svg_icon(SVG_REFRESH, "#64748b", 14))
+        self.btn_inline_retake.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_inline_retake.setEnabled(False)
+        self.btn_inline_retake.setStyleSheet(
+            "QPushButton { background-color: #ffffff; color: #334155; border: 1px solid #cbd5e1; "
+            "font-size: 12px; font-weight: 600; padding: 0 12px; border-radius: 6px; min-height: 32px; }"
+            "QPushButton:disabled { background-color: #f1f5f9; color: #94a3b8; border-color: #e2e8f0; }"
+        )
+        self.btn_inline_retake.clicked.connect(self._clear_inline_staged_preview)
+        iab_lay.addWidget(self.btn_inline_retake)
+
+        self.btn_inline_replace = QPushButton("Replace Page")
+        self.btn_inline_replace.setIcon(get_svg_icon(SVG_SHIELD_CHECK, "#ffffff", 14))
+        self.btn_inline_replace.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_inline_replace.setEnabled(False)
+        self.btn_inline_replace.setStyleSheet(
+            "QPushButton { background-color: #10b981; color: #ffffff; border: none; font-size: 12px; "
+            "font-weight: 700; padding: 0 14px; border-radius: 6px; min-height: 32px; }"
+            "QPushButton:hover { background-color: #059669; }"
+            "QPushButton:disabled { background-color: #cbd5e1; color: #f8fafc; }"
+        )
+        self.btn_inline_replace.clicked.connect(self._on_inline_replace_clicked)
+        iab_lay.addWidget(self.btn_inline_replace)
+
+        self.btn_inline_delete = QPushButton("Delete Image")
+        self.btn_inline_delete.setIcon(get_svg_icon(SVG_TRASH, "#dc2626", 14))
+        self.btn_inline_delete.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_inline_delete.setStyleSheet(
+            "QPushButton { background-color: #fef2f2; color: #dc2626; border: 1px solid #fecaca; "
+            "font-size: 12px; font-weight: 600; padding: 0 12px; border-radius: 6px; min-height: 32px; }"
+            "QPushButton:hover { background-color: #fee2e2; }"
+        )
+        self.btn_inline_delete.clicked.connect(
+            lambda: self.discard_sidebar_page(self._inline_preview_idx) if getattr(self, "_inline_preview_idx", -1) >= 0 else None
+        )
+        iab_lay.addWidget(self.btn_inline_delete)
+
+        layout.addWidget(inline_action_bar)
+
+        self._inline_staged_path: Optional[str] = None
+        self._inline_last_frame_key = None
+        self._inline_live_cam_timer = QTimer(self)
+        self._inline_live_cam_timer.setInterval(60)
+        self._inline_live_cam_timer.timeout.connect(self._poll_inline_live_camera_frame)
 
         self.btn_inline_zoom_out.clicked.connect(lambda: self.inline_page_viewer.zoom_out())
         self.btn_inline_zoom_fit.clicked.connect(lambda: self.inline_page_viewer.reset_zoom())
@@ -2475,12 +2700,179 @@ class MainWindow(QMainWindow):
 
         if hasattr(self, "camera_preview_stack") and hasattr(self, "inline_page_preview_panel"):
             self.camera_preview_stack.setCurrentWidget(self.inline_page_preview_panel)
+        self._inline_retake_active = False
+        self._clear_inline_staged_preview()
+        self._set_inline_retake_mode(False)
+
+    def _set_inline_retake_mode(self, active: bool):
+        """Shows single-page preview when active=False, or dual live camera + capture options when active=True."""
+        self._inline_retake_active = bool(active)
+        if hasattr(self, "inline_box_live"):
+            self.inline_box_live.setVisible(self._inline_retake_active)
+        if hasattr(self, "btn_inline_start_retake"):
+            self.btn_inline_start_retake.setVisible(not self._inline_retake_active)
+        for ctrl in (
+            getattr(self, "btn_inline_recapture", None),
+            getattr(self, "inline_combo_recapture_side", None),
+            getattr(self, "btn_inline_retake", None),
+            getattr(self, "btn_inline_replace", None),
+        ):
+            if ctrl is not None:
+                ctrl.setVisible(self._inline_retake_active)
+        if self._inline_retake_active:
+            self._sync_inline_live_camera_preview()
+        elif hasattr(self, "_inline_live_cam_timer") and self._inline_live_cam_timer.isActive():
+            self._inline_live_cam_timer.stop()
+
+    def _enter_inline_retake_mode(self):
+        self._set_inline_retake_mode(True)
+
+    def _get_effective_inline_recapture_side(self, page_idx: int) -> Optional[str]:
+        sel_mode = self.inline_combo_recapture_side.currentData() if hasattr(self, "inline_combo_recapture_side") else "auto"
+        if sel_mode in ("left", "right", "flat"):
+            return sel_mode
+        if self._is_split_mode_enabled():
+            return "left" if ((page_idx + 1) % 2 == 1) else "right"
+        return None
+
+    def _update_inline_live_camera_overlay(self):
+        if not hasattr(self, "inline_live_camera"):
+            return
+        eff_side = self._get_effective_inline_recapture_side(max(0, getattr(self, "_inline_preview_idx", 0)))
+        self.inline_live_camera.show_center_line = (eff_side in ("left", "right")) or self._is_split_mode_enabled()
+        self.inline_live_camera.update()
+
+    def _sync_inline_live_camera_preview(self):
+        if not hasattr(self, "inline_preview_stack"):
+            return
+        if not getattr(self, "_inline_retake_active", False):
+            if hasattr(self, "_inline_live_cam_timer") and self._inline_live_cam_timer.isActive():
+                self._inline_live_cam_timer.stop()
+            return
+        self._update_inline_live_camera_overlay()
+        if getattr(self, "_inline_staged_path", None):
+            if hasattr(self, "_inline_live_cam_timer") and self._inline_live_cam_timer.isActive():
+                self._inline_live_cam_timer.stop()
+            self.inline_preview_stack.setCurrentIndex(1)
+            self.lbl_inline_live_hdr.setText("NEWLY CAPTURED PAGE (PREVIEW)")
+        else:
+            self.inline_preview_stack.setCurrentIndex(0)
+            self.lbl_inline_live_hdr.setText("LIVE CAMERA FEED")
+            self._inline_last_frame_key = None
+            self._poll_inline_live_camera_frame()
+            if (
+                hasattr(self, "_inline_live_cam_timer")
+                and hasattr(self, "camera_preview_stack")
+                and hasattr(self, "inline_page_preview_panel")
+                and self.camera_preview_stack.currentWidget() is self.inline_page_preview_panel
+                and not self._inline_live_cam_timer.isActive()
+            ):
+                self._inline_live_cam_timer.start()
+
+    def _poll_inline_live_camera_frame(self):
+        if not hasattr(self, "inline_preview_stack") or self.inline_preview_stack.currentIndex() != 0:
+            return
+        frame = getattr(self, "last_frame_raw", None)
+        if self.has_active_camera() and frame is not None and cv2 is not None:
+            frame_time = getattr(self, "last_frame_time", None)
+            frame_key = (id(frame), frame_time, getattr(frame, "shape", None)) if frame_time is not None else None
+            if frame_key is not None and frame_key == getattr(self, "_inline_last_frame_key", None):
+                return
+            try:
+                h, w = frame.shape[:2]
+                preview_frame = frame
+                if max(h, w) > 1280:
+                    scale = 1280.0 / float(max(h, w))
+                    preview_frame = cv2.resize(
+                        frame,
+                        (max(1, int(w * scale)), max(1, int(h * scale))),
+                        interpolation=cv2.INTER_AREA,
+                    )
+                ok, buf = cv2.imencode(".jpg", preview_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                if ok:
+                    self._inline_last_frame_key = frame_key
+                    self.inline_live_camera.set_camera_offline(False)
+                    self.inline_live_camera.update_frame(buf.tobytes(), {})
+                    return
+            except Exception:
+                pass
+        self._inline_last_frame_key = None
+        self.inline_live_camera.set_camera_offline(True, "No Camera Connected")
+
+    def _clear_inline_staged_preview(self):
+        self._inline_staged_path = None
+        if hasattr(self, "inline_staged_viewer"):
+            self.inline_staged_viewer.set_image(None)
+        if hasattr(self, "btn_inline_replace"):
+            self.btn_inline_replace.setEnabled(False)
+        if hasattr(self, "btn_inline_retake"):
+            self.btn_inline_retake.setEnabled(False)
+        self._sync_inline_live_camera_preview()
+
+    def _display_inline_staged_preview(self, image_path: str):
+        if not image_path or not os.path.exists(image_path):
+            return
+        pix = QPixmap(image_path)
+        if pix.isNull():
+            return
+        self._inline_staged_path = image_path
+        if not getattr(self, "_inline_retake_active", False):
+            self._set_inline_retake_mode(True)
+        if hasattr(self, "inline_staged_viewer"):
+            self.inline_staged_viewer.reset_zoom()
+            self.inline_staged_viewer.set_image(pix)
+        if hasattr(self, "btn_inline_replace"):
+            self.btn_inline_replace.setEnabled(True)
+        if hasattr(self, "btn_inline_retake"):
+            self.btn_inline_retake.setEnabled(True)
+        self._sync_inline_live_camera_preview()
+
+    def _on_inline_recapture_clicked(self):
+        idx = getattr(self, "_inline_preview_idx", -1)
+        if not (0 <= idx < len(self.doc_manager.pages)):
+            return
+        page_num = self.doc_manager.pages[idx].page_num
+        eff_side = self._get_effective_inline_recapture_side(idx)
+        proc_path, _raw, err_msg = self.capture_frame_for_correction(
+            target_page_num=page_num,
+            target_side=eff_side,
+        )
+        if proc_path and os.path.exists(proc_path):
+            self._display_inline_staged_preview(proc_path)
+        else:
+            QMessageBox.warning(
+                self,
+                "Scanner Recapture",
+                f"Scanner capture failed:\n\n{err_msg}\n\nPlease ensure the scanner camera is connected.",
+            )
+
+    def _on_inline_replace_clicked(self):
+        idx = getattr(self, "_inline_preview_idx", -1)
+        new_path = getattr(self, "_inline_staged_path", None)
+        if not (0 <= idx < len(self.doc_manager.pages)) or not new_path or not os.path.exists(new_path):
+            return
+        page_num = self.doc_manager.pages[idx].page_num
+        self.doc_manager.replace_page(idx, new_raw_path=new_path, new_processed_path=new_path)
+        if hasattr(self, "osm_view") and 0 <= idx < len(getattr(self.osm_view, "live_booklet_images", [])):
+            if hasattr(self.osm_view, "replace_booklet_page"):
+                self.osm_view.replace_booklet_page(idx + 1, new_path)
+        self.refresh_sidebar_pages(select_last=False, incremental=False)
+        if hasattr(self, "gallery_view") and self.gallery_view:
+            self.gallery_view.refresh_gallery(select_last=False)
+        self._clear_last_scan_fingerprint()
+        self._show_sidebar_page_inline(idx)
+        self.status_bar.showMessage(f"Page {page_num} replaced from live camera preview.", 4000)
 
     def _close_inline_page_preview(self):
         """Closes the inline scanned-page preview and restores the live camera feed on the same page."""
         self._inline_preview_idx = -1
+        self._inline_staged_path = None
+        if hasattr(self, "_inline_live_cam_timer") and self._inline_live_cam_timer.isActive():
+            self._inline_live_cam_timer.stop()
         if hasattr(self, "inline_page_viewer"):
             self.inline_page_viewer.set_image(None)
+        if hasattr(self, "inline_staged_viewer"):
+            self.inline_staged_viewer.set_image(None)
         if hasattr(self, "camera_preview_stack") and hasattr(self, "camera_view"):
             self.camera_preview_stack.setCurrentWidget(self.camera_view)
 
@@ -2579,11 +2971,15 @@ class MainWindow(QMainWindow):
 
         menu.addSeparator()
 
+        act_replace_live = menu.addAction(f"Replace Image (Live Preview) — Page {page_num}")
+        act_replace_live.setIcon(get_svg_icon(SVG_CAMERA, "#0f766e", 14))
+        act_replace_live.triggered.connect(lambda _chk=False, i=idx: (self._show_sidebar_page_inline(i), self._enter_inline_retake_mode()))
+
         act_discard_rescan = menu.addAction(f"Discard && Rescan Page {page_num}")
         act_discard_rescan.setIcon(get_svg_icon(SVG_CAMERA, "#0f766e", 14))
         act_discard_rescan.triggered.connect(lambda _chk=False, i=idx: self.discard_and_rescan_sidebar_page(i))
 
-        act_discard = menu.addAction(f"Discard Page {page_num}")
+        act_discard = menu.addAction(f"Delete Image (Page {page_num})")
         act_discard.setIcon(get_svg_icon(SVG_TRASH, "#dc2626", 14))
         act_discard.triggered.connect(lambda _chk=False, i=idx: self.discard_sidebar_page(i))
 
@@ -2745,6 +3141,53 @@ class MainWindow(QMainWindow):
         self._clear_last_scan_fingerprint()
         self.status_bar.showMessage(f"Page {page_idx + 1} deleted.", 4000)
 
+    def _on_clear_all_pages_clicked(self, checked: bool = False, skip_confirm: bool = False):
+        """Discards and deletes all scanned images across doc_manager, gallery, sidebar, and active OSM session."""
+        dm_pages = list(getattr(getattr(self, "doc_manager", None), "pages", []) or [])
+        live_pages = list(getattr(getattr(self, "osm_view", None), "live_booklet_images", []) or [])
+        total = max(len(dm_pages), len(live_pages))
+        if total <= 0:
+            return
+
+        suppress = bool(getattr(getattr(self, "osm_view", None), "_suppress_dialogs", False))
+        if not skip_confirm and not suppress:
+            from .osm_scanner_view import StyledConfirmDialog
+            dlg = StyledConfirmDialog(
+                title="Confirm Discard All",
+                headline="Discard All Scanned Images?",
+                description=f"This will delete all {total} scanned image(s) from the gallery and reset the current booklet session.",
+                confirm_text="Discard All",
+                cancel_text="Cancel",
+                is_danger=True,
+                parent=self,
+            )
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+
+        paths_to_delete = set()
+        for page in dm_pages:
+            for attr in ("raw_path", "processed_path", "thumbnail_path"):
+                p = getattr(page, attr, None)
+                if p:
+                    paths_to_delete.add(p)
+        for p in live_pages:
+            if p:
+                paths_to_delete.add(p)
+
+        if getattr(self, "doc_manager", None) is not None:
+            self.doc_manager.clear_project()
+        if hasattr(self, "gallery_view") and self.gallery_view:
+            self.gallery_view.refresh_gallery(select_last=False, incremental=False)
+        self._on_gallery_pages_cleared()
+
+        for img_path in paths_to_delete:
+            try:
+                if os.path.isfile(img_path):
+                    os.remove(img_path)
+            except Exception:
+                pass
+        self.status_bar.showMessage("All gallery images discarded.", 4000)
+
     def _on_gallery_pages_cleared(self):
         """Clears all scanned pages and resets booklet/sequence/OCR/banner state across the entire app."""
         self._pending_rescan_insert_idx = None
@@ -2771,6 +3214,7 @@ class MainWindow(QMainWindow):
                 )
             else:
                 self._update_banner_ui_standard()
+        self.refresh_sidebar_pages(select_last=False, incremental=False)
         self.status_bar.showMessage("All scanned pages cleared.", 4000)
 
     def _create_sidebar_page_item(self, idx: int, page) -> QListWidgetItem:
@@ -2798,10 +3242,14 @@ class MainWindow(QMainWindow):
             return
         pages = self.doc_manager.pages
         total = len(pages)
+        live_total = len(getattr(getattr(self, "osm_view", None), "live_booklet_images", []) or [])
         if hasattr(self, "lbl_sidebar_pages_title"):
             self.lbl_sidebar_pages_title.setText(f"Pages ({total})")
+        if hasattr(self, "btn_clear_all_pages"):
+            self.btn_clear_all_pages.setEnabled((total > 0) or (live_total > 0))
 
         curr_count = self.sidebar_page_list.count()
+        self._update_finalize_button_state()
         if incremental and 0 < curr_count <= total:
             for idx in range(curr_count, total):
                 item = self._create_sidebar_page_item(idx, pages[idx])
@@ -4165,8 +4613,8 @@ class MainWindow(QMainWindow):
             self.lbl_orient_hdr.setVisible(show_scan_ctrls and self.width() >= 1180)
         if hasattr(self, "btn_rotate_preview"):
             self.btn_rotate_preview.setVisible(show_scan_ctrls)
-        if hasattr(self, "btn_trig_auto"):
-            self.btn_trig_auto.setVisible(show_scan_ctrls)
+        # if hasattr(self, "btn_trig_auto"):
+        #     self.btn_trig_auto.setVisible(show_scan_ctrls)
 
         # Top tab bar is permanently hidden — all navigation is unified in the left sidebar
         if hasattr(self, "tabs"):
@@ -4197,8 +4645,8 @@ class MainWindow(QMainWindow):
         can_export = auth_manager.has_permission("EXPORT_PDF") or can_gallery
         if hasattr(self, "combo_scan_mode"):
             self.combo_scan_mode.setEnabled(can_scan)
-        if hasattr(self, "btn_trig_auto"):
-            self.btn_trig_auto.setEnabled(can_scan)
+        # if hasattr(self, "btn_trig_auto"):
+        #     self.btn_trig_auto.setEnabled(can_scan)
         if hasattr(self, "combo_export_format"):
             self.combo_export_format.setEnabled(can_export)
         if hasattr(self, "btn_do_export"):
@@ -4285,8 +4733,8 @@ class MainWindow(QMainWindow):
             self.lbl_orient_hdr.setVisible(show_scan_ctrls and self.width() >= 1180)
         if hasattr(self, "btn_rotate_preview"):
             self.btn_rotate_preview.setVisible(show_scan_ctrls)
-        if hasattr(self, "btn_trig_auto"):
-            self.btn_trig_auto.setVisible(show_scan_ctrls)
+        # if hasattr(self, "btn_trig_auto"):
+        #     self.btn_trig_auto.setVisible(show_scan_ctrls)
 
     def _on_main_tab_changed(self, index: int):
         cur_w = self.tabs.widget(index) if hasattr(self, "tabs") and index >= 0 else None
@@ -4373,6 +4821,7 @@ class MainWindow(QMainWindow):
             dlg = DatabaseSyncDialog(parent=self)
             dlg.sync_completed.connect(self._on_database_synced)
             dlg.connection_changed.connect(self._on_database_synced)
+            dlg.output_drive_changed.connect(lambda _drv: self.osm_view.refresh_output_drive_from_config())
             dlg.exec()
 
     def _on_auto_sync_completed(self, result):
@@ -4481,6 +4930,8 @@ class MainWindow(QMainWindow):
             self.btn_banner_config_project.setText("Start Scan" if is_narrow else "Start Project Scan")
 
     def closeEvent(self, event):
+        if hasattr(self, "_inline_live_cam_timer") and self._inline_live_cam_timer.isActive():
+            self._inline_live_cam_timer.stop()
         if hasattr(self, "usb_button_manager") and self.usb_button_manager:
             self.usb_button_manager.stop()
         if hasattr(self, "dll_bridge") and self.dll_bridge:

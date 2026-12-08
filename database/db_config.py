@@ -2,12 +2,29 @@ import json
 import logging
 import os
 import re
+import sys
 from typing import Any, Dict
 
 logger = logging.getLogger("OSM_DB")
 
-# Path to persistent local database configuration
-CONFIG_DIR = os.path.dirname(os.path.abspath(__file__))
+# Path to persistent local database configuration (frozen-safe for PyInstaller builds)
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+if IS_FROZEN:
+    EXE_DIR = os.path.dirname(os.path.abspath(sys.executable))
+    APPDATA_CONFIG_DIR = os.path.join(
+        os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
+        "OSMScannerStudio",
+    )
+    try:
+        os.makedirs(APPDATA_CONFIG_DIR, exist_ok=True)
+    except Exception:
+        pass
+    _portable_cfg = os.path.join(EXE_DIR, "db_config.json")
+    CONFIG_DIR = EXE_DIR if os.path.exists(_portable_cfg) else APPDATA_CONFIG_DIR
+else:
+    EXE_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    APPDATA_CONFIG_DIR = os.path.dirname(os.path.abspath(__file__))
+    CONFIG_DIR = APPDATA_CONFIG_DIR
 CONFIG_FILE = os.path.join(CONFIG_DIR, "db_config.json")
 
 
@@ -33,8 +50,17 @@ def infer_db_mode(host: str, explicit_mode: str = "") -> str:
 
 # Automatically load environment variables from project .env if present
 def _load_env_file():
-    env_path = os.path.abspath(os.path.join(CONFIG_DIR, "..", ".env"))
-    if os.path.exists(env_path):
+    candidates = [
+        os.path.join(EXE_DIR, ".env"),
+        os.path.join(CONFIG_DIR, ".env"),
+        os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".env")),
+    ]
+    seen = set()
+    for env_path in candidates:
+        norm_p = os.path.normcase(os.path.abspath(env_path))
+        if norm_p in seen or not os.path.exists(env_path):
+            continue
+        seen.add(norm_p)
         try:
             with open(env_path, "r", encoding="utf-8") as f:
                 for line in f:
@@ -47,26 +73,26 @@ def _load_env_file():
                     if k and k not in os.environ:
                         os.environ[k] = v
         except Exception as e:
-            logger.debug(f"Could not load .env file: {e}")
+            logger.debug(f"Could not load .env file ({env_path}): {e}")
 
 _load_env_file()
 
-# Safe defaults without hardcoded secrets (fail closed if not configured)
+# Safe defaults without hardcoded values (loaded from database_configurations once connected)
 DEFAULT_DB_CONFIG: Dict[str, Any] = {
     "host": os.environ.get("OSM_DB_HOST", ""),
     "port": int(os.environ.get("OSM_DB_PORT", 3306)),
     "user": os.environ.get("OSM_DB_USER", ""),
     "password": os.environ.get("OSM_DB_PASSWORD", ""),
-    "database": os.environ.get("OSM_DB_NAME", "osm_desktop"),
+    "database": os.environ.get("OSM_DB_NAME", ""),
     "db_mode": infer_db_mode(os.environ.get("OSM_DB_HOST", ""), os.environ.get("OSM_DB_MODE", "")),
-    # Configurable Output Drive / Storage Base Path
+    # Configurable Output Drive / Storage Base Path (persisted in database_configurations)
     "output_drive": normalize_output_drive(
         os.environ.get("OSM_OUTPUT_DRIVE")
         or os.environ.get("OSM_NETWORK_STORAGE_PATH")
-        or "//192.168.1.16/dev/OSM"
+        or ""
     ),
-    # Duplex Sync Peer Configuration
-    "sync_target_database": os.environ.get("OSM_SYNC_TARGET_DB", "osm"),
+    # Duplex Sync Peer Configuration (persisted in database_configurations)
+    "sync_target_database": os.environ.get("OSM_SYNC_TARGET_DB", ""),
     "sync_target_host": os.environ.get("OSM_SYNC_TARGET_HOST", ""),
     "sync_target_port": int(os.environ.get("OSM_SYNC_TARGET_PORT", 0)),
     "sync_target_user": os.environ.get("OSM_SYNC_TARGET_USER", ""),
@@ -84,7 +110,7 @@ SERVER_DB_CONFIG: Dict[str, Any] = {
     "port": int(os.environ.get("OSM_SERVER_DB_PORT", 3306)),
     "user": os.environ.get("OSM_SERVER_DB_USER", ""),
     "password": os.environ.get("OSM_SERVER_DB_PASSWORD", ""),
-    "database": os.environ.get("OSM_SERVER_DB_NAME", "osm"),
+    "database": os.environ.get("OSM_SERVER_DB_NAME", ""),
 }
 
 
@@ -93,7 +119,7 @@ def _update_server_db_config(cfg: Dict[str, Any]):
     SERVER_DB_CONFIG["port"] = int(cfg.get("sync_target_port") or cfg.get("port", 3306))
     SERVER_DB_CONFIG["user"] = cfg.get("sync_target_user") or cfg.get("user", "")
     SERVER_DB_CONFIG["password"] = cfg.get("sync_target_password") or cfg.get("password", "")
-    SERVER_DB_CONFIG["database"] = cfg.get("sync_target_database") or ("osm" if cfg.get("database") == "osm_desktop" else "osm_desktop")
+    SERVER_DB_CONFIG["database"] = cfg.get("sync_target_database") or ""
 
 
 def is_db_configured() -> bool:
@@ -141,12 +167,12 @@ def load_db_config() -> Dict[str, Any]:
                 config["port"] = int(qsettings.value("port", 3306))
                 config["user"] = str(qsettings.value("user", ""))
                 config["password"] = str(qsettings.value("password", ""))
-                config["database"] = str(qsettings.value("database", "osm_desktop"))
+                config["database"] = str(qsettings.value("database", DEFAULT_DB_CONFIG["database"]))
                 config["db_mode"] = str(qsettings.value("db_mode", infer_db_mode(str(saved_host))))
                 saved_drive = normalize_output_drive(str(qsettings.value("output_drive", "") or ""))
                 if saved_drive:
                     config["output_drive"] = saved_drive
-                config["sync_target_database"] = str(qsettings.value("sync_target_database", "osm"))
+                config["sync_target_database"] = str(qsettings.value("sync_target_database", DEFAULT_DB_CONFIG["sync_target_database"]))
                 if qsettings.value("sync_target_host"):
                     config["sync_target_host"] = str(qsettings.value("sync_target_host"))
                 if qsettings.value("sync_target_port"):
@@ -161,11 +187,7 @@ def load_db_config() -> Dict[str, Any]:
             pass
 
     config["db_mode"] = infer_db_mode(config.get("host", ""), config.get("db_mode", ""))
-    config["output_drive"] = normalize_output_drive(config.get("output_drive", "")) or "OSM"
-
-    # Dynamic fallback for peer database: if active is osm_desktop, peer is osm; if active is osm, peer is osm_desktop
-    if not config.get("sync_target_database") or config["sync_target_database"] == config["database"]:
-        config["sync_target_database"] = "osm" if config["database"] == "osm_desktop" else "osm_desktop"
+    config["output_drive"] = normalize_output_drive(config.get("output_drive", "") or "")
 
     DB_CONFIG.clear()
     DB_CONFIG.update(config)
@@ -173,20 +195,18 @@ def load_db_config() -> Dict[str, Any]:
     return dict(DB_CONFIG)
 
 
-def save_db_config(new_config: Dict[str, Any]) -> bool:
-    """Saves updated database and storage configuration to disk and updates in-memory DB_CONFIG."""
+def save_db_config(new_config: Dict[str, Any], persist_to_db: bool = True) -> bool:
+    """Saves updated database and storage configuration to database_configurations table and bootstrap file."""
     try:
         active_host = str(new_config.get("host", DB_CONFIG.get("host", ""))).strip()
-        active_db = str(new_config.get("database", DB_CONFIG.get("database", "osm_desktop"))).strip()
-        peer_db = str(new_config.get("sync_target_database", DB_CONFIG.get("sync_target_database", "osm"))).strip()
-        if not peer_db or peer_db == active_db:
-            peer_db = "osm" if active_db == "osm_desktop" else "osm_desktop"
+        active_db = str(new_config.get("database", DB_CONFIG.get("database", ""))).strip()
+        peer_db = str(new_config.get("sync_target_database", DB_CONFIG.get("sync_target_database", ""))).strip()
 
         raw_mode = new_config.get("db_mode")
         db_mode = infer_db_mode(active_host, str(raw_mode) if raw_mode is not None else "")
 
-        raw_drive = new_config.get("output_drive", DB_CONFIG.get("output_drive", "//192.168.1.16/dev/OSM"))
-        clean_drive = normalize_output_drive(str(raw_drive or "")) or "OSM"
+        raw_drive = new_config.get("output_drive", DB_CONFIG.get("output_drive", ""))
+        clean_drive = normalize_output_drive(str(raw_drive or ""))
 
         clean_config = {
             "host": active_host,
@@ -205,9 +225,19 @@ def save_db_config(new_config: Dict[str, Any]) -> bool:
             "auto_sync_interval_seconds": int(new_config.get("auto_sync_interval_seconds", DB_CONFIG.get("auto_sync_interval_seconds", 60))),
         }
 
-        # Write to JSON file
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(clean_config, f, indent=4)
+        # Write to JSON file (bootstrap cache; fallback to %LOCALAPPDATA% if install folder is read-only)
+        global CONFIG_DIR, CONFIG_FILE
+        target_cfg = CONFIG_FILE
+        try:
+            os.makedirs(os.path.dirname(target_cfg), exist_ok=True)
+            with open(target_cfg, "w", encoding="utf-8") as f:
+                json.dump(clean_config, f, indent=4)
+        except PermissionError:
+            os.makedirs(APPDATA_CONFIG_DIR, exist_ok=True)
+            CONFIG_DIR = APPDATA_CONFIG_DIR
+            CONFIG_FILE = os.path.join(CONFIG_DIR, "db_config.json")
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(clean_config, f, indent=4)
 
         # Also persist to QSettings if available
         try:
@@ -222,6 +252,22 @@ def save_db_config(new_config: Dict[str, Any]) -> bool:
         DB_CONFIG.clear()
         DB_CONFIG.update(clean_config)
         _update_server_db_config(clean_config)
+
+        # Persist to database_configurations table when active DB connection exists
+        if persist_to_db:
+            try:
+                import sys as _sys
+                conn_mod = _sys.modules.get("database.connection")
+                db_cls = getattr(conn_mod, "DatabaseManager", None) if conn_mod else None
+                db_inst = getattr(db_cls, "_instance", None) if db_cls else None
+                if db_inst is not None and hasattr(db_inst, "save_database_configuration"):
+                    db_inst.save_database_configuration(clean_config, config_name="active")
+                    if clean_config.get("host"):
+                        preset_key = "local_preset" if db_mode == "local" else "server_preset"
+                        db_inst.save_database_configuration(clean_config, config_name=preset_key)
+            except Exception as ex_db_cfg:
+                logger.debug(f"DB config table persist note: {ex_db_cfg}")
+
         logger.info(
             f"Updated DB/storage settings: mode={clean_config['db_mode']} "
             f"database={clean_config['database']} at {clean_config['host']}:{clean_config['port']} "
@@ -236,8 +282,27 @@ def save_db_config(new_config: Dict[str, Any]) -> bool:
 
 def get_output_drive() -> str:
     """Returns normalized configured output drive / storage root path."""
-    drive = normalize_output_drive(DB_CONFIG.get("output_drive", "") or "")
-    return drive or "//192.168.1.16/dev/OSM"
+    return normalize_output_drive(DB_CONFIG.get("output_drive", "") or "")
+
+
+def has_explicit_output_drive() -> bool:
+    """Returns True when output_drive was explicitly saved to db_config.json or QSettings."""
+    if os.path.exists(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and str(data.get("output_drive") or "").strip():
+                return True
+        except Exception:
+            pass
+    try:
+        from PyQt6.QtCore import QSettings
+        qsettings = QSettings("OSM", "DatabaseConfig")
+        if str(qsettings.value("output_drive", "") or "").strip():
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def save_output_drive(output_drive: str) -> bool:

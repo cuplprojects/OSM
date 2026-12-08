@@ -13,7 +13,8 @@ from PyQt6.QtWidgets import (
 )
 
 from services.auth_manager import auth_manager
-from database.connection import get_db_connection
+from database.connection import DatabaseManager, get_db_connection
+from database.db_config import is_db_configured, load_db_config
 from ..app_icon import get_app_icon
 from ..theme import theme_manager
 
@@ -70,14 +71,25 @@ class LoginDialog(QDialog):
 
         self.settings = QSettings("OSMScannerStudio", "Auth")
         self._is_first_run = False
+        self._db_ready = False
+        self._db_init_msg = ""
         try:
             db = get_db_connection()
             self._is_first_run = not db.has_users()
-        except Exception:
+            self._db_ready = True
+        except Exception as e:
             self._is_first_run = False
+            self._db_ready = False
+            if not is_db_configured():
+                self._db_init_msg = "Database is not configured. Please check your MySQL configuration."
+            else:
+                self._db_init_msg = f"Cannot reach database ({e}). Please verify the database connection."
 
         self._setup_ui()
         self._load_remembered_credentials()
+        if not self._db_ready and self._db_init_msg:
+            self.lbl_error.setText(self._db_init_msg)
+            self.lbl_error.setVisible(True)
 
     def _setup_ui(self):
         main_layout = QVBoxLayout(self)
@@ -359,4 +371,33 @@ class LoginDialog(QDialog):
             self.btn_login.setEnabled(True)
             self.btn_login.setText("Create Administrator & Sign In" if self._is_first_run else "Sign In")
             self.lbl_error.setText(msg)
+            self.lbl_error.setVisible(True)
+
+    def _open_database_settings(self):
+        from .database_sync_dialog import DatabaseSyncDialog
+        dlg = DatabaseSyncDialog(self)
+        if not self._db_ready and hasattr(dlg, "sync_widget") and hasattr(dlg.sync_widget, "tabs"):
+            if dlg.sync_widget.tabs.count() > 1:
+                dlg.sync_widget.tabs.setCurrentIndex(1)
+        dlg.connection_changed.connect(lambda _cfg: self._recheck_db_connection())
+        dlg.exec()
+        self._recheck_db_connection()
+
+    def _recheck_db_connection(self):
+        load_db_config()
+        DatabaseManager.reset_instance()
+        try:
+            db = get_db_connection()
+            self._is_first_run = not db.has_users()
+            self._db_ready = True
+            self.btn_login.setText("Create Administrator & Sign In" if self._is_first_run else "Sign In")
+            self.lbl_error.setVisible(False)
+        except Exception as e:
+            self._db_ready = False
+            self._is_first_run = False
+            self.btn_login.setText("Sign In")
+            if not is_db_configured():
+                self.lbl_error.setText("Database is not configured. Please check your MySQL configuration.")
+            else:
+                self.lbl_error.setText(f"Cannot reach database ({e}). Please verify the database connection.")
             self.lbl_error.setVisible(True)

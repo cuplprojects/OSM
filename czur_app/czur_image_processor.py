@@ -1334,7 +1334,35 @@ class CZURImageProcessor:
 
         page_diff = cv2.absdiff(adj_a, fp_b)
         change_ratio = float(np.count_nonzero(page_diff > diff_threshold)) / float(fp_a.size)
-        return (change_ratio < change_threshold), change_ratio
+        if change_ratio < change_threshold:
+            return True, change_ratio
+
+        # Shift- & border-crop-tolerant structural check for real overhead camera re-scans
+        if change_threshold <= 0.10:
+            try:
+                h, w = fp_a.shape[:2]
+                pad_y = max(6, min(14, h // 16))
+                pad_x = max(6, min(16, w // 18))
+                if h > pad_y * 2 + 16 and w > pad_x * 2 + 16:
+                    blur_a = cv2.GaussianBlur(fp_a, (7, 7), 0)
+                    blur_b = cv2.GaussianBlur(fp_b, (7, 7), 0)
+                    tmpl = blur_a[pad_y:h - pad_y, pad_x:w - pad_x]
+                    if float(np.std(tmpl)) >= 4.0 and float(np.std(blur_b)) >= 4.0:
+                        res = cv2.matchTemplate(blur_b, tmpl, cv2.TM_CCOEFF_NORMED)
+                        _, max_corr, _, max_loc = cv2.minMaxLoc(res)
+                        if max_corr >= 0.90:
+                            mx, my = max_loc
+                            roi_b = blur_b[my:my + tmpl.shape[0], mx:mx + tmpl.shape[1]]
+                            d_mean = max(-20.0, min(20.0, float(np.mean(tmpl)) - float(np.mean(roi_b))))
+                            adj_t = np.clip(tmpl.astype(np.int16) - int(round(d_mean)), 0, 255).astype(np.uint8)
+                            aligned_diff = cv2.absdiff(adj_t, roi_b)
+                            aligned_ratio = float(np.count_nonzero(aligned_diff > max(diff_threshold, 25))) / float(tmpl.size)
+                            if aligned_ratio < 0.06:
+                                return True, min(change_ratio, aligned_ratio)
+            except Exception:
+                pass
+
+        return False, change_ratio
 
     @staticmethod
     def is_duplicate_scan_frame(
@@ -1551,6 +1579,12 @@ class CZURImageProcessor:
                     return False
                 da, db = records[ia].get("detected_page"), records[ib].get("detected_page")
                 if da is not None and db is not None and str(da) != str(db):
+                    fp_a, fp_b = fps[ia], fps[ib]
+                    if fp_a is not None and fp_b is not None:
+                        vis_ok, _ = CZURImageProcessor.are_fingerprints_duplicate(
+                            fp_a, fp_b, change_threshold=0.08
+                        )
+                        return bool(vis_ok)
                     return False
                 return True
 
@@ -1591,12 +1625,13 @@ class CZURImageProcessor:
                     break
             group_label = f"Page {group_page}" if group_page is not None else f"Duplicate Group #{g_idx}"
 
+            orig_s_idx = int(records[comp[0]].get("scan_idx", comp[0] + 1))
             for pos, idx_r in enumerate(comp):
                 rec = records[idx_r]
                 s_idx = int(rec.get("scan_idx", idx_r + 1))
                 is_orig = (pos == 0)
                 is_curr = bool(rec.get("is_current", False)) and not is_orig
-                role = "Original" if is_orig else ("Current Duplicate" if is_curr else "Duplicate")
+                role = "Original" if is_orig else (f"Current Duplicate of Scan #{orig_s_idx}" if is_curr else f"Duplicate of Scan #{orig_s_idx}")
                 det_p = rec.get("detected_page") if rec.get("detected_page") is not None else group_page
                 side_r = sides[idx_r]
                 if det_p is not None:
@@ -1614,6 +1649,7 @@ class CZURImageProcessor:
                     "is_duplicate": not is_orig,
                     "dup_group_id": g_idx,
                     "dup_group_label": group_label,
+                    "duplicate_of_scan_idx": None if is_orig else orig_s_idx,
                     "detected_page": det_p,
                     "page_side": side_r,
                 })
