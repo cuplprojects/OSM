@@ -1285,10 +1285,10 @@ class TestTemplateSaveAndConfig(unittest.TestCase):
         with patch("czur_app.ui.login_dialog.get_db_connection", side_effect=RuntimeError("No DB configured")), \
              patch("czur_app.ui.login_dialog.is_db_configured", return_value=False):
             dlg = LoginDialog()
-            self.assertFalse(hasattr(dlg, "btn_db_settings"))
+            self.assertTrue(hasattr(dlg, "btn_db_settings"))
             self.assertFalse(dlg._db_ready)
             self.assertFalse(dlg.lbl_error.isHidden())
-            self.assertIn("Database is not configured", dlg.lbl_error.text())
+            self.assertIn("Database Settings", dlg.lbl_error.text())
 
         with patch("services.auth_manager.get_db_connection", side_effect=RuntimeError("No DB")), \
              patch("database.db_config.is_db_configured", return_value=False):

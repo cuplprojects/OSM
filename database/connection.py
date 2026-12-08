@@ -788,7 +788,23 @@ class DatabaseManager:
                     except Exception as ex_mig_uc:
                         logger.debug(f"Migrate barcode_configurations -> unique_code_configurations notice: {ex_mig_uc}")
 
-                # Legacy unique_code_configurations auto-seeding from barcode_configuration disabled; rules are created explicitly
+                # Ensure unique_code_configurations has initial rows seeded from barcode_configuration if empty
+                try:
+                    cursor.execute("SELECT COUNT(*) FROM unique_code_configurations")
+                    uc_new_cnt_row = cursor.fetchone()
+                    if (uc_new_cnt_row[0] if uc_new_cnt_row else 0) == 0:
+                        cursor.execute("SELECT BarcodeId, Barcode FROM barcode_configuration WHERE Status = 1 ORDER BY BarcodeId ASC")
+                        legacy_bcs = cursor.fetchall()
+                        for lbc in legacy_bcs:
+                            lid, l_name = lbc[0], lbc[1]
+                            cursor.execute(
+                                "INSERT INTO unique_code_configurations "
+                                "(id, paper_code, bundle_number, unique_code_rule_name, serial_digit, serial_start, stamp_position, unique_code_pattern) "
+                                "VALUES (%s, 1, 1, %s, 3, 1, 'TOP_RIGHT', '{PAPER_CODE}{BUNDLE_NO}{SERIAL}')",
+                                (lid, l_name or f"RULE_{lid}"),
+                            )
+                except Exception as ex_seed_uc:
+                    logger.debug(f"Seed unique_code_configurations notice: {ex_seed_uc}")
 
                 # Ensure unique_code_configurations stores optional Project & Paper Code linkage
                 try:
@@ -945,7 +961,20 @@ class DatabaseManager:
 
             # 3. Papers Master auto-seeding disabled; user registers papers explicitly
 
-            # 4. Barcodes / Unique Code rules auto-seeding disabled; user configures rules explicitly
+            # 4. Barcodes
+            cursor.execute("SELECT COUNT(*) FROM barcode_configuration")
+            row = cursor.fetchone()
+            if (row[0] if row else 0) == 0:
+                bc_sql = "INSERT INTO barcode_configuration (Barcode, subject_code, prefix, suffix, Status) VALUES (%s, %s, %s, %s, %s)"
+                defaults_bc = [
+                    ("123", "CS-201", "EXAM", "001", 1),
+                    ("456", "MATH-401", "MATH", "001", 1),
+                    ("789", "PHY-102", "PHY", "001", 1),
+                    ("101", "EE-302", "ENG", "001", 1),
+                ]
+                for item in defaults_bc:
+                    cursor.execute(bc_sql, item)
+                conn.commit()
 
             # 5. Projects & Project Configuration (auto-seeding disabled; user creates projects explicitly)
 

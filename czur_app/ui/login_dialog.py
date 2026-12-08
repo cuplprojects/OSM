@@ -81,9 +81,9 @@ class LoginDialog(QDialog):
             self._is_first_run = False
             self._db_ready = False
             if not is_db_configured():
-                self._db_init_msg = "Database is not configured. Please check your MySQL configuration."
+                self._db_init_msg = "Database is not configured. Click 'Database Settings...' below to connect to MySQL."
             else:
-                self._db_init_msg = f"Cannot reach database ({e}). Please verify the database connection."
+                self._db_init_msg = f"Cannot reach database ({e}). Click 'Database Settings...' to verify connection."
 
         self._setup_ui()
         self._load_remembered_credentials()
@@ -275,6 +275,27 @@ class LoginDialog(QDialog):
         self.btn_login.clicked.connect(self._do_login)
         card_layout.addWidget(self.btn_login)
 
+        self.btn_db_settings = QPushButton("Database Settings...")
+        self.btn_db_settings.setFixedHeight(36)
+        self.btn_db_settings.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_db_settings.setStyleSheet("""
+            QPushButton {
+                background-color: #f8fafc;
+                color: #334155;
+                font-size: 12.5px;
+                font-weight: 600;
+                border: 1.5px solid #cbd5e1;
+                border-radius: 8px;
+            }
+            QPushButton:hover {
+                border-color: #0f766e;
+                color: #0f766e;
+                background-color: #f0fdfa;
+            }
+        """)
+        self.btn_db_settings.clicked.connect(self._open_database_settings)
+        card_layout.addWidget(self.btn_db_settings)
+
         # Footer divider and portal connection label
         footer_frame = QFrame()
         footer_frame.setStyleSheet("border-top: 1px solid #e5e7eb; margin-top: 4px; padding-top: 8px;")
@@ -397,7 +418,7 @@ class LoginDialog(QDialog):
             self._is_first_run = False
             self.btn_login.setText("Sign In")
             if not is_db_configured():
-                self.lbl_error.setText("Database is not configured. Please check your MySQL configuration.")
+                self.lbl_error.setText("Database is not configured. Click 'Database Settings...' below to connect to MySQL.")
             else:
-                self.lbl_error.setText(f"Cannot reach database ({e}). Please verify the database connection.")
+                self.lbl_error.setText(f"Cannot reach database ({e}). Click 'Database Settings...' to verify connection.")
             self.lbl_error.setVisible(True)
