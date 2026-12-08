@@ -13,11 +13,12 @@ import os
 import time
 from typing import Any, Dict, List, Optional
 
-from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QSize, QByteArray, QThread
-from PyQt6.QtGui import QColor, QFont, QIcon, QCursor, QPixmap, QPainter
+from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QSize, QByteArray, QThread, QRect, QPoint
+from PyQt6.QtGui import QColor, QFont, QIcon, QCursor, QPixmap, QPainter, QPalette
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import (
-    QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
+    QDialog, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QBoxLayout, QLayout,
+    QLabel, QLineEdit,
     QPushButton, QTabWidget, QGroupBox, QTableWidget, QTableWidgetItem,
     QHeaderView, QMessageBox, QFrame, QScrollArea, QProgressBar,
     QTextEdit, QSpinBox, QComboBox, QFormLayout, QApplication, QSizePolicy,
@@ -99,6 +100,131 @@ class SyncWorker(QThread):
 
 
 # =============================================================================
+# Responsive Compact Wrapping Layout (Fits Content & Reflows Cleanly)
+# =============================================================================
+class _FlowLayout(QLayout):
+    """Compact wrapping flow layout that sizes items to their content and wraps on narrow widths."""
+
+    def __init__(self, parent=None, margin: int = 0, h_spacing: int = 10, v_spacing: int = 8):
+        super().__init__(parent)
+        self._items = []
+        self._h_spacing = max(0, int(h_spacing))
+        self._v_spacing = max(0, int(v_spacing))
+        self.setContentsMargins(margin, margin, margin, margin)
+
+    def __del__(self):
+        item = self.takeAt(0)
+        while item is not None:
+            item = self.takeAt(0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int):
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._do_layout(QRect(0, 0, max(1, width), 0), test_only=True)
+
+    def setGeometry(self, rect: QRect):
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        size = QSize(0, 0)
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        left, top, right, bottom = self.getContentsMargins()
+        size += QSize(left + right, top + bottom)
+        return size
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        left, top, right, bottom = self.getContentsMargins()
+        effective = rect.adjusted(left, top, -right, -bottom)
+        avail_w = max(1, effective.width())
+
+        rows = []
+        current_row = []
+        x = effective.x()
+        row_height = 0
+
+        for item in self._items:
+            w_hint = item.sizeHint().width()
+            h_hint = item.sizeHint().height()
+            item_w = min(max(1, w_hint), avail_w)
+            next_x = x + item_w
+            if current_row and (next_x > effective.right() + 1):
+                rows.append((current_row, row_height))
+                current_row = []
+                x = effective.x()
+                row_height = 0
+                next_x = x + item_w
+
+            current_row.append((item, x, item_w, h_hint))
+            x = next_x + self._h_spacing
+            row_height = max(row_height, h_hint)
+
+        if current_row:
+            rows.append((current_row, row_height))
+
+        y = effective.y()
+        for row_idx, (row_items, rh) in enumerate(rows):
+            if not test_only:
+                for item, ix, iw, ih in row_items:
+                    iy = y + max(0, (rh - ih) // 2)
+                    item.setGeometry(QRect(QPoint(ix, iy), QSize(iw, ih)))
+            y += rh
+            if row_idx < len(rows) - 1:
+                y += self._v_spacing
+
+        return (y - rect.y()) + bottom
+
+
+class _DbTextLineEdit(QLineEdit):
+    """Plain single-line input (no dropdown popup) preserving QComboBox-compatible text API."""
+    currentTextChanged = pyqtSignal(str)
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self.textChanged.connect(self.currentTextChanged.emit)
+
+    def currentText(self) -> str:
+        return self.text()
+
+    def setCurrentText(self, text: str) -> None:
+        self.setText(str(text or ""))
+        self.setCursorPosition(0)
+
+    def addItem(self, *_args, **_kwargs) -> None:
+        pass
+
+    def findText(self, _text: str) -> int:
+        return -1
+
+    def setCurrentIndex(self, _idx: int) -> None:
+        pass
+
+
+# =============================================================================
 # Reusable Database Synchronization & Connection Widget
 # =============================================================================
 class DatabaseSyncWidget(QWidget):
@@ -118,6 +244,7 @@ class DatabaseSyncWidget(QWidget):
 
         self._setup_ui()
         self._apply_theme_styles()
+        self._apply_responsive_layout()
         self._refresh_status()
 
         # Listen to auto-sync events
@@ -132,6 +259,61 @@ class DatabaseSyncWidget(QWidget):
         except Exception:
             pass
         super().closeEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._apply_responsive_layout()
+
+    @staticmethod
+    def _reflow_grid_items(grid: QGridLayout, widgets: List[QWidget], cols: int) -> None:
+        """Reflows a list of field container widgets cleanly across `cols` columns."""
+        if grid is None or not widgets:
+            return
+        cols = max(1, int(cols))
+        while grid.count():
+            grid.takeAt(0)
+        for c in range(6):
+            grid.setColumnStretch(c, 1 if c < cols else 0)
+        for idx, w in enumerate(widgets):
+            r = idx // cols
+            c = idx % cols
+            grid.addWidget(w, r, c)
+
+    def _apply_responsive_layout(self) -> None:
+        """Adapts sync cards, toolbars, storage row, and split panes for small laptop viewports."""
+        w = max(self.width(), 0)
+        if w <= 0:
+            w = 1040
+
+        if hasattr(self, "_output_drive_box_layout"):
+            drive_dir = QBoxLayout.Direction.TopToBottom if w < 580 else QBoxLayout.Direction.LeftToRight
+            if self._output_drive_box_layout.direction() != drive_dir:
+                self._output_drive_box_layout.setDirection(drive_dir)
+
+        if hasattr(self, "_sync_cards_grid") and hasattr(self, "_sync_card_widgets"):
+            card_cols = 1 if w < 680 else 3
+            self._reflow_grid_items(self._sync_cards_grid, self._sync_card_widgets, card_cols)
+
+        if hasattr(self, "_sync_action_grid") and hasattr(self, "_sync_action_items"):
+            while self._sync_action_grid.count():
+                self._sync_action_grid.takeAt(0)
+            if w < 780:
+                self._sync_action_grid.setColumnStretch(0, 1)
+                self._sync_action_grid.setColumnStretch(1, 1)
+                self._sync_action_grid.addWidget(self._sync_action_items[0], 0, 0)
+                self._sync_action_grid.addWidget(self._sync_action_items[1], 0, 1)
+                self._sync_action_grid.addWidget(self._sync_action_items[2], 1, 0)
+                self._sync_action_grid.addWidget(self._sync_action_items[3], 1, 1)
+            else:
+                for i_col, item_w in enumerate(self._sync_action_items):
+                    self._sync_action_grid.setColumnStretch(i_col, 0)
+                    self._sync_action_grid.addWidget(item_w, 0, i_col)
+                self._sync_action_grid.setColumnStretch(len(self._sync_action_items), 1)
+
+        if hasattr(self, "_sync_split_layout"):
+            target_dir = QBoxLayout.Direction.TopToBottom if w < 860 else QBoxLayout.Direction.LeftToRight
+            if self._sync_split_layout.direction() != target_dir:
+                self._sync_split_layout.setDirection(target_dir)
 
     def _on_theme_changed(self, theme_name: str):
         self._apply_theme_styles()
@@ -160,17 +342,18 @@ class DatabaseSyncWidget(QWidget):
         title_box.setSpacing(2)
         self.lbl_title = QLabel("Database Duplex Synchronization & Multi-Database Manager")
         self.lbl_title.setObjectName("dbHeaderTitle")
+        self.lbl_title.setWordWrap(True)
         self.lbl_subtitle = QLabel("Bidirectional Synchronization Between Local Working Database and Central Server Database")
         self.lbl_subtitle.setObjectName("dbHeaderSubtitle")
+        self.lbl_subtitle.setWordWrap(True)
         title_box.addWidget(self.lbl_title)
         title_box.addWidget(self.lbl_subtitle)
-        h_layout.addLayout(title_box)
-
-        h_layout.addStretch()
+        h_layout.addLayout(title_box, 1)
 
         # Status Pill Badge
         self.lbl_status_pill = QLabel("● Connecting...")
         self.lbl_status_pill.setObjectName("dbStatusPill")
+        self.lbl_status_pill.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         h_layout.addWidget(self.lbl_status_pill)
 
         main_layout.addWidget(self.hdr_card)
@@ -214,9 +397,9 @@ class DatabaseSyncWidget(QWidget):
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(14)
 
-        # Overview Stats Cards
-        cards_row = QHBoxLayout()
-        cards_row.setSpacing(12)
+        # Overview Stats Cards (responsive 3-col -> 1-col grid)
+        self._sync_cards_grid = QGridLayout()
+        self._sync_cards_grid.setSpacing(12)
 
         # Card 1: Active ⇄ Peer DB
         self.c1 = QFrame()
@@ -228,12 +411,13 @@ class DatabaseSyncWidget(QWidget):
         self.lbl_c1_t.setObjectName("cardHeaderLabel")
         self.lbl_active_db_name = QLabel("-")
         self.lbl_active_db_name.setObjectName("cardValuePrimary")
+        self.lbl_active_db_name.setWordWrap(True)
         self.lbl_active_db_host = QLabel("-")
         self.lbl_active_db_host.setObjectName("cardValueSub")
+        self.lbl_active_db_host.setWordWrap(True)
         l1.addWidget(self.lbl_c1_t)
         l1.addWidget(self.lbl_active_db_name)
         l1.addWidget(self.lbl_active_db_host)
-        cards_row.addWidget(self.c1, 1)
 
         # Card 2: Last Duplex Sync Stats
         self.c2 = QFrame()
@@ -245,12 +429,13 @@ class DatabaseSyncWidget(QWidget):
         self.lbl_c2_t.setObjectName("cardHeaderLabel")
         self.lbl_total_records = QLabel("↓ 0 Pulled | ↑ 0 Pushed")
         self.lbl_total_records.setObjectName("cardValueSuccess")
+        self.lbl_total_records.setWordWrap(True)
         self.lbl_verified_status = QLabel("✓ Schemas in sync")
         self.lbl_verified_status.setObjectName("cardValueSubSuccess")
+        self.lbl_verified_status.setWordWrap(True)
         l2.addWidget(self.lbl_c2_t)
         l2.addWidget(self.lbl_total_records)
         l2.addWidget(self.lbl_verified_status)
-        cards_row.addWidget(self.c2, 1)
 
         # Card 3: Automatic Background Sync
         self.c3 = QFrame()
@@ -262,18 +447,21 @@ class DatabaseSyncWidget(QWidget):
         self.lbl_c3_t.setObjectName("cardHeaderLabel")
         self.lbl_last_sync_time = QLabel("Active (Every 60s)")
         self.lbl_last_sync_time.setObjectName("cardValueAccent")
+        self.lbl_last_sync_time.setWordWrap(True)
         self.lbl_last_sync_mode = QLabel("Last sync: Just now")
         self.lbl_last_sync_mode.setObjectName("cardValueSub")
+        self.lbl_last_sync_mode.setWordWrap(True)
         l3.addWidget(self.lbl_c3_t)
         l3.addWidget(self.lbl_last_sync_time)
         l3.addWidget(self.lbl_last_sync_mode)
-        cards_row.addWidget(self.c3, 1)
 
-        layout.addLayout(cards_row)
+        self._sync_card_widgets = [self.c1, self.c2, self.c3]
+        self._reflow_grid_items(self._sync_cards_grid, self._sync_card_widgets, 3)
+        layout.addLayout(self._sync_cards_grid)
 
-        # Action Toolbar
-        action_bar = QHBoxLayout()
-        action_bar.setSpacing(10)
+        # Action Toolbar (responsive 4-col -> 2x2 grid)
+        self._sync_action_grid = QGridLayout()
+        self._sync_action_grid.setSpacing(10)
 
         self.btn_sync_now = QPushButton("Duplex Sync Now (Bidirectional)")
         self.btn_sync_now.setIcon(_svg_icon(SVG_SYNC, 16))
@@ -281,22 +469,28 @@ class DatabaseSyncWidget(QWidget):
         self.btn_sync_now.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_sync_now.setFixedHeight(38)
         self.btn_sync_now.clicked.connect(self._start_sync)
-        action_bar.addWidget(self.btn_sync_now)
 
         # Peer Database Selector
+        peer_sel_box = QWidget()
+        peer_sel_l = QHBoxLayout(peer_sel_box)
+        peer_sel_l.setContentsMargins(0, 0, 0, 0)
+        peer_sel_l.setSpacing(8)
         lbl_peer = QLabel("Sync Peer:")
         lbl_peer.setObjectName("formFieldLabel")
-        lbl_peer.setStyleSheet("font-weight: 700; font-size: 12px; margin-left: 6px;")
-        action_bar.addWidget(lbl_peer)
+        lbl_peer.setStyleSheet("font-weight: 700; font-size: 12px;")
+        peer_sel_l.addWidget(lbl_peer)
 
-        self.combo_peer_db = QComboBox()
+        curr_peer = str(self.sync_service.peer_database_name or "")
+        self.combo_peer_db = _DbTextLineEdit(curr_peer)
         self.combo_peer_db.setFixedHeight(38)
-        self.combo_peer_db.setMinimumWidth(130)
-        curr_peer = self.sync_service.peer_database_name
-        self.combo_peer_db.addItem(curr_peer)
+        self.combo_peer_db.setFixedWidth(120)
+        self.combo_peer_db.setPlaceholderText("Peer DB")
+        self.combo_peer_db.setCursorPosition(0)
         self.combo_peer_db.setToolTip("Target peer database to sync with")
-        self.combo_peer_db.currentTextChanged.connect(self._on_peer_database_changed)
-        action_bar.addWidget(self.combo_peer_db)
+        self.combo_peer_db.editingFinished.connect(
+            lambda: self._on_peer_database_changed(self.combo_peer_db.text())
+        )
+        peer_sel_l.addWidget(self.combo_peer_db)
 
         # Auto-Sync Toggle Button
         is_running = self.sync_service.is_auto_sync_active
@@ -305,18 +499,15 @@ class DatabaseSyncWidget(QWidget):
         self.btn_toggle_auto_sync.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_toggle_auto_sync.setFixedHeight(38)
         self.btn_toggle_auto_sync.clicked.connect(self._toggle_auto_sync)
-        action_bar.addWidget(self.btn_toggle_auto_sync)
 
         self.btn_test_active = QPushButton("Test Connection")
         self.btn_test_active.setObjectName("btnSecondary")
         self.btn_test_active.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_test_active.setFixedHeight(38)
         self.btn_test_active.clicked.connect(self._test_active_connection)
-        action_bar.addWidget(self.btn_test_active)
 
-        action_bar.addStretch()
-
-        layout.addLayout(action_bar)
+        self._sync_action_items = [self.btn_sync_now, peer_sel_box, self.btn_toggle_auto_sync, self.btn_test_active]
+        layout.addLayout(self._sync_action_grid)
 
         # Progress Indicator (Animated during sync)
         self.progress_container = QWidget()
@@ -334,9 +525,9 @@ class DatabaseSyncWidget(QWidget):
         p_layout.addWidget(self.progress_bar)
         layout.addWidget(self.progress_container)
 
-        # Split: Table Entities Stats (Left) + Sync Log (Right)
-        split_layout = QHBoxLayout()
-        split_layout.setSpacing(12)
+        # Split: Table Entities Stats + Sync Log (reflows LeftToRight -> TopToBottom on small laptops)
+        self._sync_split_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._sync_split_layout.setSpacing(12)
 
         # Table Stats Group (Literal && so & is visibly rendered)
         self.stats_group = QGroupBox("Database Entity Verification && Record Counts")
@@ -350,26 +541,22 @@ class DatabaseSyncWidget(QWidget):
         self.table_stats.setHorizontalHeaderLabels(["Entity Description", "Table Name", "Local Records", "Peer Records", "Duplex Status"])
         self.table_stats.verticalHeader().setVisible(False)
         
-        # Configure columns so description is wide enough to avoid truncation
+        # Ensure column headers never clip on small screens
         header = self.table_stats.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        self.table_stats.setColumnWidth(0, 155)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        self.table_stats.setColumnWidth(2, 80)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
-        self.table_stats.setColumnWidth(3, 80)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-        self.table_stats.setColumnWidth(4, 88)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
 
         self.table_stats.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table_stats.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table_stats.verticalHeader().setDefaultSectionSize(32)
-        self.table_stats.setMinimumHeight(280)
+        self.table_stats.setMinimumHeight(240)
         self.table_stats.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         sg_layout.addWidget(self.table_stats)
-        split_layout.addWidget(self.stats_group, 10)
+        self._sync_split_layout.addWidget(self.stats_group, 10)
 
         # Activity Log Group (Literal && so & is visibly rendered)
         self.log_group = QGroupBox("Activity && Synchronization Log")
@@ -380,13 +567,13 @@ class DatabaseSyncWidget(QWidget):
         self.txt_log = QTextEdit()
         self.txt_log.setObjectName("dbLogView")
         self.txt_log.setReadOnly(True)
-        self.txt_log.setMinimumHeight(280)
+        self.txt_log.setMinimumHeight(200)
         self.txt_log.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         lg_layout.addWidget(self.txt_log)
-        split_layout.addWidget(self.log_group, 5)
+        self._sync_split_layout.addWidget(self.log_group, 5)
 
         # Stretch factor 1 allows table and log to expand vertically
-        layout.addLayout(split_layout, 1)
+        layout.addLayout(self._sync_split_layout, 1)
         return w
 
     # -------------------------------------------------------------
@@ -396,15 +583,15 @@ class DatabaseSyncWidget(QWidget):
         w = QWidget()
         w.setObjectName("connTabRoot")
         layout = QVBoxLayout(w)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(14)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(10)
 
         # Informational Note Card
         self.info_card = QFrame()
         self.info_card.setObjectName("dbInfoBanner")
         ic_layout = QHBoxLayout(self.info_card)
-        ic_layout.setContentsMargins(12, 10, 12, 10)
-        ic_layout.setSpacing(12)
+        ic_layout.setContentsMargins(12, 8, 12, 8)
+        ic_layout.setSpacing(10)
 
         self.ic_text = QLabel(
             "<b>Desktop Database, Peer Sync &amp; Output Drive Configuration:</b> Run the desktop app against a "
@@ -419,158 +606,150 @@ class DatabaseSyncWidget(QWidget):
 
         curr_cfg = self._load_effective_db_config("active")
 
+        def _field_inline(lbl_txt: str, ctrl, is_layout: bool = False) -> QWidget:
+            box = QWidget()
+            h = QHBoxLayout(box)
+            h.setContentsMargins(0, 2, 0, 2)
+            h.setSpacing(6)
+            lbl = QLabel(lbl_txt)
+            lbl.setObjectName("formFieldLabel")
+            lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            h.addWidget(lbl)
+            if is_layout:
+                h.addLayout(ctrl)
+            else:
+                ctrl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+                h.addWidget(ctrl)
+            box.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            box.setFixedHeight(40)
+            return box
+
         # Connection Form Card (Active Desktop Database)
         self.grp_form = QGroupBox("Desktop Application Database (Active Working DB)")
         self.grp_form.setObjectName("dbGroupBox")
         grp_layout = QVBoxLayout(self.grp_form)
-        grp_layout.setContentsMargins(14, 18, 14, 14)
+        grp_layout.setContentsMargins(12, 14, 12, 10)
         grp_layout.setSpacing(10)
 
-        def _field_col(lbl_txt: str, ctrl, is_layout: bool = False) -> QHBoxLayout:
-            h = QHBoxLayout()
-            h.setContentsMargins(0, 0, 0, 0)
-            h.setSpacing(5)
-            lbl = QLabel(lbl_txt)
-            lbl.setObjectName("formFieldLabel")
-            lbl.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
-            h.addWidget(lbl)
-            if is_layout:
-                h.addLayout(ctrl, 1)
-            else:
-                ctrl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-                h.addWidget(ctrl, 1)
-            return h
-
-        # Mode Selector & Presets Row
-        row_mode = QHBoxLayout()
-        row_mode.setContentsMargins(0, 0, 0, 0)
-        row_mode.setSpacing(8)
-        lbl_mode = QLabel("Database Mode:")
-        lbl_mode.setObjectName("formFieldLabel")
+        # Mode Selector & Presets Row (compact, wraps cleanly on narrow screens)
+        self._mode_flow = _FlowLayout(margin=0, h_spacing=8, v_spacing=8)
         self.combo_db_mode = QComboBox()
-        self.combo_db_mode.setFixedHeight(32)
+        self.combo_db_mode.setFixedHeight(34)
+        self.combo_db_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.combo_db_mode.setMaximumWidth(285)
         self.combo_db_mode.addItem("Server / Network MySQL (Remote)", "server")
         self.combo_db_mode.addItem("Local Desktop DB (localhost / 127.0.0.1)", "local")
         active_mode = infer_db_mode(curr_cfg.get("host", ""), curr_cfg.get("db_mode", ""))
         mode_idx = self.combo_db_mode.findData(active_mode)
         if mode_idx >= 0:
             self.combo_db_mode.setCurrentIndex(mode_idx)
-        row_mode.addWidget(lbl_mode)
-        row_mode.addWidget(self.combo_db_mode, 1)
+        self._mode_flow.addWidget(_field_inline("Database Mode:", self.combo_db_mode))
 
         self.btn_preset_local = QPushButton("Use Local Desktop DB")
         self.btn_preset_local.setObjectName("btnSecondary")
-        self.btn_preset_local.setFixedHeight(32)
+        self.btn_preset_local.setFixedHeight(34)
         self.btn_preset_local.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_preset_local.setToolTip("Load saved local desktop preset from database_configurations")
         self.btn_preset_local.clicked.connect(self._apply_local_db_preset)
-        row_mode.addWidget(self.btn_preset_local)
+        self._mode_flow.addWidget(self.btn_preset_local)
 
         self.btn_preset_server = QPushButton("Use Server DB")
         self.btn_preset_server.setObjectName("btnSecondary")
-        self.btn_preset_server.setFixedHeight(32)
+        self.btn_preset_server.setFixedHeight(34)
         self.btn_preset_server.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_preset_server.setToolTip("Load saved server preset or Peer Sync target settings from database_configurations")
         self.btn_preset_server.clicked.connect(self._apply_server_db_preset)
-        row_mode.addWidget(self.btn_preset_server)
-        grp_layout.addLayout(row_mode)
+        self._mode_flow.addWidget(self.btn_preset_server)
+        grp_layout.addLayout(self._mode_flow)
 
-        # All 6 Connection Parameters in One Single Row spanning full width
-        row_params = QHBoxLayout()
-        row_params.setContentsMargins(0, 0, 0, 0)
-        row_params.setSpacing(10)
+        # Connection Parameters Flow Row (content-fitted boxes, wraps cleanly on narrow screens)
+        self._conn_fields_flow = _FlowLayout(margin=0, h_spacing=10, v_spacing=10)
 
-        # 1. Server Host / IP (expands)
+        # 1. Server Host / IP
         self.txt_host = QLineEdit(str(curr_cfg.get("host") or ""))
         self.txt_host.setFixedHeight(34)
-        self.txt_host.setMinimumWidth(95)
+        self.txt_host.setFixedWidth(120)
         self.txt_host.setPlaceholderText("Host / IP")
-        row_params.addLayout(_field_col("Server Host / IP:", self.txt_host), 22)
 
-        # 2. Port (wide enough for 4-5 digit port + up/down arrows)
+        # 2. Port
         self.spin_port = QSpinBox()
         self.spin_port.setRange(1, 65535)
         self.spin_port.setValue(int(curr_cfg.get("port", 3306)))
         self.spin_port.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.spin_port.setFixedHeight(34)
-        self.spin_port.setMinimumWidth(105)
         self.spin_port.setFixedWidth(105)
-        row_params.addLayout(_field_col("Port:", self.spin_port), 0)
 
-        # 3. Username (expands)
+        # 3. Username
         self.txt_user = QLineEdit(str(curr_cfg.get("user", "")))
         self.txt_user.setFixedHeight(34)
-        self.txt_user.setMinimumWidth(75)
+        self.txt_user.setFixedWidth(88)
         self.txt_user.setPlaceholderText("Username")
-        row_params.addLayout(_field_col("Username:", self.txt_user), 15)
 
-        # 4. Password with toggle (expands)
+        # 4. Password with toggle
         pw_box = QHBoxLayout()
         pw_box.setContentsMargins(0, 0, 0, 0)
-        pw_box.setSpacing(2)
+        pw_box.setSpacing(4)
         self.txt_password = QLineEdit(str(curr_cfg.get("password", "")))
         self.txt_password.setFixedHeight(34)
-        self.txt_password.setMinimumWidth(75)
-        self.txt_password.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.txt_password.setFixedWidth(98)
         self.txt_password.setEchoMode(QLineEdit.EchoMode.Password)
         self.txt_password.setPlaceholderText("Password")
+        self.txt_password.setCursorPosition(0)
         self.btn_toggle_pw = QPushButton()
         self.btn_toggle_pw.setIcon(_svg_icon(SVG_EYE_ON, 15))
-        self.btn_toggle_pw.setFixedSize(28, 34)
         self.btn_toggle_pw.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_toggle_pw.setToolTip("Show / Hide Password")
         self.btn_toggle_pw.setObjectName("btnTogglePw")
         self.btn_toggle_pw.clicked.connect(self._toggle_password_visibility)
-        pw_box.addWidget(self.txt_password, 1)
-        pw_box.addWidget(self.btn_toggle_pw, 0)
-        row_params.addLayout(_field_col("Password:", pw_box, is_layout=True), 16)
+        pw_box.addWidget(self.txt_password)
+        pw_box.addWidget(self.btn_toggle_pw)
 
-        # 5. Target Database Selector (expands)
-        self.combo_database = QComboBox()
-        self.combo_database.setFixedHeight(34)
-        self.combo_database.setEditable(True)
-        self.combo_database.setMinimumWidth(115)
+        # 5. Target Database (plain compact text input, no dropdown)
         curr_db = str(curr_cfg.get("database") or "")
-        if curr_db:
-            self.combo_database.addItem(curr_db)
-        self.combo_database.setCurrentText(curr_db)
+        self.combo_database = _DbTextLineEdit(curr_db)
+        self.combo_database.setFixedHeight(34)
+        self.combo_database.setFixedWidth(118)
+        self.combo_database.setPlaceholderText("Database name")
+        self.combo_database.setCursorPosition(0)
         self.combo_database.setToolTip("Target database schema name")
-        row_params.addLayout(_field_col("Target Database:", self.combo_database), 24)
 
-        # 6. Peer Sync Database Selector (expands)
-        self.combo_sync_peer_form = QComboBox()
-        self.combo_sync_peer_form.setFixedHeight(34)
-        self.combo_sync_peer_form.setEditable(True)
-        self.combo_sync_peer_form.setMinimumWidth(85)
+        # 6. Peer Sync DB (plain compact text input, no dropdown)
         curr_peer = str(curr_cfg.get("sync_target_database") or "")
-        if curr_peer:
-            self.combo_sync_peer_form.addItem(curr_peer)
-        self.combo_sync_peer_form.setCurrentText(curr_peer)
+        self.combo_sync_peer_form = _DbTextLineEdit(curr_peer)
+        self.combo_sync_peer_form.setFixedHeight(34)
+        self.combo_sync_peer_form.setFixedWidth(96)
+        self.combo_sync_peer_form.setPlaceholderText("Peer DB")
+        self.combo_sync_peer_form.setCursorPosition(0)
         self.combo_sync_peer_form.setToolTip("Target peer database for duplex synchronization")
-        row_params.addLayout(_field_col("Peer Sync DB:", self.combo_sync_peer_form), 17)
 
-        grp_layout.addLayout(row_params)
+        for w_item in (
+            _field_inline("Server Host / IP:", self.txt_host),
+            _field_inline("Port:", self.spin_port),
+            _field_inline("Username:", self.txt_user),
+            _field_inline("Password:", pw_box, is_layout=True),
+            _field_inline("Target Database:", self.combo_database),
+            _field_inline("Peer Sync DB:", self.combo_sync_peer_form),
+        ):
+            self._conn_fields_flow.addWidget(w_item)
+        grp_layout.addLayout(self._conn_fields_flow)
 
-        # Bottom Action Buttons for Active Desktop DB
-        btn_box = QHBoxLayout()
-        btn_box.setSpacing(10)
+        # Bottom Action Buttons for Active Desktop DB (wrapping flow layout)
+        btn_box = _FlowLayout(margin=0, h_spacing=8, v_spacing=6)
 
         self.btn_test_form = QPushButton("Test Connection")
         self.btn_test_form.setObjectName("btnSecondary")
         self.btn_test_form.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_test_form.setFixedHeight(36)
+        self.btn_test_form.setFixedHeight(34)
         self.btn_test_form.clicked.connect(self._test_form_connection)
         btn_box.addWidget(self.btn_test_form)
 
         self.btn_apply_connection = QPushButton("Save && Switch Database")
-        self.btn_apply_connection.setIcon(_svg_icon(SVG_SAVE, 16))
+        self.btn_apply_connection.setIcon(_svg_icon(SVG_SAVE, 15))
         self.btn_apply_connection.setObjectName("btnApplyConnection")
         self.btn_apply_connection.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_apply_connection.setFixedHeight(36)
+        self.btn_apply_connection.setFixedHeight(34)
         self.btn_apply_connection.clicked.connect(self._apply_connection_change)
         btn_box.addWidget(self.btn_apply_connection)
-
-        btn_box.addStretch()
 
         self.btn_reset = QPushButton("↺ Reset to Active")
         self.btn_reset.setObjectName("btnReset")
@@ -582,16 +761,14 @@ class DatabaseSyncWidget(QWidget):
 
         layout.addWidget(self.grp_form)
 
-        # Remote / Peer Sync Server Card (for syncing Local Desktop DB <-> Central Server DB)
+        # Remote / Peer Sync Server Card (content-fitted wrapping flow row)
         self.grp_peer = QGroupBox("Peer Sync Server Connection (Duplex Sync Target)")
         self.grp_peer.setObjectName("dbGroupBox")
         peer_layout = QVBoxLayout(self.grp_peer)
-        peer_layout.setContentsMargins(14, 18, 14, 14)
-        peer_layout.setSpacing(8)
+        peer_layout.setContentsMargins(12, 14, 12, 10)
+        peer_layout.setSpacing(10)
 
-        row_peer = QHBoxLayout()
-        row_peer.setContentsMargins(0, 0, 0, 0)
-        row_peer.setSpacing(10)
+        self._peer_fields_flow = _FlowLayout(margin=0, h_spacing=10, v_spacing=10)
 
         peer_host_val = str(curr_cfg.get("sync_target_host") or curr_cfg.get("host", ""))
         peer_port_val = int(curr_cfg.get("sync_target_port") or curr_cfg.get("port", 3306) or 3306)
@@ -600,53 +777,45 @@ class DatabaseSyncWidget(QWidget):
 
         self.txt_sync_host = QLineEdit(peer_host_val)
         self.txt_sync_host.setFixedHeight(34)
-        self.txt_sync_host.setMinimumWidth(95)
+        self.txt_sync_host.setFixedWidth(120)
         self.txt_sync_host.setPlaceholderText("Sync Server Host / IP")
-        row_peer.addLayout(_field_col("Sync Host / IP:", self.txt_sync_host), 22)
 
         self.spin_sync_port = QSpinBox()
         self.spin_sync_port.setRange(1, 65535)
         self.spin_sync_port.setValue(peer_port_val)
         self.spin_sync_port.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.spin_sync_port.setFixedHeight(34)
-        self.spin_sync_port.setMinimumWidth(105)
         self.spin_sync_port.setFixedWidth(105)
-        row_peer.addLayout(_field_col("Port:", self.spin_sync_port), 0)
 
         self.txt_sync_user = QLineEdit(peer_user_val)
         self.txt_sync_user.setFixedHeight(34)
-        self.txt_sync_user.setMinimumWidth(75)
+        self.txt_sync_user.setFixedWidth(88)
         self.txt_sync_user.setPlaceholderText("Sync Username")
-        row_peer.addLayout(_field_col("Username:", self.txt_sync_user), 16)
 
         sync_pw_box = QHBoxLayout()
         sync_pw_box.setContentsMargins(0, 0, 0, 0)
-        sync_pw_box.setSpacing(2)
+        sync_pw_box.setSpacing(4)
         self.txt_sync_password = QLineEdit(peer_pw_val)
         self.txt_sync_password.setFixedHeight(34)
-        self.txt_sync_password.setMinimumWidth(75)
+        self.txt_sync_password.setFixedWidth(98)
         self.txt_sync_password.setEchoMode(QLineEdit.EchoMode.Password)
         self.txt_sync_password.setPlaceholderText("Sync Password")
+        self.txt_sync_password.setCursorPosition(0)
         self.btn_toggle_sync_pw = QPushButton()
         self.btn_toggle_sync_pw.setIcon(_svg_icon(SVG_EYE_ON, 15))
-        self.btn_toggle_sync_pw.setFixedSize(28, 34)
         self.btn_toggle_sync_pw.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_toggle_sync_pw.setToolTip("Show / Hide Sync Password")
         self.btn_toggle_sync_pw.setObjectName("btnToggleSyncPw")
         self.btn_toggle_sync_pw.clicked.connect(self._toggle_sync_password_visibility)
-        sync_pw_box.addWidget(self.txt_sync_password, 1)
-        sync_pw_box.addWidget(self.btn_toggle_sync_pw, 0)
-        row_peer.addLayout(_field_col("Password:", sync_pw_box, is_layout=True), 16)
+        sync_pw_box.addWidget(self.txt_sync_password)
+        sync_pw_box.addWidget(self.btn_toggle_sync_pw)
 
-        self.combo_sync_database = QComboBox()
+        self.combo_sync_database = _DbTextLineEdit(curr_peer)
         self.combo_sync_database.setFixedHeight(34)
-        self.combo_sync_database.setEditable(True)
-        self.combo_sync_database.setMinimumWidth(115)
-        if curr_peer:
-            self.combo_sync_database.addItem(curr_peer)
-        self.combo_sync_database.setCurrentText(curr_peer)
+        self.combo_sync_database.setFixedWidth(106)
+        self.combo_sync_database.setPlaceholderText("Database name")
+        self.combo_sync_database.setCursorPosition(0)
         self.combo_sync_database.setToolTip("Target database name on the peer sync MySQL server")
-        row_peer.addLayout(_field_col("Database Name:", self.combo_sync_database), 18)
 
         # Keep Peer Sync DB field in active card and Database Name in Peer Sync card synchronized
         def _sync_peer_combo_from_card1(text: str):
@@ -662,44 +831,55 @@ class DatabaseSyncWidget(QWidget):
         self.combo_sync_peer_form.currentTextChanged.connect(_sync_peer_combo_from_card1)
         self.combo_sync_database.currentTextChanged.connect(_sync_peer_combo_from_card2)
 
+        for w_item in (
+            _field_inline("Sync Host / IP:", self.txt_sync_host),
+            _field_inline("Port:", self.spin_sync_port),
+            _field_inline("Username:", self.txt_sync_user),
+            _field_inline("Password:", sync_pw_box, is_layout=True),
+            _field_inline("Database Name:", self.combo_sync_database),
+        ):
+            self._peer_fields_flow.addWidget(w_item)
+        peer_layout.addLayout(self._peer_fields_flow)
+
+        row_peer_btns = _FlowLayout(margin=0, h_spacing=8, v_spacing=6)
         self.btn_test_peer = QPushButton("Test Peer")
         self.btn_test_peer.setObjectName("btnSecondary")
         self.btn_test_peer.setFixedHeight(34)
         self.btn_test_peer.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_test_peer.clicked.connect(self._test_peer_connection)
-        row_peer.addWidget(self.btn_test_peer)
+        row_peer_btns.addWidget(self.btn_test_peer)
 
         self.btn_save_peer = QPushButton("Save Peer Config")
         self.btn_save_peer.setObjectName("btnSecondary")
         self.btn_save_peer.setFixedHeight(34)
         self.btn_save_peer.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_save_peer.clicked.connect(self._save_peer_config)
-        row_peer.addWidget(self.btn_save_peer)
-
-        peer_layout.addLayout(row_peer)
+        row_peer_btns.addWidget(self.btn_save_peer)
+        peer_layout.addLayout(row_peer_btns)
         layout.addWidget(self.grp_peer)
 
         # Output Drive & Storage Configuration Card
         self.grp_storage = QGroupBox("Output Drive && Storage Configuration (PDF Save Root)")
         self.grp_storage.setObjectName("dbGroupBox")
         storage_layout = QVBoxLayout(self.grp_storage)
-        storage_layout.setContentsMargins(14, 18, 14, 14)
-        storage_layout.setSpacing(8)
+        storage_layout.setContentsMargins(12, 14, 12, 10)
+        storage_layout.setSpacing(10)
 
-        row_storage = QHBoxLayout()
-        row_storage.setContentsMargins(0, 0, 0, 0)
-        row_storage.setSpacing(8)
-
+        self._output_drive_box_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._output_drive_box_layout.setContentsMargins(0, 2, 0, 2)
+        self._output_drive_box_layout.setSpacing(8)
+        lbl_output_drive = QLabel("Output Drive / Root Path:")
+        lbl_output_drive.setObjectName("formFieldLabel")
         self.txt_output_drive = QLineEdit(str(curr_cfg.get("output_drive") or get_output_drive() or ""))
         self.txt_output_drive.setFixedHeight(34)
+        self.txt_output_drive.setMinimumWidth(200)
         self.txt_output_drive.setPlaceholderText("Enter shared drive or local root path (e.g. //server/share/OSM or D:/OSM)")
         self.txt_output_drive.setToolTip("Base drive or network share root used for saving scanned booklet PDFs ({Output Drive}/{ProjectId}/{PaperId}/copies)")
-        row_storage.addLayout(_field_col("Output Drive / Root Path:", self.txt_output_drive), 1)
-        storage_layout.addLayout(row_storage)
+        self._output_drive_box_layout.addWidget(lbl_output_drive)
+        self._output_drive_box_layout.addWidget(self.txt_output_drive, 1)
+        storage_layout.addLayout(self._output_drive_box_layout)
 
-        row_storage_btns = QHBoxLayout()
-        row_storage_btns.setContentsMargins(0, 0, 0, 0)
-        row_storage_btns.setSpacing(8)
+        row_storage_btns = _FlowLayout(margin=0, h_spacing=8, v_spacing=6)
 
         self.btn_browse_output_drive = QPushButton("Browse...")
         self.btn_browse_output_drive.setObjectName("btnSecondary")
@@ -738,7 +918,6 @@ class DatabaseSyncWidget(QWidget):
         """)
         self.btn_save_output_drive.clicked.connect(self._save_output_drive_config)
         row_storage_btns.addWidget(self.btn_save_output_drive)
-        row_storage_btns.addStretch()
 
         storage_layout.addLayout(row_storage_btns)
         layout.addWidget(self.grp_storage)
@@ -927,7 +1106,8 @@ class DatabaseSyncWidget(QWidget):
                 color: {text_primary};
                 font-weight: 700;
                 font-size: 12px;
-                padding: 6px 18px;
+                padding: 4px 14px;
+                min-height: 0px;
                 border-radius: 6px;
                 border: 1px solid {border_input};
             }}
@@ -941,7 +1121,8 @@ class DatabaseSyncWidget(QWidget):
                 color: {text_secondary};
                 font-weight: 600;
                 font-size: 12px;
-                padding: 6px 16px;
+                padding: 4px 14px;
+                min-height: 0px;
                 border-radius: 6px;
                 border: 1px solid {border_input};
             }}
@@ -957,7 +1138,8 @@ class DatabaseSyncWidget(QWidget):
                 color: #ffffff;
                 font-weight: 700;
                 font-size: 12.5px;
-                padding: 6px 18px;
+                padding: 4px 16px;
+                min-height: 0px;
                 border-radius: 6px;
                 border: none;
             }}
@@ -974,11 +1156,18 @@ class DatabaseSyncWidget(QWidget):
 
             #btnTogglePw, #btnToggleSyncPw {{
                 background-color: {btn_sec_bg};
-                border: 1px solid {border_input};
+                border: 1.5px solid {border_input};
                 border-radius: 6px;
+                padding: 0px;
+                margin: 0px;
+                min-height: 31px;
+                max-height: 31px;
+                min-width: 29px;
+                max-width: 29px;
             }}
             #btnTogglePw:hover, #btnToggleSyncPw:hover {{
                 background-color: {btn_sec_hover};
+                border-color: {border_focus};
             }}
 
             /* Group Box */
@@ -1052,22 +1241,54 @@ class DatabaseSyncWidget(QWidget):
                 color: {text_primary};
                 border: 1.5px solid {border_input};
                 border-radius: 6px;
-                padding: 4px 8px;
+                padding: 3px 8px;
+                min-height: 24px;
                 font-size: 12px;
             }}
+            QComboBox {{
+                padding: 3px 22px 3px 6px;
+                min-height: 24px;
+            }}
+            QComboBox::drop-down {{
+                subcontrol-origin: padding;
+                subcontrol-position: top right;
+                width: 20px;
+                border: none;
+                background: transparent;
+            }}
+            QComboBox QLineEdit {{
+                border: none;
+                padding: 0px;
+                margin: 0px;
+                background: transparent;
+                min-height: 20px;
+            }}
             QSpinBox {{
-                padding: 4px 22px 4px 8px;
+                padding: 3px 22px 3px 8px;
             }}
             QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{
                 border-color: {border_focus};
             }}
             QComboBox QAbstractItemView {{
-                background-color: {bg_card};
+                background-color: {bg_card_inner};
                 color: {text_primary};
                 selection-background-color: #0f766e;
                 selection-color: #ffffff;
-                border: 1px solid {border_color};
-                padding: 4px;
+                border: 1px solid {border_input};
+                border-radius: 0px;
+                padding: 2px;
+                outline: none;
+            }}
+            QComboBox QAbstractItemView::item {{
+                background-color: {bg_card_inner};
+                color: {text_primary};
+                padding: 5px 10px;
+                min-height: 24px;
+            }}
+            QComboBox QAbstractItemView::item:selected,
+            QComboBox QAbstractItemView::item:hover {{
+                background-color: #0f766e;
+                color: #ffffff;
             }}
 
             /* Info Banner */
@@ -1103,6 +1324,39 @@ class DatabaseSyncWidget(QWidget):
         """)
 
         # Explicit button styling to guarantee solid brand backgrounds inside scroll areas & across themes
+        for combo_name in ("combo_db_mode",):
+            combo = getattr(self, combo_name, None)
+            if not isinstance(combo, QComboBox):
+                continue
+            view = combo.view()
+            if view is not None:
+                pal = view.palette()
+                pal.setColor(QPalette.ColorRole.Base, QColor(bg_card_inner))
+                pal.setColor(QPalette.ColorRole.Window, QColor(bg_card_inner))
+                pal.setColor(QPalette.ColorRole.Text, QColor(text_primary))
+                pal.setColor(QPalette.ColorRole.WindowText, QColor(text_primary))
+                pal.setColor(QPalette.ColorRole.Highlight, QColor("#0f766e"))
+                pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+                view.setPalette(pal)
+                view.setAutoFillBackground(True)
+                if view.viewport():
+                    view.viewport().setPalette(pal)
+                    view.viewport().setAutoFillBackground(True)
+                container = view.parentWidget()
+                if container is not None and container is not combo:
+                    container.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+                    container.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint, True)
+                    container.setPalette(pal)
+                    container.setAutoFillBackground(True)
+                    container.setStyleSheet(
+                        f"background-color: {bg_card_inner}; border: 1px solid {border_input}; border-radius: 0px;"
+                    )
+            if combo.isEditable() and combo.lineEdit() is not None:
+                combo.lineEdit().setStyleSheet(
+                    f"border: none; padding: 0px 2px; margin: 0px; background: transparent; color: {text_primary}; min-height: 0px;"
+                )
+                combo.lineEdit().setCursorPosition(0)
+
         self.btn_sync_now.setStyleSheet("""
             QPushButton {
                 background-color: #0f766e;
@@ -1338,12 +1592,10 @@ class DatabaseSyncWidget(QWidget):
 
         self.lbl_last_sync_mode.setText(f"Last sync: {status.get('last_synced_at', 'Just now')}")
 
-        # Update peer combobox if needed
+        # Update peer field if needed
         cur_peer_text = self.combo_peer_db.currentText()
         if not cur_peer_text or cur_peer_text != peer_name:
             self.combo_peer_db.blockSignals(True)
-            if self.combo_peer_db.findText(peer_name) == -1:
-                self.combo_peer_db.addItem(peer_name)
             self.combo_peer_db.setCurrentText(peer_name)
             self.combo_peer_db.blockSignals(False)
 
@@ -1640,7 +1892,7 @@ class DatabaseSyncWidget(QWidget):
                     else ""
                 ) or self.combo_sync_peer_form.currentText()
                 for combo in (self.combo_sync_peer_form, getattr(self, "combo_sync_database", None)):
-                    if combo is None:
+                    if not isinstance(combo, QComboBox):
                         continue
                     combo.blockSignals(True)
                     combo.clear()
@@ -1764,7 +2016,7 @@ class DatabaseSyncWidget(QWidget):
             self.lbl_feedback.setVisible(True)
 
             if ok:
-                if dbs:
+                if dbs and isinstance(self.combo_database, QComboBox):
                     self._discovered_databases = dbs
                     cur_text = self.combo_database.currentText()
                     self.combo_database.blockSignals(True)
@@ -1927,8 +2179,12 @@ class DatabaseSyncDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Database Synchronization & Connection - OSM Scanner Studio")
-        self.setMinimumSize(980, 680)
-        self.resize(1040, 720)
+        self.setMinimumSize(640, 480)
+        screen = QApplication.primaryScreen()
+        avail = screen.availableGeometry() if screen else None
+        target_w = min(1040, avail.width() - 40) if avail else 1040
+        target_h = min(720, avail.height() - 40) if avail else 720
+        self.resize(max(640, target_w), max(480, target_h))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)

@@ -1098,6 +1098,12 @@ class TestTemplateSaveAndConfig(unittest.TestCase):
             self.assertIn(f"ALTER TABLE pdf_records DROP COLUMN {col}", joined)
             self.assertNotIn(f"ADD COLUMN {col}", joined)
 
+        modules = dm.get_modules_and_permissions()
+        project_paper_codes = [code for code, _desc in modules.get("Project & Paper Masters", [])]
+        for removed_code in ("READ_PROJECT", "CREATE_PROJECT", "CREATE_PAPER", "CREATE_SUBJECT"):
+            self.assertNotIn(removed_code, project_paper_codes)
+        self.assertEqual(project_paper_codes, ["UPDATE_PROJECT", "READ_PAPER"])
+
     def test_compile_live_booklet_popup_keeps_only_six_summary_fields(self):
         from types import SimpleNamespace
         from PIL import Image

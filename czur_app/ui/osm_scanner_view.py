@@ -1982,7 +1982,7 @@ class OSMScannerView(QWidget):
 
         # Operations Hub / Project Dashboard
         if page_widget == getattr(self, "tab_config", None):
-            return auth_manager.has_any_permission("READ_PROJECT", "CREATE_PROJECT", "UPDATE_PROJECT")
+            return auth_manager.has_any_permission("UPDATE_PROJECT", "READ_PROJECT", "CREATE_PROJECT")
 
         # Records & Reports
         if page_widget == getattr(self, "tab_records", None):
@@ -2012,11 +2012,11 @@ class OSMScannerView(QWidget):
             return auth_manager.has_any_permission("MANAGE_SETTINGS", "VIEW_LOGS")
 
         # Masters & Templates
-        can_masters = auth_manager.has_any_permission("MANAGE_TEMPLATES", "MANAGE_BARCODES", "CREATE_PAPER", "CREATE_SUBJECT")
+        can_masters = auth_manager.has_any_permission("MANAGE_TEMPLATES", "MANAGE_BARCODES", "READ_PAPER", "CREATE_PAPER", "CREATE_SUBJECT")
         if page_widget == getattr(self, "tab_masters", None):
             return can_masters
         if page_widget == getattr(self, "tab_papers", None):
-            return can_masters and auth_manager.has_permission("CREATE_PAPER")
+            return can_masters and auth_manager.has_any_permission("READ_PAPER", "CREATE_PAPER")
         if page_widget == getattr(self, "tab_bc", None):
             return can_masters and auth_manager.has_permission("MANAGE_BARCODES")
         if page_widget == getattr(self, "tab_tpl", None):
@@ -11136,9 +11136,9 @@ class OSMScannerView(QWidget):
         """
         Dynamically enables/disables UI components and sub-tabs based on the active user's permissions.
         """
-        can_create_proj = auth_manager.has_permission("CREATE_PROJECT")
-        can_create_sub = auth_manager.has_permission("CREATE_SUBJECT")
-        can_create_paper = auth_manager.has_permission("CREATE_PAPER")
+        can_create_proj = auth_manager.has_any_permission("UPDATE_PROJECT", "CREATE_PROJECT")
+        can_create_sub = auth_manager.has_any_permission("READ_PAPER", "CREATE_SUBJECT")
+        can_create_paper = auth_manager.has_any_permission("READ_PAPER", "CREATE_PAPER")
         can_manage_templates = auth_manager.has_permission("MANAGE_TEMPLATES")
         can_manage_barcodes = auth_manager.has_permission("MANAGE_BARCODES")
         can_auto = auth_manager.has_permission("HOTFOLDER_AUTOMATION")
@@ -11146,9 +11146,9 @@ class OSMScannerView(QWidget):
 
         # Navigation Sidebar dynamic visibility (Only show nav buttons that are permitted)
         if hasattr(self, "sec_ops"):
-            can_dash = auth_manager.has_any_permission("READ_PROJECT", "CREATE_PROJECT", "UPDATE_PROJECT")
+            can_dash = auth_manager.has_any_permission("UPDATE_PROJECT", "READ_PROJECT", "CREATE_PROJECT")
             can_rec = auth_manager.has_any_permission("VIEW_REPORTS", "EXPORT_REPORTS", "READ_SCRIPT")
-            can_masters = auth_manager.has_any_permission("MANAGE_TEMPLATES", "MANAGE_BARCODES", "CREATE_PAPER", "CREATE_SUBJECT")
+            can_masters = auth_manager.has_any_permission("MANAGE_TEMPLATES", "MANAGE_BARCODES", "READ_PAPER", "CREATE_PAPER", "CREATE_SUBJECT")
 
             self.btn_nav_config.setVisible(can_dash)
             self.btn_nav_records.setVisible(can_rec)
@@ -11161,7 +11161,7 @@ class OSMScannerView(QWidget):
             self.sec_ops.setVisible(has_any_ops)
             self.sec_masters.setVisible(can_masters)
 
-            self.btn_nav_papers.setVisible(can_masters and auth_manager.has_permission("CREATE_PAPER"))
+            self.btn_nav_papers.setVisible(can_masters and can_create_paper)
             self.btn_nav_bc.setVisible(can_masters and auth_manager.has_permission("MANAGE_BARCODES"))
             self.btn_nav_tpl.setVisible(can_masters and auth_manager.has_permission("MANAGE_TEMPLATES"))
 

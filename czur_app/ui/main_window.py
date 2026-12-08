@@ -4591,7 +4591,7 @@ class MainWindow(QMainWindow):
         can_preview = auth_manager.has_any_permission("SCAN_PREVIEW", "SCANNER_CONTROL")
         can_gallery = auth_manager.has_any_permission("READ_SCRIPT", "UPDATE_SCRIPT", "EXPORT_PDF")
         can_ocr = auth_manager.has_any_permission("OCR_INSPECTION", "MANAGE_SECTIONS", "EXPORT_PDF")
-        can_osm = auth_manager.has_any_permission("CREATE_SCRIPT", "HOTFOLDER_AUTOMATION", "LIVE_ASSISTANT", "READ_PROJECT", "MANAGE_TEMPLATES")
+        can_osm = auth_manager.has_any_permission("CREATE_SCRIPT", "HOTFOLDER_AUTOMATION", "LIVE_ASSISTANT", "UPDATE_PROJECT", "READ_PROJECT", "READ_PAPER", "MANAGE_TEMPLATES")
         can_console = auth_manager.has_any_permission("MANAGE_SETTINGS", "VIEW_LOGS")
 
         is_admin_user = auth_manager.is_admin() or auth_manager.has_permission("MANAGE_SETTINGS")

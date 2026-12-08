@@ -788,23 +788,7 @@ class DatabaseManager:
                     except Exception as ex_mig_uc:
                         logger.debug(f"Migrate barcode_configurations -> unique_code_configurations notice: {ex_mig_uc}")
 
-                # Ensure unique_code_configurations has initial rows seeded from barcode_configuration if empty
-                try:
-                    cursor.execute("SELECT COUNT(*) FROM unique_code_configurations")
-                    uc_new_cnt_row = cursor.fetchone()
-                    if (uc_new_cnt_row[0] if uc_new_cnt_row else 0) == 0:
-                        cursor.execute("SELECT BarcodeId, Barcode FROM barcode_configuration WHERE Status = 1 ORDER BY BarcodeId ASC")
-                        legacy_bcs = cursor.fetchall()
-                        for lbc in legacy_bcs:
-                            lid, l_name = lbc[0], lbc[1]
-                            cursor.execute(
-                                "INSERT INTO unique_code_configurations "
-                                "(id, paper_code, bundle_number, unique_code_rule_name, serial_digit, serial_start, stamp_position, unique_code_pattern) "
-                                "VALUES (%s, 1, 1, %s, 3, 1, 'TOP_RIGHT', '{PAPER_CODE}{BUNDLE_NO}{SERIAL}')",
-                                (lid, l_name or f"RULE_{lid}"),
-                            )
-                except Exception as ex_seed_uc:
-                    logger.debug(f"Seed unique_code_configurations notice: {ex_seed_uc}")
+                # Legacy unique_code_configurations auto-seeding from barcode_configuration disabled; rules are created explicitly
 
                 # Ensure unique_code_configurations stores optional Project & Paper Code linkage
                 try:
@@ -961,20 +945,7 @@ class DatabaseManager:
 
             # 3. Papers Master auto-seeding disabled; user registers papers explicitly
 
-            # 4. Barcodes
-            cursor.execute("SELECT COUNT(*) FROM barcode_configuration")
-            row = cursor.fetchone()
-            if (row[0] if row else 0) == 0:
-                bc_sql = "INSERT INTO barcode_configuration (Barcode, subject_code, prefix, suffix, Status) VALUES (%s, %s, %s, %s, %s)"
-                defaults_bc = [
-                    ("123", "CS-201", "EXAM", "001", 1),
-                    ("456", "MATH-401", "MATH", "001", 1),
-                    ("789", "PHY-102", "PHY", "001", 1),
-                    ("101", "EE-302", "ENG", "001", 1),
-                ]
-                for item in defaults_bc:
-                    cursor.execute(bc_sql, item)
-                conn.commit()
+            # 4. Barcodes / Unique Code rules auto-seeding disabled; user configures rules explicitly
 
             # 5. Projects & Project Configuration (auto-seeding disabled; user creates projects explicitly)
 
@@ -984,22 +955,22 @@ class DatabaseManager:
             if r_count == 0:
                 import json
                 all_perms = [
-                    "CREATE_PROJECT", "READ_PROJECT", "UPDATE_PROJECT", "DELETE_PROJECT",
-                    "CREATE_PAPER", "READ_PAPER", "UPDATE_PAPER", "DELETE_PAPER",
-                    "CREATE_SUBJECT", "READ_SUBJECT", "UPDATE_SUBJECT", "DELETE_SUBJECT",
+                    "UPDATE_PROJECT", "DELETE_PROJECT",
+                    "READ_PAPER", "UPDATE_PAPER", "DELETE_PAPER",
+                    "READ_SUBJECT", "UPDATE_SUBJECT", "DELETE_SUBJECT",
                     "CREATE_SCRIPT", "READ_SCRIPT", "UPDATE_SCRIPT", "DELETE_SCRIPT",
                     "MANAGE_TEMPLATES", "MANAGE_BARCODES", "SCANNER_CONTROL", "HOTFOLDER_AUTOMATION",
                     "MANAGE_SETTINGS", "CREATE_USER", "READ_USER", "UPDATE_USER", "DELETE_USER",
                     "CREATE_ROLE", "READ_ROLE", "UPDATE_ROLE", "DELETE_ROLE", "VIEW_REPORTS", "EXPORT_REPORTS", "VIEW_LOGS"
                 ]
                 op_perms = [
-                    "READ_PROJECT", "READ_PAPER", "READ_SUBJECT", "CREATE_SCRIPT", "READ_SCRIPT",
+                    "UPDATE_PROJECT", "READ_PAPER", "READ_SUBJECT", "CREATE_SCRIPT", "READ_SCRIPT",
                     "UPDATE_SCRIPT", "MANAGE_TEMPLATES", "MANAGE_BARCODES", "SCANNER_CONTROL", "HOTFOLDER_AUTOMATION",
                     "VIEW_REPORTS"
                 ]
                 coord_perms = [
-                    "CREATE_PROJECT", "READ_PROJECT", "UPDATE_PROJECT", "CREATE_PAPER", "READ_PAPER",
-                    "CREATE_SUBJECT", "READ_SUBJECT", "CREATE_SCRIPT", "READ_SCRIPT", "UPDATE_SCRIPT",
+                    "UPDATE_PROJECT", "READ_PAPER",
+                    "READ_SUBJECT", "CREATE_SCRIPT", "READ_SCRIPT", "UPDATE_SCRIPT",
                     "VIEW_REPORTS", "EXPORT_REPORTS", "READ_USER", "CREATE_USER"
                 ]
                 roles_to_seed = [
@@ -2929,7 +2900,7 @@ class DatabaseManager:
             # 3. Scanned Pages & Gallery Review
             "READ_SCRIPT", "UPDATE_SCRIPT", "EXPORT_PDF",
             # 4. Project & Examination Masters
-            "READ_PROJECT", "CREATE_PROJECT", "UPDATE_PROJECT", "READ_PAPER", "CREATE_PAPER", "CREATE_SUBJECT",
+            "UPDATE_PROJECT", "READ_PAPER",
             # 6. Template & Barcode Configuration
             "MANAGE_TEMPLATES", "MANAGE_BARCODES",
             # 7. Audit Records & Reports
@@ -2942,9 +2913,10 @@ class DatabaseManager:
         ]
         perms_set.update(desktop_perms)
         
-        # Filter out web-only modules that don't belong to the desktop app
+        # Filter out web-only and removed desktop permissions
         web_only_keywords = ["UNIVERSITY", "COLLEGE", "DEPARTMENT", "COURSE", "SESSION", "ALLOCATION", "MARKING", "ATTENDANCE", "INVITE", "ANALYTICS"]
-        filtered = [p for p in perms_set if not any(k in p for k in web_only_keywords)]
+        removed_perms = {"READ_PROJECT", "CREATE_PROJECT", "CREATE_PAPER", "CREATE_SUBJECT"}
+        filtered = [p for p in perms_set if p not in removed_perms and not any(k in p for k in web_only_keywords)]
         return sorted(filtered)
 
     def get_modules_and_permissions(self) -> Dict[str, List[Tuple[str, str]]]:
@@ -2967,12 +2939,8 @@ class DatabaseManager:
                 ("EXPORT_PDF", "Assemble & Export Multi-Page Booklet PDFs"),
             ],
             "Project & Paper Masters": [
-                ("READ_PROJECT", "View Projects & Storage Paths"),
-                ("CREATE_PROJECT", "Create New Examination Project"),
                 ("UPDATE_PROJECT", "Modify Project Configuration & Paths"),
                 ("READ_PAPER", "View Paper Codes & Subject Directory"),
-                ("CREATE_PAPER", "Add New Paper Codes & Subject Mappings"),
-                ("CREATE_SUBJECT", "Add Examination Subjects"),
             ],
             "Template & Barcode Designer": [
                 ("MANAGE_TEMPLATES", "Create & Visually Edit Booklet Templates & ROIs"),
