@@ -2012,13 +2012,13 @@ class OSMScannerView(QWidget):
             return auth_manager.has_any_permission("MANAGE_SETTINGS", "VIEW_LOGS")
 
         # Masters & Templates
-        can_masters = auth_manager.has_any_permission("MANAGE_TEMPLATES", "MANAGE_BARCODES", "READ_PAPER", "CREATE_PAPER", "CREATE_SUBJECT")
+        can_masters = auth_manager.has_any_permission("MANAGE_TEMPLATES", "MANAGE_UNIQUE_CODES", "MANAGE_BARCODES", "READ_PAPER", "CREATE_PAPER", "CREATE_SUBJECT")
         if page_widget == getattr(self, "tab_masters", None):
             return can_masters
         if page_widget == getattr(self, "tab_papers", None):
             return can_masters and auth_manager.has_any_permission("READ_PAPER", "CREATE_PAPER")
         if page_widget == getattr(self, "tab_bc", None):
-            return can_masters and auth_manager.has_permission("MANAGE_BARCODES")
+            return can_masters and auth_manager.has_any_permission("MANAGE_UNIQUE_CODES", "MANAGE_BARCODES")
         if page_widget == getattr(self, "tab_tpl", None):
             return can_masters and auth_manager.has_permission("MANAGE_TEMPLATES")
 
@@ -2463,6 +2463,8 @@ class OSMScannerView(QWidget):
         bc_row = QHBoxLayout()
         self.combo_barcode = QComboBox()
         self.combo_barcode.setMinimumWidth(340)
+        self.combo_barcode.setPlaceholderText("-- Select or Setup Unique Code --")
+        self.combo_barcode.currentIndexChanged.connect(self._on_barcode_selection_changed)
         self.btn_add_barcode = QPushButton("Setup Unique Code Rule")
         self.btn_add_barcode.setObjectName("accentButton")
         self.btn_add_barcode.clicked.connect(self._open_barcode_editor_dialog)
@@ -2606,10 +2608,6 @@ class OSMScannerView(QWidget):
         btn_bar = QHBoxLayout()
         btn_bar.setSpacing(12)
 
-        btn_back_bottom = QPushButton("← Back to Projects")
-        btn_back_bottom.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_back_bottom.clicked.connect(self.back_to_projects_dashboard)
-
         self.btn_save_config = QPushButton("Save Configuration")
         self.btn_save_config.setObjectName("infoButton")
         self.btn_save_config.clicked.connect(self._save_project_configuration)
@@ -2618,7 +2616,6 @@ class OSMScannerView(QWidget):
         self.btn_gen_pdf_direct = QPushButton("Create PDF & Save in Output Folder", container)
         self.btn_gen_pdf_direct.setVisible(False)
 
-        btn_bar.addWidget(btn_back_bottom)
         btn_bar.addStretch()
         btn_bar.addWidget(self.btn_save_config)
         layout.addLayout(btn_bar)
@@ -5710,28 +5707,7 @@ class OSMScannerView(QWidget):
             self.combo_page_count_selector.blockSignals(False)
             self._is_syncing_page_count = False
 
-        # 4. Unique Codes
-        barcodes = self.db.get_barcodes()
-        self.combo_barcode.blockSignals(True)
-        self.combo_barcode.clear()
-        for b in barcodes:
-            pos = b.get("Position", "TOP_RIGHT")
-            display_text = f"{b['BarcodeText']} (First Page: {pos})"
-            self.combo_barcode.addItem(display_text, b["BarcodeId"])
-        if prev_bc_id is not None:
-            bc_idx = self.combo_barcode.findData(prev_bc_id)
-            if bc_idx < 0:
-                try:
-                    bc_idx = self.combo_barcode.findData(int(prev_bc_id))
-                except Exception:
-                    bc_idx = -1
-            if bc_idx >= 0:
-                self.combo_barcode.setCurrentIndex(bc_idx)
-        self.combo_barcode.blockSignals(False)
-        # Bind barcodes to TableService (triggers _render_barcodes_table)
-        self.service_barcodes.set_data(barcodes)
-
-        # 5. Paper Codes (Populates dropdown with Project Papers mapping PaperId to Papers)
+        # 4. Paper Codes (load Project Papers first so Unique Code rules filter accurately per Project + Paper Code)
         curr_p_id = self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else None
         self._load_project_papers_dropdown(curr_p_id)
         if prev_pp_id is not None and hasattr(self, "combo_paper_code"):
@@ -5754,6 +5730,19 @@ class OSMScannerView(QWidget):
                 win = self.window()
                 if win and hasattr(win, "_sync_banner_papers"):
                     win._sync_banner_papers()
+
+        # 5. Unique Codes (filtered per active Project + Paper Code)
+        barcodes = self.db.get_barcodes()
+        curr_pp_id = self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else None
+        self._populate_barcode_combo_for_context(
+            curr_p_id,
+            curr_pp_id,
+            barcodes=barcodes,
+            preferred_bc_id=prev_bc_id,
+            context_changed=False,
+        )
+        # Bind barcodes to TableService (triggers _render_barcodes_table)
+        self.service_barcodes.set_data(barcodes)
 
         paper_codes = self.db.get_paper_codes()
         # Bind paper codes to TableService (triggers _render_papers_table)
@@ -6429,8 +6418,242 @@ class OSMScannerView(QWidget):
 
         return f"{base}/{p_id}/{pp_id}/copies"
 
+    def _get_conflicting_barcode_ids(
+        self,
+        project_id: Any,
+        project_paper_id: Any,
+        barcodes: Optional[List[Dict[str, Any]]] = None,
+    ) -> set:
+        """
+        Returns BarcodeId integers already bound or used on a DIFFERENT paper code
+        within the same project_id, so they cannot be reused on (project_id, project_paper_id).
+        """
+        conflicting: set = set()
+        if project_id is None or project_paper_id is None:
+            return conflicting
+        try:
+            proj_val = int(project_id)
+            pp_val = int(project_paper_id)
+        except Exception:
+            return conflicting
+
+        rules = barcodes
+        if rules is None and hasattr(self, "db") and hasattr(self.db, "get_barcodes"):
+            try:
+                rules = self.db.get_barcodes() or []
+            except Exception:
+                rules = []
+        for b in rules or []:
+            if not isinstance(b, dict):
+                continue
+            bc_raw = b.get("BarcodeId") or b.get("UniqueCodeId")
+            r_proj = b.get("ProjectId")
+            r_pp = b.get("ProjectPaperId")
+            if bc_raw is not None and r_proj is not None and r_pp is not None:
+                try:
+                    if int(r_proj) == proj_val and int(r_pp) != pp_val:
+                        conflicting.add(int(bc_raw))
+                except Exception:
+                    pass
+
+        session_map = getattr(self, "_session_uc_by_project_paper", None)
+        if isinstance(session_map, dict):
+            for (s_proj, s_pp), s_bc in session_map.items():
+                if s_bc is None:
+                    continue
+                try:
+                    if int(s_proj) == proj_val and s_pp and int(s_pp) != pp_val:
+                        conflicting.add(int(s_bc))
+                except Exception:
+                    pass
+
+        if hasattr(self, "db") and hasattr(self.db, "get_project_configuration"):
+            try:
+                cfg = self.db.get_project_configuration(proj_val)
+                if isinstance(cfg, dict):
+                    cfg_bc = cfg.get("UniqueCodeId") or cfg.get("BarcodeId")
+                    cfg_pp = cfg.get("ProjectPaperId") or cfg.get("PaperId")
+                    if cfg_bc is not None and cfg_pp is not None and int(cfg_pp) != pp_val:
+                        conflicting.add(int(cfg_bc))
+            except Exception:
+                pass
+        return conflicting
+
+    def _check_unique_code_conflict(
+        self,
+        project_id: Any,
+        project_paper_id: Any,
+        barcode_id: Any,
+    ) -> Optional[str]:
+        """Checks session + database for (Project, Paper Code) unique code reuse conflicts."""
+        if project_id is None or project_paper_id is None or barcode_id is None:
+            return None
+        try:
+            bc_int = int(barcode_id)
+        except Exception:
+            return None
+
+        val_fn = getattr(self.db, "validate_unique_code_for_project_paper", None) if hasattr(self, "db") else None
+        if callable(val_fn):
+            try:
+                db_err = val_fn(bc_int, project_id, project_paper_id)
+                if isinstance(db_err, str) and db_err:
+                    return db_err
+            except Exception:
+                pass
+
+        if bc_int in self._get_conflicting_barcode_ids(project_id, project_paper_id):
+            return (
+                "This Unique Code is already used for another Paper Code in this Project. "
+                "Please select or create a different Unique Code."
+            )
+        return None
+
+    def _populate_barcode_combo_for_context(
+        self,
+        project_id: Any,
+        project_paper_id: Any,
+        barcodes: Optional[List[Dict[str, Any]]] = None,
+        preferred_bc_id: Any = None,
+        context_changed: bool = False,
+    ) -> Tuple[bool, Optional[int]]:
+        """
+        Populates combo_barcode excluding rules used by other paper codes on the same project.
+        When switching to a different paper code in the same project, selects that paper's
+        dedicated Unique Code if one exists, otherwise forces selection back to unselected (-1).
+        Returns (was_forced_to_clear, previous_barcode_id).
+        """
+        if not hasattr(self, "combo_barcode"):
+            return False, None
+
+        if barcodes is None and hasattr(self, "db") and hasattr(self.db, "get_barcodes"):
+            try:
+                barcodes = self.db.get_barcodes() or []
+            except Exception:
+                barcodes = []
+
+        prev_selected = preferred_bc_id
+        if prev_selected is None and self.combo_barcode.count() > 0:
+            prev_selected = self.combo_barcode.currentData()
+
+        conflicting_ids = self._get_conflicting_barcode_ids(project_id, project_paper_id, barcodes=barcodes)
+
+        dedicated_bc_id = None
+        if project_id is not None and project_paper_id is not None:
+            try:
+                p_int = int(project_id)
+                pp_int = int(project_paper_id)
+                for b in barcodes or []:
+                    if not isinstance(b, dict):
+                        continue
+                    r_proj = b.get("ProjectId")
+                    r_pp = b.get("ProjectPaperId")
+                    if r_proj is not None and r_pp is not None and int(r_proj) == p_int and int(r_pp) == pp_int:
+                        dedicated_bc_id = b.get("BarcodeId") or b.get("UniqueCodeId")
+                        break
+            except Exception:
+                dedicated_bc_id = None
+
+        self.combo_barcode.blockSignals(True)
+        self.combo_barcode.clear()
+        for b in barcodes or []:
+            if not isinstance(b, dict):
+                continue
+            bc_id = b.get("BarcodeId") or b.get("UniqueCodeId")
+            try:
+                if bc_id is not None and int(bc_id) in conflicting_ids:
+                    continue
+            except Exception:
+                pass
+            pos = b.get("Position", "TOP_RIGHT")
+            display_text = f"{b.get('BarcodeText', '')} (First Page: {pos})"
+            self.combo_barcode.addItem(display_text, bc_id)
+
+        forced_clear = False
+        target_bc = dedicated_bc_id if context_changed else (preferred_bc_id or dedicated_bc_id)
+        if target_bc is not None:
+            idx = self.combo_barcode.findData(target_bc)
+            if idx < 0:
+                try:
+                    idx = self.combo_barcode.findData(int(target_bc))
+                except Exception:
+                    idx = -1
+            if idx >= 0:
+                self.combo_barcode.setCurrentIndex(idx)
+            else:
+                self.combo_barcode.setCurrentIndex(-1)
+                forced_clear = bool(context_changed and prev_selected is not None)
+        else:
+            self.combo_barcode.setCurrentIndex(-1)
+            forced_clear = bool(context_changed and prev_selected is not None)
+
+        self.combo_barcode.blockSignals(False)
+        return forced_clear, prev_selected
+
+    def _on_barcode_selection_changed(self, idx: int):
+        """Rejects selecting a Unique Code already used on another Paper Code in the same Project."""
+        if getattr(self, "_loading_masters", False) or not hasattr(self, "combo_barcode"):
+            return
+        if idx < 0:
+            self._update_live_config_banner()
+            return
+        curr_p_id = self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else None
+        curr_pp_id = self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else None
+        bc_id = self.combo_barcode.currentData()
+        conflict_msg = self._check_unique_code_conflict(curr_p_id, curr_pp_id, bc_id)
+        if conflict_msg:
+            if not getattr(self, "_suppress_dialogs", False):
+                QMessageBox.warning(self, "Unique Code Conflict", conflict_msg)
+            self.combo_barcode.blockSignals(True)
+            self.combo_barcode.setCurrentIndex(-1)
+            self.combo_barcode.blockSignals(False)
+        elif curr_p_id is not None and curr_pp_id is not None and bc_id is not None:
+            if not isinstance(getattr(self, "_session_uc_by_project_paper", None), dict):
+                self._session_uc_by_project_paper = {}
+            self._session_uc_by_project_paper[(str(curr_p_id), str(curr_pp_id))] = bc_id
+        self._update_live_config_banner()
+
+    def _handle_unique_code_on_paper_change(
+        self,
+        curr_p_id: Any,
+        curr_paper_id: Any,
+        prev_ctx: Optional[Tuple[str, str]],
+    ) -> None:
+        """
+        Enforces changing Unique Code whenever user switches to a different Paper Code on the same Project.
+        """
+        if prev_ctx is None or curr_p_id is None or curr_paper_id is None:
+            return
+        if prev_ctx[0] != str(curr_p_id or "") or prev_ctx[1] == str(curr_paper_id or ""):
+            return
+        if getattr(self, "_loading_masters", False) or getattr(self, "_loading_saved_cfg", False):
+            return
+
+        if not isinstance(getattr(self, "_session_uc_by_project_paper", None), dict):
+            self._session_uc_by_project_paper = {}
+
+        prev_bc_id = self.combo_barcode.currentData() if hasattr(self, "combo_barcode") else None
+        if prev_bc_id is not None and prev_ctx[1]:
+            self._session_uc_by_project_paper[prev_ctx] = prev_bc_id
+
+        forced_clear, _ = self._populate_barcode_combo_for_context(
+            curr_p_id,
+            curr_paper_id,
+            preferred_bc_id=None,
+            context_changed=True,
+        )
+        if forced_clear and not getattr(self, "_suppress_dialogs", False):
+            QMessageBox.warning(
+                self,
+                "Unique Code Change Required",
+                "The same Unique Code cannot be used for a different Paper Code in this Project.\n\n"
+                "Please select or create a different Unique Code for the selected Paper Code.",
+            )
+            if hasattr(self, "combo_barcode"):
+                self.combo_barcode.setFocus()
+
     def _on_paper_code_selection_changed(self, idx: int):
-        """Updates Output Folder and resets Bundle No when selected Paper Code changes."""
+        """Updates Output Folder, clears Bundle No, and enforces a distinct Unique Code when selected Paper Code changes."""
         curr_p_id = self.combo_project_select.currentData() if hasattr(self, "combo_project_select") else 1
         curr_paper_id = self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else 1
         new_ctx = (str(curr_p_id or ""), str(curr_paper_id or ""))
@@ -6438,6 +6661,9 @@ class OSMScannerView(QWidget):
         if prev_ctx is not None and prev_ctx != new_ctx and not getattr(self, "_loading_masters", False):
             if hasattr(self, "txt_live_bundle_no") and not getattr(self, "_live_session_active", False):
                 self.txt_live_bundle_no.clear()
+            handler = getattr(self, "_handle_unique_code_on_paper_change", None)
+            if callable(handler):
+                handler(curr_p_id, curr_paper_id, prev_ctx)
         self._last_bundle_context = new_ctx
 
         new_path = self._compute_default_output_folder(
@@ -6497,29 +6723,41 @@ class OSMScannerView(QWidget):
             self.combo_template.setCurrentIndex(0)
         self._on_template_selection_changed(self.combo_template.currentIndex())
 
-        if cfg.get("BarcodeId"):
-            idx = self.combo_barcode.findData(cfg["BarcodeId"])
-            if idx < 0:
-                try:
-                    idx = self.combo_barcode.findData(int(cfg["BarcodeId"]))
-                except Exception:
-                    idx = -1
-            if idx >= 0:
-                self.combo_barcode.setCurrentIndex(idx)
+        self._loading_saved_cfg = True
+        try:
+            pap_val = cfg.get("ProjectPaperId") or cfg.get("PaperId")
+            if pap_val:
+                idx = self.combo_paper_code.findData(pap_val)
+                if idx < 0:
+                    try:
+                        idx = self.combo_paper_code.findData(int(pap_val))
+                    except Exception:
+                        idx = -1
+                if idx >= 0:
+                    self.combo_paper_code.blockSignals(True)
+                    self.combo_paper_code.setCurrentIndex(idx)
+                    self.combo_paper_code.blockSignals(False)
 
-        pap_val = cfg.get("ProjectPaperId") or cfg.get("PaperId")
-        if pap_val:
-            idx = self.combo_paper_code.findData(pap_val)
-            if idx < 0:
-                try:
-                    idx = self.combo_paper_code.findData(int(pap_val))
-                except Exception:
-                    idx = -1
-            if idx >= 0:
-                self.combo_paper_code.blockSignals(True)
-                self.combo_paper_code.setCurrentIndex(idx)
-                self.combo_paper_code.blockSignals(False)
-        self._last_bundle_context = (str(curr_p_id or ""), str((self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else "") or ""))
+            resolved_pp = self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else pap_val
+            if hasattr(self, "_populate_barcode_combo_for_context"):
+                self._populate_barcode_combo_for_context(
+                    curr_p_id,
+                    resolved_pp,
+                    preferred_bc_id=cfg.get("BarcodeId") or cfg.get("UniqueCodeId"),
+                    context_changed=False,
+                )
+            elif cfg.get("BarcodeId"):
+                idx = self.combo_barcode.findData(cfg["BarcodeId"])
+                if idx < 0:
+                    try:
+                        idx = self.combo_barcode.findData(int(cfg["BarcodeId"]))
+                    except Exception:
+                        idx = -1
+                if idx >= 0:
+                    self.combo_barcode.setCurrentIndex(idx)
+            self._last_bundle_context = (str(curr_p_id or ""), str((self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else "") or ""))
+        finally:
+            self._loading_saved_cfg = False
 
         # Synchronize Live Screen Paper Code Selector
         if hasattr(self, "combo_live_paper"):
@@ -6943,6 +7181,23 @@ class OSMScannerView(QWidget):
         in_dir = self.txt_config_input_folder.text().strip()
         out_dir = self.txt_config_output_folder.text().strip()
 
+        if not bc_id:
+            QMessageBox.warning(
+                self,
+                "Unique Code Required",
+                "Please select or create a Unique Code rule for this Project and Paper Code.",
+            )
+            return
+
+        conflict_msg = self._check_unique_code_conflict(curr_p_id, proj_paper_id, bc_id)
+        if conflict_msg:
+            QMessageBox.warning(self, "Unique Code Conflict", conflict_msg)
+            self.combo_barcode.blockSignals(True)
+            self.combo_barcode.setCurrentIndex(-1)
+            self.combo_barcode.blockSignals(False)
+            self._update_live_config_banner()
+            return
+
         if not in_dir or not out_dir:
             QMessageBox.warning(self, "Validation", "Input and Output folders are required.")
             return
@@ -6951,22 +7206,31 @@ class OSMScannerView(QWidget):
 
         is_facing = (self.combo_page_layout.currentData() == "facing_spread") if hasattr(self, "combo_page_layout") else False
         ocr_mode = self._get_ocr_validation_mode()
-        self.db.save_project_configuration({
-            "project_id": curr_p_id,
-            "template_id": tpl_id,
-            "barcode_id": bc_id,
-            "project_paper_id": proj_paper_id,
-            "paper_id": proj_paper_id,
-            "input_folder": in_dir,
-            "output_folder": norm_out,
-            "ocr_validation_mode": ocr_mode,
-            "enable_ocr_validation": (ocr_mode != "off"),
-            "enable_manual_correction": self.chk_enable_manual_correction.isChecked(),
-            "pages_per_image": 2 if is_facing else 1,
-            "page_layout": "facing_spread" if is_facing else "single",
-            "auto_split_facing": self.chk_auto_split_facing.isChecked() if (is_facing and hasattr(self, "chk_auto_split_facing")) else False,
-            "first_spread_inside_cover": self.chk_first_spread_cover.isChecked() if (is_facing and hasattr(self, "chk_first_spread_cover")) else False,
-        })
+        try:
+            self.db.save_project_configuration({
+                "project_id": curr_p_id,
+                "template_id": tpl_id,
+                "barcode_id": bc_id,
+                "project_paper_id": proj_paper_id,
+                "paper_id": proj_paper_id,
+                "input_folder": in_dir,
+                "output_folder": norm_out,
+                "ocr_validation_mode": ocr_mode,
+                "enable_ocr_validation": (ocr_mode != "off"),
+                "enable_manual_correction": self.chk_enable_manual_correction.isChecked(),
+                "pages_per_image": 2 if is_facing else 1,
+                "page_layout": "facing_spread" if is_facing else "single",
+                "auto_split_facing": self.chk_auto_split_facing.isChecked() if (is_facing and hasattr(self, "chk_auto_split_facing")) else False,
+                "first_spread_inside_cover": self.chk_first_spread_cover.isChecked() if (is_facing and hasattr(self, "chk_first_spread_cover")) else False,
+            })
+        except ValueError as ve:
+            QMessageBox.warning(self, "Unique Code Conflict", str(ve))
+            return
+
+        if curr_p_id is not None and proj_paper_id is not None and bc_id is not None:
+            if not isinstance(getattr(self, "_session_uc_by_project_paper", None), dict):
+                self._session_uc_by_project_paper = {}
+            self._session_uc_by_project_paper[(str(curr_p_id), str(proj_paper_id))] = bc_id
 
         # Sync folders and text
         self.txt_config_output_folder.setText(norm_out)
@@ -7168,6 +7432,11 @@ class OSMScannerView(QWidget):
         edit_data = barcode_data if isinstance(barcode_data, dict) else None
         init_proj_id = None
         init_paper_id = None
+        if not edit_data:
+            if hasattr(self, "combo_project_select"):
+                init_proj_id = self.combo_project_select.currentData()
+            if hasattr(self, "combo_paper_code"):
+                init_paper_id = self.combo_paper_code.currentData()
         if edit_data:
             init_proj_id = (
                 edit_data.get("ProjectId")
@@ -7877,7 +8146,14 @@ class OSMScannerView(QWidget):
 
         bc_id = self.combo_barcode.currentData() if hasattr(self, "combo_barcode") else None
         if not bc_id:
-            return False, "No barcode rule selected. Please configure a barcode stamping rule."
+            return False, "No unique code rule selected. Please select or create a unique code rule for this Project and Paper Code."
+
+        curr_pp_id = self.combo_paper_code.currentData() if hasattr(self, "combo_paper_code") else None
+        conflict_fn = getattr(self, "_check_unique_code_conflict", None)
+        if callable(conflict_fn):
+            conflict_msg = conflict_fn(proj_id, curr_pp_id, bc_id)
+            if conflict_msg:
+                return False, conflict_msg
 
         out_dir = self.txt_config_output_folder.text().strip() if hasattr(self, "txt_config_output_folder") else ""
         if not out_dir:
@@ -11140,7 +11416,7 @@ class OSMScannerView(QWidget):
         can_create_sub = auth_manager.has_any_permission("READ_PAPER", "CREATE_SUBJECT")
         can_create_paper = auth_manager.has_any_permission("READ_PAPER", "CREATE_PAPER")
         can_manage_templates = auth_manager.has_permission("MANAGE_TEMPLATES")
-        can_manage_barcodes = auth_manager.has_permission("MANAGE_BARCODES")
+        can_manage_barcodes = auth_manager.has_any_permission("MANAGE_UNIQUE_CODES", "MANAGE_BARCODES")
         can_auto = auth_manager.has_permission("HOTFOLDER_AUTOMATION")
         can_gen_pdf = auth_manager.has_any_permission("CREATE_SCRIPT", "SCANNER_CONTROL")
 
@@ -11148,7 +11424,7 @@ class OSMScannerView(QWidget):
         if hasattr(self, "sec_ops"):
             can_dash = auth_manager.has_any_permission("UPDATE_PROJECT", "READ_PROJECT", "CREATE_PROJECT")
             can_rec = auth_manager.has_any_permission("VIEW_REPORTS", "EXPORT_REPORTS", "READ_SCRIPT")
-            can_masters = auth_manager.has_any_permission("MANAGE_TEMPLATES", "MANAGE_BARCODES", "READ_PAPER", "CREATE_PAPER", "CREATE_SUBJECT")
+            can_masters = auth_manager.has_any_permission("MANAGE_TEMPLATES", "MANAGE_UNIQUE_CODES", "MANAGE_BARCODES", "READ_PAPER", "CREATE_PAPER", "CREATE_SUBJECT")
 
             self.btn_nav_config.setVisible(can_dash)
             self.btn_nav_records.setVisible(can_rec)
@@ -11162,7 +11438,7 @@ class OSMScannerView(QWidget):
             self.sec_masters.setVisible(can_masters)
 
             self.btn_nav_papers.setVisible(can_masters and can_create_paper)
-            self.btn_nav_bc.setVisible(can_masters and auth_manager.has_permission("MANAGE_BARCODES"))
+            self.btn_nav_bc.setVisible(can_masters and can_manage_barcodes)
             self.btn_nav_tpl.setVisible(can_masters and auth_manager.has_permission("MANAGE_TEMPLATES"))
 
             # If current active page is not permitted, safely redirect to permitted default

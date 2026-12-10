@@ -218,7 +218,10 @@ class AuthManager:
         if not self._current_user:
             return set()
         perms = self._current_user.get("Permissions", [])
-        return set(p.upper() for p in perms)
+        norm = set(p.upper() for p in perms)
+        if "MANAGE_BARCODES" in norm or "MANAGE_UNIQUE_CODES" in norm:
+            norm.update({"MANAGE_BARCODES", "MANAGE_UNIQUE_CODES"})
+        return norm
 
     def has_permission(self, permission: str) -> bool:
         """

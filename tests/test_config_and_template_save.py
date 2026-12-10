@@ -1761,6 +1761,133 @@ class TestTemplateSaveAndConfig(unittest.TestCase):
         finally:
             win.close()
 
+    def test_unique_code_blocked_for_same_project_different_paper_and_forced_change(self):
+        from PyQt6.QtWidgets import QMessageBox
+        from database.connection import DatabaseManager
+        from czur_app.ui.osm_scanner_view import OSMScannerView
+
+        # 1. DatabaseManager blocks reusing same UniqueCodeId on same Project with different Paper Code
+        dm = DatabaseManager.__new__(DatabaseManager)
+        dm._trigger_background_sync = MagicMock()
+        mock_conn = MagicMock()
+        mock_cur = MagicMock()
+        # 1) SELECT ProjectConfigId -> (99,), 2) validate_unique_code_for_project_paper -> (1, "RULE_CS101", 20, 44)
+        mock_cur.fetchone.side_effect = [
+            (99,),
+            (1, "RULE_CS101", 20, 44),
+        ]
+        mock_conn.cursor.return_value = mock_cur
+        dm.get_raw_connection = MagicMock(return_value=mock_conn)
+
+        with self.assertRaises(ValueError):
+            dm.save_project_configuration({
+                "project_id": 20,
+                "template_id": 1,
+                "barcode_id": 1,
+                "project_paper_id": 45,
+                "input_folder": "C:/in",
+                "output_folder": "C:/out/20/45/copies",
+            })
+        mock_conn.commit.assert_not_called()
+
+        # Allowed when saving with its matching paper_id=44
+        mock_cur2 = MagicMock()
+        mock_cur2.fetchone.side_effect = [
+            (99,),
+            (1, "RULE_CS101", 20, 44),
+            None,
+        ]
+        mock_conn2 = MagicMock()
+        mock_conn2.cursor.return_value = mock_cur2
+        dm.get_raw_connection = MagicMock(return_value=mock_conn2)
+        saved_cfg_id = dm.save_project_configuration({
+            "project_id": 20,
+            "template_id": 1,
+            "barcode_id": 1,
+            "project_paper_id": 44,
+            "input_folder": "C:/in",
+            "output_folder": "C:/out/20/44/copies",
+        })
+        self.assertEqual(saved_cfg_id, 99)
+        mock_conn2.commit.assert_called_once()
+
+        # 2. UI enforces changing Unique Code when switching Paper Code on the same Project
+        fake_db = MagicMock()
+        fake_db.get_projects.return_value = [{"ProjectId": 20, "ProjectName": "December 2026"}]
+        fake_db.get_project_papers.return_value = [
+            {"ProjectPaperId": 44, "PaperId": 5, "PaperCode": "CS101", "PaperName": "OS"},
+            {"ProjectPaperId": 45, "PaperId": 6, "PaperCode": "CS102", "PaperName": "DBMS"},
+            {"ProjectPaperId": 46, "PaperId": 7, "PaperCode": "CS103", "PaperName": "Networks"},
+        ]
+        fake_db.get_templates.return_value = [{
+            "template_id": 7, "template_name": "Tpl", "total_pages": 4,
+            "page_range": "1-4", "page_dimension": "A4",
+            "page_no_position": "100,100,200,100", "barcode_dimensions": "100,100,200,100",
+        }]
+        fake_db.get_barcodes.return_value = [
+            {"BarcodeId": 1, "UniqueCodeId": 1, "BarcodeText": "RULE_CS101", "Position": "TOP_RIGHT", "ProjectId": 20, "ProjectPaperId": 44},
+            {"BarcodeId": 2, "UniqueCodeId": 2, "BarcodeText": "RULE_CS103", "Position": "TOP_RIGHT", "ProjectId": 20, "ProjectPaperId": 46},
+            {"BarcodeId": 3, "UniqueCodeId": 3, "BarcodeText": "RULE_GENERAL", "Position": "TOP_LEFT", "ProjectId": None, "ProjectPaperId": None},
+        ]
+        fake_db.get_paper_codes.return_value = []
+        fake_db.get_copy_receipts.return_value = []
+        fake_db.get_copy_bundles.return_value = []
+        fake_db.get_paginated_pdf_records.return_value = {"items": [], "total_count": 0}
+        fake_db.has_project_work_started.return_value = (False, "")
+        fake_db.validate_unique_code_for_project_paper.side_effect = lambda uc, pid, ppid: (
+            "Unique Code 'RULE_CS101' is already assigned to another Paper Code in this Project."
+            if (int(uc) == 1 and int(pid) == 20 and int(ppid) != 44)
+            else None
+        )
+        fake_db.get_project_configuration.return_value = {
+            "ProjectConfigId": 11,
+            "ProjectId": 20,
+            "ProjectName": "December 2026",
+            "TemplateId": 7,
+            "BarcodeId": 1,
+            "UniqueCodeId": 1,
+            "ProjectPaperId": 44,
+            "input_folder": "C:/in",
+            "output_folder": "C:/out/20/44/copies",
+        }
+
+        with patch("czur_app.ui.osm_scanner_view.get_db_connection", return_value=fake_db), \
+             patch("czur_app.ui.osm_scanner_view.PDFGenerator.validate_template_configuration", return_value=(True, "")), \
+             patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Ok) as mock_warn, \
+             patch.object(QMessageBox, "information", return_value=QMessageBox.StandardButton.Ok):
+            dm_mgr = MagicMock()
+            dm_mgr.workspace_dir = ""
+            view = OSMScannerView(dm_mgr)
+            view.combo_project_select.setCurrentIndex(view.combo_project_select.findData(20))
+            self.assertEqual(view.combo_paper_code.currentData(), 44)
+            self.assertEqual(view.combo_barcode.currentData(), 1)
+
+            # Switch to different Paper Code (45) without a dedicated rule -> forcefully clears old code & excludes it
+            idx_45 = view.combo_paper_code.findData(45)
+            view.combo_paper_code.setCurrentIndex(idx_45)
+            self.assertGreaterEqual(mock_warn.call_count, 1)
+            self.assertIsNone(view.combo_barcode.currentData())
+            self.assertEqual(view.combo_barcode.findData(1), -1)
+
+            ok_cfg, err_cfg = view.validate_active_configuration()
+            self.assertFalse(ok_cfg)
+            self.assertIn("unique code", err_cfg.lower())
+
+            view._save_project_configuration()
+            fake_db.save_project_configuration.assert_not_called()
+
+            # Selecting non-conflicting RULE_GENERAL (id=3) allows configuration & saving
+            view.combo_barcode.setCurrentIndex(view.combo_barcode.findData(3))
+            ok_cfg2, err_cfg2 = view.validate_active_configuration()
+            self.assertTrue(ok_cfg2, err_cfg2)
+            view._save_project_configuration()
+            fake_db.save_project_configuration.assert_called_once()
+
+            # Switching to Paper Code 46 (which has dedicated RULE_CS103 id=2) auto-switches to id=2
+            idx_46 = view.combo_paper_code.findData(46)
+            view.combo_paper_code.setCurrentIndex(idx_46)
+            self.assertEqual(view.combo_barcode.currentData(), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

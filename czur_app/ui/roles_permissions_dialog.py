@@ -735,6 +735,8 @@ class RoleAccordionWidget(QFrame):
 
         perms_raw = role.get("Permissions", [])
         active_perms = set(p.upper() for p in perms_raw)
+        if "MANAGE_BARCODES" in active_perms:
+            active_perms.add("MANAGE_UNIQUE_CODES")
         for mod in self.module_widgets:
             mod.set_permissions_state(active_perms, locked_all=is_admin)
             has_active = any(c in active_perms for c in mod.child_checkboxes)
@@ -1171,6 +1173,8 @@ class RoleEditDialog(QDialog):
 
         perms_raw = self.role_data.get("Permissions", [])
         active_perms: Set[str] = set(p.upper() for p in perms_raw)
+        if "MANAGE_BARCODES" in active_perms:
+            active_perms.add("MANAGE_UNIQUE_CODES")
 
         for mod in self.module_widgets:
             mod.set_permissions_state(active_perms, locked_all=is_admin)

@@ -25,6 +25,9 @@ venv.bak/
 # Distribution / Packaging
 build/
 dist/
+installer_output/
+redist/
+*.bin
 downloads/
 eggs/
 .eggs/

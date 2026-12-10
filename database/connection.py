@@ -959,13 +959,13 @@ class DatabaseManager:
                     "READ_PAPER", "UPDATE_PAPER", "DELETE_PAPER",
                     "READ_SUBJECT", "UPDATE_SUBJECT", "DELETE_SUBJECT",
                     "CREATE_SCRIPT", "READ_SCRIPT", "UPDATE_SCRIPT", "DELETE_SCRIPT",
-                    "MANAGE_TEMPLATES", "MANAGE_BARCODES", "SCANNER_CONTROL", "HOTFOLDER_AUTOMATION",
+                    "MANAGE_TEMPLATES", "MANAGE_UNIQUE_CODES", "SCANNER_CONTROL", "HOTFOLDER_AUTOMATION",
                     "MANAGE_SETTINGS", "CREATE_USER", "READ_USER", "UPDATE_USER", "DELETE_USER",
                     "CREATE_ROLE", "READ_ROLE", "UPDATE_ROLE", "DELETE_ROLE", "VIEW_REPORTS", "EXPORT_REPORTS", "VIEW_LOGS"
                 ]
                 op_perms = [
                     "UPDATE_PROJECT", "READ_PAPER", "READ_SUBJECT", "CREATE_SCRIPT", "READ_SCRIPT",
-                    "UPDATE_SCRIPT", "MANAGE_TEMPLATES", "MANAGE_BARCODES", "SCANNER_CONTROL", "HOTFOLDER_AUTOMATION",
+                    "UPDATE_SCRIPT", "MANAGE_TEMPLATES", "MANAGE_UNIQUE_CODES", "SCANNER_CONTROL", "HOTFOLDER_AUTOMATION",
                     "VIEW_REPORTS"
                 ]
                 coord_perms = [
@@ -1461,6 +1461,13 @@ class DatabaseManager:
             if cursor.fetchone():
                 raise ValueError(f"Unique Code rule '{clean_name}' already exists.")
 
+            if barcode_id and proj_id_val and pp_id_val:
+                conflict = self.validate_unique_code_for_project_paper(
+                    barcode_id, proj_id_val, pp_id_val, cursor=cursor
+                )
+                if conflict:
+                    raise ValueError(conflict)
+
             if barcode_id:
                 cursor.execute(
                     "UPDATE unique_code_configurations SET "
@@ -1746,6 +1753,91 @@ class DatabaseManager:
         fallback = self._fetch_one("SELECT * FROM project_configuration ORDER BY COALESCE(updated_at, created_at) DESC, ProjectConfigId DESC LIMIT 1")
         return _enrich(fallback)
 
+    def validate_unique_code_for_project_paper(
+        self,
+        unique_code_id: Optional[Union[int, str]],
+        project_id: Optional[Union[int, str]],
+        projectpaperid: Optional[Union[int, str]] = None,
+        cursor=None,
+    ) -> Optional[str]:
+        """
+        Ensures the same Unique Code rule cannot be assigned or reused across different
+        paper codes within the same project. Returns an error string on conflict, else None.
+        """
+        if unique_code_id is None or project_id is None or projectpaperid is None:
+            return None
+        try:
+            uc_val = int(unique_code_id)
+            proj_val = int(project_id)
+            pp_val = int(projectpaperid)
+        except Exception:
+            return None
+
+        own_conn = None
+        cur = cursor
+        try:
+            if cur is None:
+                own_conn = self.get_raw_connection()
+                cur = own_conn.cursor()
+
+            try:
+                cur.execute(
+                    "SELECT id, unique_code_rule_name, project_id, project_paper_id "
+                    "FROM unique_code_configurations WHERE id = %s LIMIT 1",
+                    (uc_val,),
+                )
+                row = cur.fetchone()
+                if row:
+                    if isinstance(row, dict):
+                        r_name = row.get("unique_code_rule_name")
+                        r_proj = row.get("project_id")
+                        r_pp = row.get("project_paper_id")
+                    else:
+                        r_name = row[1] if len(row) > 1 else None
+                        r_proj = row[2] if len(row) > 2 else None
+                        r_pp = row[3] if len(row) > 3 else None
+                    if (
+                        r_proj is not None
+                        and r_pp is not None
+                        and int(r_proj) == proj_val
+                        and int(r_pp) != pp_val
+                    ):
+                        label = str(r_name or uc_val).strip()
+                        return (
+                            f"Unique Code '{label}' is already assigned to another Paper Code in this Project. "
+                            "Please select or create a different Unique Code for this Paper Code."
+                        )
+            except Exception:
+                pass
+
+            try:
+                cur.execute(
+                    "SELECT ProjectConfigId, ProjectPaperId FROM project_configuration "
+                    "WHERE ProjectId = %s AND UniqueCodeId = %s "
+                    "AND ProjectPaperId IS NOT NULL AND ProjectPaperId <> %s LIMIT 1",
+                    (proj_val, uc_val, pp_val),
+                )
+                pc_row = cur.fetchone()
+                if pc_row:
+                    return (
+                        f"Unique Code rule #{uc_val} is already used by another Paper Code in this Project. "
+                        "Please select or create a different Unique Code for this Paper Code."
+                    )
+            except Exception:
+                pass
+
+            return None
+        finally:
+            if own_conn is not None:
+                try:
+                    cur.close()
+                except Exception:
+                    pass
+                try:
+                    own_conn.close()
+                except Exception:
+                    pass
+
     def save_project_configuration(self, data: Dict[str, Any]) -> int:
         conn = self.get_raw_connection()
         cursor = conn.cursor()
@@ -1767,6 +1859,11 @@ class DatabaseManager:
 
             uc_id = data.get("unique_code_id") or data.get("UniqueCodeId") or data.get("barcode_id") or data.get("BarcodeId")
             if uc_id and project_id and proj_paper_id:
+                conflict_err = self.validate_unique_code_for_project_paper(
+                    uc_id, project_id, proj_paper_id, cursor=cursor
+                )
+                if conflict_err:
+                    raise ValueError(conflict_err)
                 try:
                     cursor.execute(
                         "UPDATE unique_code_configurations "
@@ -2901,8 +2998,8 @@ class DatabaseManager:
             "READ_SCRIPT", "UPDATE_SCRIPT", "EXPORT_PDF",
             # 4. Project & Examination Masters
             "UPDATE_PROJECT", "READ_PAPER",
-            # 6. Template & Barcode Configuration
-            "MANAGE_TEMPLATES", "MANAGE_BARCODES",
+            # 6. Template & Unique Code Configuration
+            "MANAGE_TEMPLATES", "MANAGE_UNIQUE_CODES",
             # 7. Audit Records & Reports
             "VIEW_REPORTS", "EXPORT_REPORTS",
             # 8. User Accounts & Role Security
@@ -2915,7 +3012,7 @@ class DatabaseManager:
         
         # Filter out web-only and removed desktop permissions
         web_only_keywords = ["UNIVERSITY", "COLLEGE", "DEPARTMENT", "COURSE", "SESSION", "ALLOCATION", "MARKING", "ATTENDANCE", "INVITE", "ANALYTICS"]
-        removed_perms = {"READ_PROJECT", "CREATE_PROJECT", "CREATE_PAPER", "CREATE_SUBJECT"}
+        removed_perms = {"READ_PROJECT", "CREATE_PROJECT", "CREATE_PAPER", "CREATE_SUBJECT", "MANAGE_BARCODES"}
         filtered = [p for p in perms_set if p not in removed_perms and not any(k in p for k in web_only_keywords)]
         return sorted(filtered)
 
@@ -2942,9 +3039,9 @@ class DatabaseManager:
                 ("UPDATE_PROJECT", "Modify Project Configuration & Paths"),
                 ("READ_PAPER", "View Paper Codes & Subject Directory"),
             ],
-            "Template & Barcode Designer": [
+            "Template & Unique Code Designer": [
                 ("MANAGE_TEMPLATES", "Create & Visually Edit Booklet Templates & ROIs"),
-                ("MANAGE_BARCODES", "Configure Barcode Stamp Rules & Prefix"),
+                ("MANAGE_UNIQUE_CODES", "Configure Unique Code Stamp Rules & Format"),
             ],
             "Audit Trail & Reports": [
                 ("VIEW_REPORTS", "View PDF Generation Audit Log & History"),

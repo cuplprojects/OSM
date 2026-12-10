@@ -499,6 +499,14 @@ class BarcodeConfigDialog(QDialog):
                 sel_pp_id = None
                 sel_paper_code = ""
 
+            if existing_id_int and sel_proj_id and sel_pp_id:
+                val_fn = getattr(db, "validate_unique_code_for_project_paper", None)
+                if callable(val_fn):
+                    conflict_err = val_fn(existing_id_int, sel_proj_id, sel_pp_id)
+                    if isinstance(conflict_err, str) and conflict_err:
+                        QMessageBox.warning(self, "Unique Code Conflict", conflict_err)
+                        return
+
             saved_id = db.save_barcode(
                 barcode_text=text,
                 barcode_type="UNIQUE_CODE",

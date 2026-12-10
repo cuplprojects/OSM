@@ -5,6 +5,7 @@ Includes MySQL auth plugins/locales, PyZbar DLLs, barcode fonts, UI assets, and 
 """
 
 import os
+import sys
 from PyInstaller.utils.hooks import (
     collect_all,
     collect_data_files,
@@ -39,6 +40,14 @@ hiddenimports = [
     "easyocr",
     "pefile",
     "openpyxl",
+    "czur_app.device_utils",
+    "czur_app.czur_dll_bridge",
+    "czur_app.usb_button_service",
+    "database.connection",
+    "database.sync_service",
+    "services.auth_manager",
+    "services.barcode_reader",
+    "utils.pdf_generator",
 ]
 
 for pkg in ("barcode", "pyzbar", "mysql.connector"):
@@ -48,6 +57,7 @@ for pkg in ("barcode", "pyzbar", "mysql.connector"):
     hiddenimports += p_hid
 
 binaries += collect_dynamic_libs("pyzbar")
+binaries += collect_dynamic_libs("cv2")
 datas += collect_data_files("easyocr")
 hiddenimports += collect_submodules("websockets")
 
@@ -63,6 +73,48 @@ try:
                     binaries.append((os.path.join(_root, _fn), os.path.join("mysql", _rel)))
 except Exception:
     pass
+
+# Explicitly guarantee Python & VC++ runtime DLLs are bundled into _internal (.)
+_runtime_search_dirs = [
+    sys.base_prefix,
+    os.path.join(sys.base_prefix, "DLLs"),
+    sys.prefix,
+    os.path.join(sys.prefix, "DLLs"),
+    os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32"),
+]
+_required_runtime_dlls = (
+    f"python{sys.version_info.major}{sys.version_info.minor}.dll",
+    f"python{sys.version_info.major}.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "msvcp140.dll",
+)
+_optional_runtime_dlls = (
+    "msvcp140_1.dll",
+    "concrt140.dll",
+    "vcomp140.dll",
+    "libcrypto-1_1.dll",
+    "libssl-1_1.dll",
+    "libffi-7.dll",
+    "sqlite3.dll",
+)
+_seen_dlls = {os.path.basename(str(src)).lower() for src, _ in binaries}
+for _dll_name in _required_runtime_dlls + _optional_runtime_dlls:
+    if _dll_name.lower() in _seen_dlls:
+        continue
+    _found_path = None
+    for _dir in _runtime_search_dirs:
+        _cand = os.path.join(_dir, _dll_name)
+        if os.path.isfile(_cand):
+            _found_path = _cand
+            break
+    if _found_path:
+        binaries.append((_found_path, "."))
+        _seen_dlls.add(_dll_name.lower())
+    elif _dll_name in _required_runtime_dlls:
+        raise FileNotFoundError(
+            f"Required Python/VC++ runtime DLL '{_dll_name}' was not found in {_runtime_search_dirs}"
+        )
 
 _EXCLUDED_EXTS = (".lib", ".pdb", ".exp", ".cuh", ".h", ".hpp")
 
