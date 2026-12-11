@@ -1291,7 +1291,7 @@ class PostScanningCorrectionDialog(QDialog):
         # 1. In-place replacement in image list
         self.live_booklet_images[row] = new_img_path
 
-        # 2. Re-run OCR & Validation
+        # 2. Re-run OCR, Sequence & Duplicate Validation across booklet (matching live scanning)
         prev_pages = [r["detected_page"] for i, r in enumerate(self.page_records) if i < row and r["detected_page"] is not None]
         seq_res = PageNumberValidator.validate_page_sequence_on_scan(
             image_input=new_img_path,
@@ -1305,10 +1305,29 @@ class PostScanningCorrectionDialog(QDialog):
             self.live_detected_pages.append(None)
         self.live_detected_pages[row] = det_page
 
-        # Update internal error list
-        self.live_sequence_errors = [e for e in self.live_sequence_errors if e.get("scan_idx") != page_idx]
-        if not seq_res.get("is_seq_valid", True):
-            self.live_sequence_errors.append(seq_res)
+        # Rebuild sequence & duplicate errors across all booklet pages
+        rebuilt_errors = []
+        running_prev: List[int] = []
+        for i_pg, img_p in enumerate(self.live_booklet_images):
+            s_idx = i_pg + 1
+            if i_pg == row:
+                res_i = seq_res
+            else:
+                res_i = PageNumberValidator.validate_page_sequence_on_scan(
+                    image_input=img_p,
+                    scan_idx=s_idx,
+                    template_config=self.template_config,
+                    previous_detected_pages=list(running_prev),
+                )
+            d_i = res_i.get("detected_page")
+            if i_pg < len(self.live_detected_pages):
+                self.live_detected_pages[i_pg] = d_i
+            if d_i is not None:
+                running_prev.append(d_i)
+            if not res_i.get("is_seq_valid", True):
+                rebuilt_errors.append(res_i)
+
+        self.live_sequence_errors = rebuilt_errors
 
         self.corrections_count += 1
 

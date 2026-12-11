@@ -697,17 +697,6 @@ class TemplateLiveScanDialog(QDialog):
         opts_layout.addWidget(lbl_color)
         opts_layout.addWidget(self.combo_color_mode)
 
-        # 3. Processing Options
-        self.chk_deskew = QCheckBox("Auto Deskew")
-        self.chk_deskew.setChecked(True)
-        self.chk_deskew.setStyleSheet("font-weight: 600; color: #334155; font-size: 12px;")
-        opts_layout.addWidget(self.chk_deskew)
-
-        self.chk_crop = QCheckBox("Auto Crop")
-        self.chk_crop.setChecked(True)
-        self.chk_crop.setStyleSheet("font-weight: 600; color: #334155; font-size: 12px;")
-        opts_layout.addWidget(self.chk_crop)
-
         opts_layout.addStretch()
 
         layout.addWidget(opts_frame)
@@ -949,8 +938,8 @@ class TemplateLiveScanDialog(QDialog):
 
         is_book_mode = self.combo_scan_mode.currentData() == "book"
         color_mode = self.combo_color_mode.currentData() or "raw_camera"
-        auto_deskew = self.chk_deskew.isChecked()
-        auto_crop = self.chk_crop.isChecked()
+        auto_deskew = False
+        auto_crop = False
         remove_fingers = False
 
         save_dir = os.path.join(os.getcwd(), "data", "template_samples", "live_scans").replace("\\", "/")
@@ -1264,8 +1253,12 @@ class VisualTemplateEditorDialog(QDialog):
 
         self.btn_test_ocr = QPushButton("Test OCR")
         self.btn_test_ocr.setIcon(get_svg_icon(SVG_OCR, "#ffffff", 16))
-        self.btn_test_ocr.setToolTip("Run OCR extraction on the selected Page Number Box")
-        self.btn_test_ocr.setStyleSheet("background-color: #0f766e; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
+        self.btn_test_ocr.setToolTip("Draw or enter Page Number Box before testing OCR.")
+        self.btn_test_ocr.setStyleSheet(
+            "QPushButton { background-color: #0f766e; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px; }"
+            "QPushButton:disabled { background-color: #94a3b8; color: #e2e8f0; }"
+        )
+        self.btn_test_ocr.setEnabled(False)
         self.btn_test_ocr.clicked.connect(self._test_ocr_page_number)
         top_bar.addWidget(self.btn_test_ocr)
 
@@ -1979,6 +1972,7 @@ class VisualTemplateEditorDialog(QDialog):
         self.canvas.roi_barcode = BarcodeReader.parse_roi(self.txt_barcode_pos.text()) if self.txt_barcode_pos.text().strip() else None
 
         self.canvas.update()
+        self._update_test_ocr_button_state()
 
         # Restore and display loaded sample booklet images if available for this template
         loaded_sample_files = []
@@ -2060,11 +2054,32 @@ class VisualTemplateEditorDialog(QDialog):
     def _set_canvas_mode(self, mode: str):
         self.canvas.set_mode(mode)
 
+    def _update_test_ocr_button_state(self):
+        """Enables Test OCR only when Page Number is enabled and a Page Number ROI is annotated."""
+        if not hasattr(self, "btn_test_ocr"):
+            return
+        has_pno = bool(hasattr(self, "chk_has_page_no") and self.chk_has_page_no.isChecked())
+        if hasattr(self, "combo_ocr_system") and self.combo_ocr_system.currentData() == "off":
+            has_pno = False
+        has_roi = bool(
+            (hasattr(self, "txt_page_no_pos") and self.txt_page_no_pos.text().strip())
+            or (hasattr(self, "txt_right_page_no_pos") and self.txt_right_page_no_pos.text().strip())
+            or getattr(self.canvas, "roi_page_no", None) is not None
+            or getattr(self.canvas, "roi_right_page_no", None) is not None
+        )
+        enabled = has_pno and has_roi
+        self.btn_test_ocr.setEnabled(enabled)
+        self.btn_test_ocr.setToolTip(
+            "Run OCR extraction on the selected Page Number Box"
+            if enabled
+            else "Draw or enter Page Number Box before testing OCR."
+        )
+
     def _toggle_page_no_availability(self, checked: bool):
         self.canvas.set_has_page_number(checked)
         self.txt_page_no_pos.setEnabled(checked)
         self.rad_page_no.setEnabled(checked)
-        self.btn_test_ocr.setEnabled(checked)
+        self._update_test_ocr_button_state()
         if not checked:
             idx_off = self.combo_ocr_system.findData("off")
             if idx_off >= 0 and self.combo_ocr_system.currentIndex() != idx_off:
@@ -2124,10 +2139,16 @@ class VisualTemplateEditorDialog(QDialog):
         self.canvas.update()
 
     def _on_txt_right_page_no_changed(self, text: str):
+        if not text.strip():
+            self.canvas.roi_right_page_no = None
+            self.canvas.update()
+            self._update_test_ocr_button_state()
+            return
         roi = BarcodeReader.parse_roi(text)
         if roi:
             self.canvas.roi_right_page_no = roi
             self.canvas.update()
+        self._update_test_ocr_button_state()
 
     def _auto_align_right_page_no(self):
         if self.canvas.roi_page_no:
@@ -2502,11 +2523,13 @@ class VisualTemplateEditorDialog(QDialog):
         if not text.strip():
             self.canvas.roi_page_no = None
             self.canvas.update()
+            self._update_test_ocr_button_state()
             return
         roi = BarcodeReader.parse_roi(text)
         if roi:
             self.canvas.roi_page_no = roi
             self.canvas.update()
+        self._update_test_ocr_button_state()
 
     def _on_txt_barcode_changed(self, text: str):
         if not text.strip():

@@ -1659,6 +1659,7 @@ class MainWindow(QMainWindow):
             self._update_ocr_toggle_ui(self.osm_view._get_ocr_validation_mode())
         elif hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_ocr_val"):
             self._update_ocr_toggle_ui(self.osm_view.chk_enable_ocr_val.isChecked())
+        self._update_scan_button_state()
         self.btn_banner_finalize.setEnabled(False)
         self.btn_banner_finalize.setVisible(False)
         self.btn_banner_correct.setVisible(False)
@@ -1718,6 +1719,7 @@ class MainWindow(QMainWindow):
             self._update_ocr_toggle_ui(self.osm_view._get_ocr_validation_mode())
         elif hasattr(self, "osm_view") and hasattr(self.osm_view, "chk_enable_ocr_val"):
             self._update_ocr_toggle_ui(self.osm_view.chk_enable_ocr_val.isChecked())
+        self._update_scan_button_state()
 
         # Ensure facing-spread templates enable Split ON without forcing Split OFF on other templates
         if hasattr(self, "combo_scan_mode") and hasattr(self, "osm_view"):
@@ -2223,15 +2225,39 @@ class MainWindow(QMainWindow):
             return False
         return bool(getattr(self, "_object_or_hand_detected", False))
 
+    def _is_correction_window_open(self) -> bool:
+        """Returns True when any modal or page-correction/review dialog is open."""
+        try:
+            if QApplication.activeModalWidget() is not None:
+                return True
+        except Exception:
+            pass
+        for host in (self, getattr(self, "osm_view", None)):
+            if host is None:
+                continue
+            try:
+                for dlg in host.findChildren(QDialog):
+                    if dlg.isVisible():
+                        cls_name = type(dlg).__name__
+                        if any(k in cls_name for k in ("Correction", "Completion", "Review")):
+                            return True
+            except Exception:
+                pass
+        return False
+
     def _update_scan_button_state(self):
-        """Updates the enabled state and tooltip of the SCAN button based on camera presence, low light, object detection, and permissions."""
+        """Updates the enabled state and tooltip of the SCAN button based on camera presence, active project scan, correction dialogs, low light, object detection, and permissions."""
         if not hasattr(self, "btn_scan"):
             return
         can_scan_perm = auth_manager.has_permission("SCANNER_CONTROL")
         cam_active = self.has_active_camera()
+        project_scan_active = bool(
+            hasattr(self, "osm_view") and getattr(self.osm_view, "_live_session_active", False)
+        )
+        correction_open = self._is_correction_window_open()
         low_light = self.is_low_light_blocked()
         obj_blocked = self.is_object_or_hand_blocked()
-        is_enabled = can_scan_perm and cam_active and not low_light and not obj_blocked
+        is_enabled = can_scan_perm and cam_active and project_scan_active and not correction_open and not low_light and not obj_blocked
         self.btn_scan.setEnabled(is_enabled)
 
         prev_low_light = getattr(self, "_was_low_light_blocked", False)
@@ -2241,6 +2267,10 @@ class MainWindow(QMainWindow):
 
         if not cam_active:
             self.btn_scan.setToolTip("No camera connected or camera is offline. Connect a camera to scan.")
+        elif not project_scan_active:
+            self.btn_scan.setToolTip("Click 'Start Project Scan' first before scanning.")
+        elif correction_open:
+            self.btn_scan.setToolTip("Close the correction window before scanning.")
         elif low_light:
             msg = (
                 f"Low Light Error ({self.current_brightness:.1f}% < {self.min_brightness_threshold:.0f}%): "
@@ -3814,6 +3844,20 @@ class MainWindow(QMainWindow):
     def trigger_capture(self, _checked: bool = False, show_popup: bool = True):
         """Execute capture of current document frame with illumination checking and template auto-rotation."""
         if self.is_capturing:
+            return
+
+        if self._is_correction_window_open():
+            self.status_bar.showMessage("[!] Cannot scan while the correction window is open.")
+            return
+
+        if not (hasattr(self, "osm_view") and getattr(self.osm_view, "_live_session_active", False)):
+            self.status_bar.showMessage("[!] Cannot scan: Click 'Start Project Scan' first.")
+            if show_popup:
+                QMessageBox.warning(
+                    self,
+                    "Project Scan Not Started",
+                    "Please click 'Start Project Scan' before scanning.",
+                )
             return
 
         if not self.has_active_camera():
