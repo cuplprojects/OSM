@@ -8310,13 +8310,10 @@ class OSMScannerView(QWidget):
 
         # Reset scanning state
         self.live_booklet_images.clear()
+        self._first_page_validated = False  # Track whether first page has been validated for this booklet
         self.live_candidate_barcode = None
         if hasattr(self, "_pending_correction_queue"):
             self._pending_correction_queue.clear()
-        self._live_dup_fingerprints = {}
-        self._live_path_meta = {}
-        self._pending_live_batches = {}
-        self._live_spread_groups = {}
         self._live_dup_fingerprints = {}
         self._live_path_meta = {}
         self._pending_live_batches = {}
@@ -8356,6 +8353,124 @@ class OSMScannerView(QWidget):
 
         # Update banner to session-active state
         self._update_live_config_banner()
+
+    def _validate_first_page(self, image_path: str) -> bool:
+        """
+        Validate that the first scanned image is actually the first page of the answer booklet,
+        not an internal page. Uses the existing page-splitting logic to detect if the image
+        contains two pages side-by-side.
+
+        If the image splits into 2 populated halves, it indicates an internal page was scanned
+        instead of the first page. Shows a warning and offers Rescan/Cancel actions.
+        If the image splits into 1 half or no halves, it's accepted as a potential first page.
+
+        Returns:
+            bool: True if image is valid or validation was skipped/failed,
+                  False if image is rejected (internal page detected).
+        """
+        logger.info(f"_validate_first_page called for: {image_path}")
+
+        if not os.path.exists(image_path):
+            logger.warning(f"Image path does not exist: {image_path}")
+            return True
+
+        try:
+            from PIL import Image
+            import cv2
+
+            # Read image dimensions for aspect-ratio check (same as auto-split logic)
+            w_p, h_p = 0, 0
+            try:
+                with Image.open(image_path) as im:
+                    w_p, h_p = im.size
+            except Exception:
+                if cv2 is not None:
+                    im_peek = cv2.imread(image_path)
+                    if im_peek is not None:
+                        h_p, w_p = im_peek.shape[:2]
+
+            # If image is very wide (aspect ratio > 1.15), it likely contains a spread
+            if w_p > 1.15 * h_p and cv2 is not None:
+                img = cv2.imdecode(np.fromfile(image_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+                if img is not None:
+                    # Use the existing page-splitting logic: select_populated_split_halves
+                    halves = CZURImageProcessor.select_populated_split_halves(img, crop_background=True)
+
+                    if len(halves) == 2:
+                        # Image split into 2 populated halves - this is an internal page, not the first page
+                        logger.warning(
+                            f"First page validation FAILED: Image splits into 2 pages. "
+                            f"Detected internal page instead of first page. Image: {image_path}"
+                        )
+
+                        # Display warning popup
+                        reply = QMessageBox.warning(
+                            self,
+                            "Invalid Starting Page!",
+                            "Invalid Starting Page! The scanned page appears to be an internal page of the answer booklet. "
+                            "The actual first page is missing. Please insert the correct first page and scan again.",
+                            QMessageBox.StandardButton.Retry | QMessageBox.StandardButton.Cancel,
+                        )
+
+                        if reply == QMessageBox.StandardButton.Retry:
+                            # Rescan: discard this image, allow rescan
+                            logger.info("Operator chose Rescan - discarding invalid first page image")
+                            # Do NOT add the image to live_booklet_images, do NOT mark validation as complete
+                            # The flag stays False so next capture will also validate
+                            return False
+                        else:
+                            # Cancel Booklet: end the current session
+                            logger.warning("Operator chose Cancel Booklet")
+                            self._cancel_booklet()
+                            return False
+                    elif len(halves) == 1:
+                        # Only one half detected - likely a single page or first page
+                        only_side, only_img = halves[0]
+                        logger.info(
+                            f"First page validation PASSED: Image has 1 populated half (side: {only_side})"
+                        )
+                        # Accept as potential first page, mark validation as completed
+                        return True
+                    else:
+                        # No halves detected - accept as-is
+                        logger.info("First page validation: No populated halves detected, accepting image")
+                        return True
+                else:
+                    logger.warning(f"Failed to decode image with OpenCV: {image_path}")
+            else:
+                # Aspect ratio not indicative of a spread - accept as potential first page
+                logger.info(
+                    f"First page validation PASSED: Image aspect ratio not indicative of spread "
+                    f"(w={w_p}, h={h_p})"
+                )
+                # Accept as potential first page
+                return True
+
+        except Exception as e:
+            logger.error(f"Error during first-page validation: {e}", exc_info=True)
+            # On validation error, accept the image rather than blocking the session
+            logger.warning("First-page validation error - accepting image to avoid blocking scan session")
+            return True
+
+        return True
+
+    def _cancel_booklet(self):
+        """
+        Cancel the current booklet session. Shows a confirmation and resets the session state,
+        allowing the operator to start a new booklet.
+        """
+        reply = QMessageBox.question(
+            self,
+            "Cancel Booklet",
+            "Cancel the current booklet scan? All scanned pages will be discarded and a new booklet can be started.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+
+        if reply == QMessageBox.StandardButton.Yes:
+            logger.info("Booklet scan cancelled by operator")
+            # Reset the current session state as if starting a new one
+            self._start_live_scan_session()
+        # If No, do nothing - stay in current session
 
         # Emit session started signal
         self.live_session_started.emit({
@@ -8441,6 +8556,13 @@ class OSMScannerView(QWidget):
                 f"Configuration check failed during scan:\n{err_msg}\n\nPDF was not updated for this page."
             )
             return
+
+        # First-page validation: ensure the scanned image is actually the first page of the booklet
+        # This runs only once per booklet session, on the very first captured image
+        if not getattr(self, "_first_page_validated", False):
+            if not self._validate_first_page(image_path):
+                return
+            self._first_page_validated = True
 
         # Automatic 2-page facing spread detection & splitting
         if not skip_auto_split and getattr(self, "chk_auto_split_facing", None) and self.chk_auto_split_facing.isChecked():
@@ -10938,6 +11060,7 @@ class OSMScannerView(QWidget):
         self._booklet_batch_verified = False
         self.table_live_pages.setRowCount(0)
         self._live_session_pdf_images = []
+        self._first_page_validated = False  # Reset first-page validation for new booklet
 
         if sync_doc_manager and hasattr(self, "doc_manager") and self.doc_manager:
             self.doc_manager.clear_project()
